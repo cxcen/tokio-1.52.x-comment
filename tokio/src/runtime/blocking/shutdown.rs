@@ -1,3 +1,17 @@
+// 阻塞线程池关闭信号通道
+//
+// 使用 oneshot 通道实现"所有 Sender 都 drop 后通知 Receiver"的语义：
+//   - 每个 worker 线程持有一个 Sender（通过 Arc 共享）
+//   - 当所有 worker 线程退出（drop Sender）后，Receiver 收到通知
+//   - BlockingPool::shutdown 通过 Receiver::wait 等待所有线程退出
+//
+// # 设计
+//
+// Sender 内部持有 Arc<oneshot::Sender<()>>。
+// 当所有 Arc 引用都被 drop 时，oneshot::Sender 被 drop，
+// 触发 oneshot::Receiver 收到 Err(RecvError)（发送端关闭）。
+// Receiver::wait 将此 Err 解释为"所有线程已退出"。
+
 //! A shutdown channel.
 //!
 //! Each worker holds the `Sender` half. When all the `Sender` halves are
@@ -8,11 +22,16 @@ use crate::sync::oneshot;
 
 use std::time::Duration;
 
+/// 关闭信号发送端（可克隆，每个 worker 线程持有一个）。
+///
+/// 内部通过 Arc 共享 oneshot::Sender，当所有 Arc 引用都被 drop 时，
+/// oneshot::Sender 被 drop，触发 Receiver 收到通知。
 #[derive(Debug, Clone)]
 pub(super) struct Sender {
     _tx: Arc<oneshot::Sender<()>>,
 }
 
+/// 关闭信号接收端（等待所有 Sender 都被 drop）
 #[derive(Debug)]
 pub(super) struct Receiver {
     rx: oneshot::Receiver<()>,
@@ -27,13 +46,17 @@ pub(super) fn channel() -> (Sender, Receiver) {
 }
 
 impl Receiver {
-    /// Blocks the current thread until all `Sender` handles drop.
+    /// 阻塞当前线程，直到所有 Sender 都被 drop（即所有 worker 线程退出）。
     ///
-    /// If `timeout` is `Some`, the thread is blocked for **at most** `timeout`
-    /// duration. If `timeout` is `None`, then the thread is blocked until the
-    /// shutdown signal is received.
+    /// 若 timeout 为 Some，最多等待 timeout 时间。
+    /// 若 timeout 为 None，无限等待。
     ///
-    /// If the timeout has elapsed, it returns `false`, otherwise it returns `true`.
+    /// 返回 true 表示收到关闭信号（所有线程已退出）；
+    /// 返回 false 表示超时。
+    ///
+    /// # Panics
+    ///
+    /// 若在异步上下文中调用（不允许阻塞），panic 提示用户。
     pub(crate) fn wait(&mut self, timeout: Option<Duration>) -> bool {
         use crate::runtime::context::try_enter_blocking_region;
 

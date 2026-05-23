@@ -1,3 +1,21 @@
+// 任务 ID 模块
+//
+// 每个 spawn 的任务都有一个全局唯一的 ID（在所有当前运行的任务中唯一）。
+// 任务 ID 可以在以下情况下复用：
+//   1. 任务本身已退出
+//   2. 没有活跃的 JoinHandle/AbortHandle 关联此任务
+//
+// # 特性
+//
+//   - 非顺序：ID 不反映任务的 spawn 顺序
+//   - 非零：使用 NonZeroU64，允许 Option<Id> 的空间优化
+//   - 全局单调递增（但允许回绕）
+//
+// # 获取方式
+//
+//   - 在任务内部：tokio::task::id() 或 tokio::task::try_id()
+//   - 在任务外部：JoinHandle::id()
+
 use crate::runtime::context;
 
 use std::{fmt, num::NonZeroU64};

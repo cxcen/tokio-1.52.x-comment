@@ -21,31 +21,56 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// I/O driver, backed by Mio.
+/// I/O 驱动器（基于 Mio）
+///
+/// 封装了 mio::Poll，是 Tokio 异步 I/O 的核心引擎。
+///
+/// # 工作原理
+///
+/// 1. worker 线程调用 park/park_timeout 进入 I/O 等待
+/// 2. Driver 调用 mio::Poll::poll，阻塞直到有 I/O 事件或超时
+/// 3. 收到事件后，通过 Handle 找到对应的 ScheduledIo
+/// 4. 更新 ScheduledIo 的就绪状态，唤醒等待的任务 Waker
+/// 5. 任务被重新调度，下次 poll 时读取就绪状态并执行 I/O 操作
+///
+/// # 驱动器竞争
+///
+/// 多个 worker 共享同一个 Driver（通过 TryLock）。
+/// 同一时刻只有一个 worker 持有 Driver 并处理 I/O 事件。
+/// 其他 worker 通过 condvar 等待，被持有 Driver 的 worker 唤醒。
 pub(crate) struct Driver {
-    /// True when an event with the signal token is received
+    /// 是否收到了信号令牌事件（用于 Unix 信号处理）
     signal_ready: bool,
 
-    /// Reuse the `mio::Events` value across calls to poll.
+    /// 跨 poll 调用复用的事件缓冲区（避免重复分配）
     events: mio::Events,
 
-    /// The system event queue.
+    /// 系统事件队列（epoll/kqueue/IOCP 的封装）
     poll: mio::Poll,
 }
 
-/// A reference to an I/O driver.
+/// I/O 驱动器句柄（Handle）
+///
+/// 持有 mio::Registry，负责注册/注销 I/O 资源。
+/// 通过 Arc<Handle> 在所有 worker 之间共享。
+///
+/// # 与 Driver 的关系
+///
+/// Driver 负责 poll 事件（需要独占访问），
+/// Handle 负责注册资源和分发事件（可以并发访问）。
+/// 两者通过 Arc 共享，Driver 通过 Handle 访问 ScheduledIo。
 pub(crate) struct Handle {
-    /// Registers I/O resources.
+    /// mio 注册表，用于向内核注册/注销 I/O 资源（fd）
     registry: mio::Registry,
 
-    /// Tracks all registrations
+    /// 所有已注册 I/O 资源的追踪集合（slab 分配器）
     registrations: RegistrationSet,
 
-    /// State that should be synchronized
+    /// 需要互斥保护的注册集合状态（关闭标志、待删除列表等）
     synced: Mutex<registration_set::Synced>,
 
-    /// Used to wake up the reactor from a call to `turn`.
-    /// Not supported on `Wasi` due to lack of threading support.
+    /// 用于从外部唤醒正在 poll 的 Driver（通过向 epoll 写入一个字节）。
+    /// Wasi 不支持线程，因此不需要此字段。
     #[cfg(not(target_os = "wasi"))]
     waker: mio::Waker,
 
@@ -70,10 +95,18 @@ pub(crate) struct Handle {
     pub(crate) uring_probe: OnceCell<Option<io_uring::Probe>>,
 }
 
+/// I/O 就绪事件（从 ScheduledIo 传递给等待任务）
+///
+/// tick：本次事件的驱动器 tick 编号（用于防止虚假就绪）
+/// ready：就绪的 I/O 方向（readable/writable/closed 等位标志）
+/// is_shutdown：驱动器是否已关闭（关闭时唤醒所有等待任务）
 #[derive(Debug)]
 pub(crate) struct ReadyEvent {
+    /// 事件对应的驱动器 tick（与 ScheduledIo::readiness 高位的 tick 对应）
     pub(super) tick: u8,
+    /// 就绪的 I/O 事件类型（readable/writable/error/hup 等）
     pub(crate) ready: Ready,
+    /// 驱动器是否已关闭（关闭时所有等待任务都应被唤醒并返回错误）
     pub(super) is_shutdown: bool,
 }
 
@@ -89,18 +122,27 @@ cfg_net_unix!(
     }
 );
 
+/// I/O 方向（读或写）
 #[derive(Debug, Eq, PartialEq, Clone, Copy)]
 pub(super) enum Direction {
     Read,
     Write,
 }
 
+/// 就绪状态更新模式
+///
+/// Set：设置就绪位（驱动器收到新事件时使用）
+/// Clear(tick)：清除就绪位（任务消费事件后使用，tick 用于防止清除新事件）
 pub(super) enum Tick {
+    /// 设置就绪位（新事件到来）
     Set,
+    /// 清除就绪位（任务已消费事件，tick 是消费时的 tick 值）
     Clear(u8),
 }
 
+/// 唤醒令牌：用于从外部唤醒正在 poll 的 Driver（通过 mio::Waker 写入）
 const TOKEN_WAKEUP: mio::Token = mio::Token(0);
+/// 信号令牌：用于 Unix 信号处理
 const TOKEN_SIGNAL: mio::Token = mio::Token(1);
 
 fn _assert_kinds() {
@@ -112,8 +154,13 @@ fn _assert_kinds() {
 // ===== impl Driver =====
 
 impl Driver {
-    /// Creates a new event loop, returning any error that happened during the
-    /// creation.
+    /// 创建新的 I/O 驱动器和对应的 Handle。
+    ///
+    /// 步骤：
+    ///   1. 创建 mio::Poll（底层 epoll/kqueue/IOCP）
+    ///   2. 创建 mio::Waker（用于从外部唤醒 poll）
+    ///   3. 克隆 registry（Handle 用于注册 I/O 资源）
+    ///   4. 创建 RegistrationSet（资源 slab）
     pub(crate) fn new(nevents: usize) -> io::Result<(Driver, Handle)> {
         let poll = mio::Poll::new()?;
         #[cfg(not(target_os = "wasi"))]
@@ -156,16 +203,21 @@ impl Driver {
         Ok((driver, handle))
     }
 
+    /// 无限期阻塞等待 I/O 事件（委托给 turn，超时为 None）
     pub(crate) fn park(&mut self, rt_handle: &driver::Handle) {
         let handle = rt_handle.io();
         self.turn(handle, None);
     }
 
+    /// 带超时的阻塞等待 I/O 事件（委托给 turn）
     pub(crate) fn park_timeout(&mut self, rt_handle: &driver::Handle, duration: Duration) {
         let handle = rt_handle.io();
         self.turn(handle, Some(duration));
     }
 
+    /// 关闭 I/O 驱动器：关闭所有已注册的 I/O 资源，唤醒等待的任务。
+    ///
+    /// 注意：shutdown 必须在不持有 synced 锁的情况下调用（io.shutdown() 内部会获取锁）。
     pub(crate) fn shutdown(&mut self, rt_handle: &driver::Handle) {
         let handle = rt_handle.io();
         let ios = handle.registrations.shutdown(&mut handle.synced.lock());
@@ -176,6 +228,16 @@ impl Driver {
         }
     }
 
+    /// I/O 事件循环的核心：阻塞等待内核事件，然后分发给等待的任务。
+    ///
+    /// 步骤：
+    ///   1. 释放待删除的注册（release_pending_registrations）
+    ///   2. 调用 mio::Poll::poll 阻塞等待事件（max_wait=None 表示无限等待）
+    ///   3. 遍历所有收到的事件：
+    ///      - TOKEN_WAKEUP：外部唤醒信号，无需处理（仅用于解除阻塞）
+    ///      - TOKEN_SIGNAL：Unix 信号事件，设置 signal_ready 标志
+    ///      - 其他：I/O 资源就绪事件，通过 token 找到对应的 ScheduledIo，
+    ///              调用 set_readiness 更新就绪状态并唤醒等待任务
     fn turn(&mut self, handle: &Handle, max_wait: Option<Duration>) {
         debug_assert!(!handle.registrations.is_shutdown(&handle.synced.lock()));
 

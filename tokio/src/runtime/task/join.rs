@@ -1,3 +1,27 @@
+// JoinHandle — 任务完成等待句柄
+//
+// JoinHandle<T> 是 tokio::spawn 返回的句柄，允许调用者：
+//   1. await 等待任务完成并获取输出（实现了 Future trait）
+//   2. abort() 请求取消任务
+//   3. is_finished() 检查任务是否已完成
+//   4. abort_handle() 获取可克隆的 AbortHandle
+//
+// # 内部实现
+//
+// JoinHandle 内部只持有一个 RawTask（任务的引用计数指针）。
+// 任务状态中的 JOIN_INTEREST 位标记 JoinHandle 是否存活。
+// JOIN_WAKER 位和 Trailer::waker 字段用于在任务完成时通知 JoinHandle。
+//
+// # 生命周期
+//
+// - spawn 时：创建 JoinHandle，设置 JOIN_INTEREST=1，引用计数=3
+// - drop JoinHandle：
+//   - 快速路径（drop_join_handle_fast）：任务处于初始状态，CAS 直接清除 JOIN_INTEREST
+//   - 慢路径（drop_join_handle_slow）：清除 JOIN_INTEREST，可能需要 drop waker 和输出
+// - await JoinHandle（poll）：
+//   - 任务未完成：注册 waker（通过 try_read_output → can_read_output → set_join_waker）
+//   - 任务已完成：读取输出（通过 try_read_output → Core::take_output）
+
 use crate::runtime::task::{AbortHandle, Header, RawTask};
 
 use std::fmt;
@@ -8,171 +32,30 @@ use std::pin::Pin;
 use std::task::{ready, Context, Poll, Waker};
 
 cfg_rt! {
-    /// An owned permission to join on a task (await its termination).
+    /// 任务完成等待句柄（类似 std::thread::JoinHandle）。
     ///
-    /// This can be thought of as the equivalent of [`std::thread::JoinHandle`]
-    /// for a Tokio task rather than a thread. Note that the background task
-    /// associated with this `JoinHandle` started running immediately when you
-    /// called spawn, even if you have not yet awaited the `JoinHandle`.
-    ///
-    /// A `JoinHandle` *detaches* the associated task when it is dropped, which
-    /// means that there is no longer any handle to the task, and no way to `join`
-    /// on it.
-    ///
-    /// This `struct` is created by the [`task::spawn`] and [`task::spawn_blocking`]
-    /// functions.
-    ///
-    /// It is guaranteed that the destructor of the spawned task has finished
-    /// before task completion is observed via `JoinHandle` `await`,
-    /// [`JoinHandle::is_finished`] or [`AbortHandle::is_finished`].
-    ///
-    /// # Cancel safety
-    ///
-    /// The `&mut JoinHandle<T>` type is cancel safe. If it is used as the event
-    /// in a `tokio::select!` statement and some other branch completes first,
-    /// then it is guaranteed that the output of the task is not lost.
-    ///
-    /// If a `JoinHandle` is dropped, then the task continues running in the
-    /// background and its return value is lost.
-    ///
-    /// # Examples
-    ///
-    /// Creation from [`task::spawn`]:
-    ///
-    /// ```
-    /// use tokio::task;
-    ///
-    /// # async fn doc() {
-    /// let join_handle: task::JoinHandle<_> = task::spawn(async {
-    ///     // some work here
-    /// });
-    /// # }
-    /// ```
-    ///
-    /// Creation from [`task::spawn_blocking`]:
-    ///
-    /// ```
-    /// use tokio::task;
-    ///
-    /// # async fn doc() {
-    /// let join_handle: task::JoinHandle<_> = task::spawn_blocking(|| {
-    ///     // some blocking work here
-    /// });
-    /// # }
-    /// ```
-    ///
-    /// The generic parameter `T` in `JoinHandle<T>` is the return type of the spawned task.
-    /// If the return value is an `i32`, the join handle has type `JoinHandle<i32>`:
-    ///
-    /// ```
-    /// use tokio::task;
-    ///
-    /// # async fn doc() {
-    /// let join_handle: task::JoinHandle<i32> = task::spawn(async {
-    ///     5 + 3
-    /// });
-    /// # }
-    ///
-    /// ```
-    ///
-    /// If the task does not have a return value, the join handle has type `JoinHandle<()>`:
-    ///
-    /// ```
-    /// use tokio::task;
-    ///
-    /// # async fn doc() {
-    /// let join_handle: task::JoinHandle<()> = task::spawn(async {
-    ///     println!("I return nothing.");
-    /// });
-    /// # }
-    /// ```
-    ///
-    /// Note that `handle.await` doesn't give you the return type directly. It is wrapped in a
-    /// `Result` because panics in the spawned task are caught by Tokio. The `?` operator has
-    /// to be double chained to extract the returned value:
-    ///
-    /// ```
-    /// use tokio::task;
-    /// use std::io;
-    ///
-    /// # #[tokio::main(flavor = "current_thread")]
-    /// # async fn main() -> io::Result<()> {
-    /// let join_handle: task::JoinHandle<Result<i32, io::Error>> = tokio::spawn(async {
-    ///     Ok(5 + 3)
-    /// });
-    ///
-    /// let result = join_handle.await??;
-    /// assert_eq!(result, 8);
-    /// Ok(())
-    /// # }
-    /// ```
-    ///
-    /// If the task panics, the error is a [`JoinError`] that contains the panic:
-    ///
-    /// ```
-    /// # #[cfg(not(target_family = "wasm"))]
-    /// # {
-    /// use tokio::task;
-    /// use std::io;
-    /// use std::panic;
-    ///
-    /// #[tokio::main]
-    /// async fn main() -> io::Result<()> {
-    ///     let join_handle: task::JoinHandle<Result<i32, io::Error>> = tokio::spawn(async {
-    ///         panic!("boom");
-    ///     });
-    ///
-    ///     let err = join_handle.await.unwrap_err();
-    ///     assert!(err.is_panic());
-    ///     Ok(())
-    /// }
-    /// # }
-    /// ```
-    /// Child being detached and outliving its parent:
-    ///
-    /// ```no_run
-    /// use tokio::task;
-    /// use tokio::time;
-    /// use std::time::Duration;
-    ///
-    /// # #[tokio::main(flavor = "current_thread")]
-    /// # async fn main() {
-    /// let original_task = task::spawn(async {
-    ///     let _detached_task = task::spawn(async {
-    ///         // Here we sleep to make sure that the first task returns before.
-    ///         time::sleep(Duration::from_millis(10)).await;
-    ///         // This will be called, even though the JoinHandle is dropped.
-    ///         println!("♫ Still alive ♫");
-    ///     });
-    /// });
-    ///
-    /// original_task.await.expect("The task being joined has panicked");
-    /// println!("Original task is joined.");
-    ///
-    /// // We make sure that the new task has time to run, before the main
-    /// // task returns.
-    ///
-    /// time::sleep(Duration::from_millis(1000)).await;
-    /// # }
-    /// ```
-    ///
-    /// [`task::spawn`]: crate::task::spawn()
-    /// [`task::spawn_blocking`]: crate::task::spawn_blocking
-    /// [`std::thread::JoinHandle`]: std::thread::JoinHandle
-    /// [`JoinError`]: crate::task::JoinError
+    /// drop JoinHandle 会使任务继续在后台运行（detach），但无法再获取其输出。
+    /// await JoinHandle 会等待任务完成并返回 Result<T, JoinError>：
+    ///   - Ok(T)：任务正常完成
+    ///   - Err(JoinError)：任务 panic 或被取消
     pub struct JoinHandle<T> {
+        /// 任务的原始句柄（类型擦除后的指针）
         raw: RawTask,
+        /// 输出类型标记（零大小，仅用于类型系统）
         _p: PhantomData<T>,
     }
 }
 
+// JoinHandle<T: Send> 是 Send + Sync（可以在线程间传递和共享）
 unsafe impl<T: Send> Send for JoinHandle<T> {}
 unsafe impl<T: Send> Sync for JoinHandle<T> {}
 
+// JoinHandle 在 panic 时是安全的（不持有任何需要特殊处理的状态）
 impl<T> UnwindSafe for JoinHandle<T> {}
 impl<T> RefUnwindSafe for JoinHandle<T> {}
 
 impl<T> JoinHandle<T> {
+    /// 从 RawTask 创建 JoinHandle（仅在 new_task 中调用）
     pub(super) fn new(raw: RawTask) -> JoinHandle<T> {
         JoinHandle {
             raw,
@@ -180,147 +63,60 @@ impl<T> JoinHandle<T> {
         }
     }
 
-    /// Abort the task associated with the handle.
+    /// 请求取消任务（远程中止）。
     ///
-    /// Awaiting a cancelled task might complete as usual if the task was
-    /// already completed at the time it was cancelled, but most likely it
-    /// will fail with a [cancelled] `JoinError`.
+    /// 通过 remote_abort 设置 CANCELLED 位并将任务重新入队，
+    /// 任务在下次被 poll 时会检测到 CANCELLED 位并执行取消逻辑。
     ///
-    /// Be aware that tasks spawned using [`spawn_blocking`] cannot be aborted
-    /// because they are not async. If you call `abort` on a `spawn_blocking`
-    /// task, then this *will not have any effect*, and the task will continue
-    /// running normally. The exception is if the task has not started running
-    /// yet; in that case, calling `abort` may prevent the task from starting.
-    ///
-    /// See also [the module level docs] for more information on cancellation.
-    ///
-    /// ```rust
-    /// use tokio::time;
-    ///
-    /// # #[tokio::main(flavor = "current_thread", start_paused = true)]
-    /// # async fn main() {
-    /// let mut handles = Vec::new();
-    ///
-    /// handles.push(tokio::spawn(async {
-    ///    time::sleep(time::Duration::from_secs(10)).await;
-    ///    true
-    /// }));
-    ///
-    /// handles.push(tokio::spawn(async {
-    ///    time::sleep(time::Duration::from_secs(10)).await;
-    ///    false
-    /// }));
-    ///
-    /// for handle in &handles {
-    ///     handle.abort();
-    /// }
-    ///
-    /// for handle in handles {
-    ///     assert!(handle.await.unwrap_err().is_cancelled());
-    /// }
-    /// # }
-    /// ```
-    ///
-    /// [cancelled]: method@super::error::JoinError::is_cancelled
-    /// [the module level docs]: crate::task#cancellation
-    /// [`spawn_blocking`]: crate::task::spawn_blocking
+    /// 注意：spawn_blocking 任务无法被中止（非 async，不受 CANCELLED 位控制）。
     pub fn abort(&self) {
         self.raw.remote_abort();
     }
 
-    /// Checks if the task associated with this `JoinHandle` has finished.
+    /// 检查任务是否已完成（COMPLETE 位是否已设置）。
     ///
-    /// Please note that this method can return `false` even if [`abort`] has been
-    /// called on the task. This is because the cancellation process may take
-    /// some time, and this method does not return `true` until it has
-    /// completed.
-    ///
-    /// ```rust
-    /// use tokio::time;
-    ///
-    /// # #[tokio::main(flavor = "current_thread", start_paused = true)]
-    /// # async fn main() {
-    /// let handle1 = tokio::spawn(async {
-    ///     // do some stuff here
-    /// });
-    /// let handle2 = tokio::spawn(async {
-    ///     // do some other stuff here
-    ///     time::sleep(time::Duration::from_secs(10)).await;
-    /// });
-    /// // Wait for the task to finish
-    /// handle2.abort();
-    /// time::sleep(time::Duration::from_secs(1)).await;
-    /// assert!(handle1.is_finished());
-    /// assert!(handle2.is_finished());
-    /// # }
-    /// ```
-    /// [`abort`]: method@JoinHandle::abort
+    /// 即使调用了 abort，此方法也可能返回 false（取消过程需要时间）。
     pub fn is_finished(&self) -> bool {
         let state = self.raw.header().state.load();
         state.is_complete()
     }
 
-    /// Set the waker that is notified when the task completes.
+    /// 设置任务完成时的通知 waker（内部使用，供 JoinSet 等使用）。
+    ///
+    /// 若任务已完成，立即唤醒 waker。
     pub(crate) fn set_join_waker(&mut self, waker: &Waker) {
         if self.raw.try_set_join_waker(waker) {
-            // In this case the task has already completed. We wake the waker immediately.
+            // 任务已完成，立即唤醒
             waker.wake_by_ref();
         }
     }
 
-    /// Returns a new `AbortHandle` that can be used to remotely abort this task.
+    /// 创建一个可克隆的 AbortHandle（增加引用计数）。
     ///
-    /// Awaiting a task cancelled by the `AbortHandle` might complete as usual if the task was
-    /// already completed at the time it was cancelled, but most likely it
-    /// will fail with a [cancelled] `JoinError`.
-    ///
-    /// ```rust
-    /// use tokio::{time, task};
-    ///
-    /// # #[tokio::main(flavor = "current_thread", start_paused = true)]
-    /// # async fn main() {
-    /// let mut handles = Vec::new();
-    ///
-    /// handles.push(tokio::spawn(async {
-    ///    time::sleep(time::Duration::from_secs(10)).await;
-    ///    true
-    /// }));
-    ///
-    /// handles.push(tokio::spawn(async {
-    ///    time::sleep(time::Duration::from_secs(10)).await;
-    ///    false
-    /// }));
-    ///
-    /// let abort_handles: Vec<task::AbortHandle> = handles.iter().map(|h| h.abort_handle()).collect();
-    ///
-    /// for handle in abort_handles {
-    ///     handle.abort();
-    /// }
-    ///
-    /// for handle in handles {
-    ///     assert!(handle.await.unwrap_err().is_cancelled());
-    /// }
-    /// # }
-    /// ```
-    /// [cancelled]: method@super::error::JoinError::is_cancelled
+    /// AbortHandle 可以在不持有 JoinHandle 的情况下取消任务。
     #[must_use = "abort handles do nothing unless `.abort` is called"]
     pub fn abort_handle(&self) -> AbortHandle {
-        self.raw.ref_inc();
+        self.raw.ref_inc(); // 为 AbortHandle 增加引用计数
         AbortHandle::new(self.raw)
     }
 
-    /// Returns a [task ID] that uniquely identifies this task relative to other
-    /// currently spawned tasks.
-    ///
-    /// [task ID]: crate::task::Id
+    /// 返回任务的唯一 ID
     pub fn id(&self) -> super::Id {
-        // Safety: The header pointer is valid.
+        // Safety: Header 指针有效
         unsafe { Header::get_id(self.raw.header_ptr()) }
     }
 }
 
 impl<T> Unpin for JoinHandle<T> {}
 
+/// JoinHandle 实现 Future，允许 await 等待任务完成。
+///
+/// poll 流程：
+///   1. 检查 coop budget（防止单个 await 点占用过多 CPU）
+///   2. 调用 try_read_output（通过 vtable 分发，类型擦除）：
+///      - 任务未完成：注册 waker（JOIN_WAKER 协议），返回 Pending
+///      - 任务已完成：读取输出，返回 Ready(result)
+///   3. 若返回 Ready，通知 coop 系统已取得进展
 impl<T> Future for JoinHandle<T> {
     type Output = super::Result<T>;
 
@@ -328,25 +124,20 @@ impl<T> Future for JoinHandle<T> {
         ready!(crate::trace::trace_leaf(cx));
         let mut ret = Poll::Pending;
 
-        // Keep track of task budget
+        // 检查 coop budget（协作式调度，防止任务独占线程）
         let coop = ready!(crate::task::coop::poll_proceed(cx));
 
-        // Try to read the task output. If the task is not yet complete, the
-        // waker is stored and is notified once the task does complete.
+        // 通过 vtable 读取任务输出（类型擦除调用）。
+        // 输出变量 ret 在调用前放在栈上，通过 *mut () 传入函数，
+        // 函数内部将其转换回 *mut Poll<Result<T::Output>> 并写入结果。
         //
-        // The function must go via the vtable, which requires erasing generic
-        // types. To do this, the function "return" is placed on the stack
-        // **before** calling the function and is passed into the function using
-        // `*mut ()`.
-        //
-        // Safety:
-        //
-        // The type of `T` must match the task's output type.
+        // Safety: T 必须与任务的输出类型匹配（由类型系统保证）。
         unsafe {
             self.raw.try_read_output(&mut ret, cx.waker());
         }
 
         if ret.is_ready() {
+            // 通知 coop 系统：此 poll 取得了进展（消耗了一个 budget 单位）
             coop.made_progress();
         }
 
@@ -354,13 +145,25 @@ impl<T> Future for JoinHandle<T> {
     }
 }
 
+/// JoinHandle drop 时的处理。
+///
+/// 快速路径（drop_join_handle_fast）：
+///   - 任务处于初始状态（INITIAL_STATE），说明 JoinHandle 从未被 poll
+///   - 使用 CAS 直接清除 JOIN_INTEREST 位并减少引用计数
+///   - 成功则直接返回（无需额外操作）
+///
+/// 慢路径（drop_join_handle_slow）：
+///   - 任务已被 poll 过（可能有 waker 需要清理）
+///   - 清除 JOIN_INTEREST 和 JOIN_WAKER 位
+///   - 若任务已完成，drop 输出结果
+///   - 若有 waker，drop waker
+///   - 减少引用计数（可能触发内存释放）
 impl<T> Drop for JoinHandle<T> {
     fn drop(&mut self) {
         if self.raw.state().drop_join_handle_fast().is_ok() {
-            return;
+            return; // 快速路径成功
         }
-
-        self.raw.drop_join_handle_slow();
+        self.raw.drop_join_handle_slow(); // 慢路径
     }
 }
 
@@ -369,7 +172,7 @@ where
     T: fmt::Debug,
 {
     fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Safety: The header pointer is valid.
+        // Safety: Header 指针有效
         let id_ptr = unsafe { Header::get_id_ptr(self.raw.header_ptr()) };
         let id = unsafe { id_ptr.as_ref() };
         fmt.debug_struct("JoinHandle").field("id", id).finish()

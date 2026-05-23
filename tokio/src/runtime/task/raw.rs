@@ -1,10 +1,6 @@
-// It doesn't make sense to enforce `unsafe_op_in_unsafe_fn` for this module because
-//
-// * This module is doing the low-level task management that requires tons of unsafe
-//   operations.
-// * Excessive `unsafe {}` blocks hurt readability significantly.
-// TODO: replace with `#[expect(unsafe_op_in_unsafe_fn)]` after bumpping
-// the MSRV to 1.81.0.
+// 本模块允许大量 unsafe 操作，因为这是底层任务管理的核心，
+// 过多的 unsafe {} 块会严重影响可读性。
+// TODO: 在 MSRV 升级到 1.81.0 后替换为 `#[expect(unsafe_op_in_unsafe_fn)]`
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use crate::future::Future;
@@ -15,49 +11,60 @@ use std::panic::Location;
 use std::ptr::NonNull;
 use std::task::{Poll, Waker};
 
-/// Raw task handle
+/// 原始任务句柄（类型擦除后的任务指针）
+///
+/// 内部只存储一个指向 Header 的裸指针。
+/// Header 始终是 Cell<T, S> 的第一个字段，因此 *mut Header 与 *mut Cell<T, S> 可以互转。
+/// 通过 Vtable 中的函数指针实现对具体类型 T、S 的分发，实现类型擦除。
 #[derive(Clone)]
 pub(crate) struct RawTask {
+    /// 指向任务内存块首部（Header）的非空裸指针
     ptr: NonNull<Header>,
 }
 
+/// 任务虚函数表（Vtable）
+///
+/// 每种 (T: Future, S: Schedule) 组合对应一个静态 Vtable 实例。
+/// 通过函数指针实现对泛型任务的类型擦除调用，类似 C++ 的虚函数表。
 pub(super) struct Vtable {
-    /// Polls the future.
+    /// 驱动 Future 执行一步（poll）
     pub(super) poll: unsafe fn(NonNull<Header>),
 
-    /// Schedules the task for execution on the runtime.
+    /// 将任务重新提交到调度器的运行队列
     pub(super) schedule: unsafe fn(NonNull<Header>),
 
-    /// Deallocates the memory.
+    /// 释放任务占用的堆内存
     pub(super) dealloc: unsafe fn(NonNull<Header>),
 
-    /// Reads the task output, if complete.
+    /// 读取任务的输出结果（仅在任务完成后有效）
     pub(super) try_read_output: unsafe fn(NonNull<Header>, *mut (), &Waker),
 
-    /// The join handle has been dropped.
+    /// JoinHandle 被丢弃时的慢路径处理（需要清理 waker 等资源）
     pub(super) drop_join_handle_slow: unsafe fn(NonNull<Header>),
 
-    /// An abort handle has been dropped.
+    /// AbortHandle 被丢弃时减少引用计数
     pub(super) drop_abort_handle: unsafe fn(NonNull<Header>),
 
-    /// Scheduler is being shutdown.
+    /// 调度器关闭时强制取消任务
     pub(super) shutdown: unsafe fn(NonNull<Header>),
 
-    /// The number of bytes that the `trailer` field is offset from the header.
+    /// Trailer 字段相对于 Header 起始地址的字节偏移量
+    /// （用于从 Header 指针定位 Trailer）
     pub(super) trailer_offset: usize,
 
-    /// The number of bytes that the `scheduler` field is offset from the header.
+    /// scheduler 字段相对于 Header 起始地址的字节偏移量
+    /// （Core<T,S> 的第一个字段就是 scheduler，所以与 Core 偏移相同）
     pub(super) scheduler_offset: usize,
 
-    /// The number of bytes that the `id` field is offset from the header.
+    /// task id 字段相对于 Header 起始地址的字节偏移量
     pub(super) id_offset: usize,
 
-    /// The number of bytes that the `spawned_at` field is offset from the header.
+    /// 任务 spawn 位置（源码位置）相对于 Header 起始地址的字节偏移量
     #[cfg(tokio_unstable)]
     pub(super) spawn_location_offset: usize,
 }
 
-/// Get the vtable for the requested `T` and `S` generics.
+/// 为指定的 T（Future）和 S（Schedule）类型获取对应的静态 Vtable 引用
 pub(super) fn vtable<T: Future, S: Schedule>() -> &'static Vtable {
     &Vtable {
         poll: poll::<T, S>,
@@ -75,16 +82,17 @@ pub(super) fn vtable<T: Future, S: Schedule>() -> &'static Vtable {
     }
 }
 
-/// Calling `get_trailer_offset` directly in vtable doesn't work because it
-/// prevents the vtable from being promoted to a static reference.
+/// 辅助结构体，用于在编译期计算 Cell<T, S> 各字段的内存偏移量。
 ///
-/// See this thread for more info:
-/// <https://users.rust-lang.org/t/custom-vtables-with-integers/78508>
+/// 直接在 vtable 函数中调用 get_trailer_offset 等函数会阻止 vtable 被提升为静态引用，
+/// 因此通过这个辅助结构体的关联常量来绕过该限制。
+/// 参考：https://users.rust-lang.org/t/custom-vtables-with-integers/78508
 struct OffsetHelper<T, S>(T, S);
 impl<T: Future, S: Schedule> OffsetHelper<T, S> {
-    // Pass `size_of`/`align_of` as arguments rather than calling them directly
-    // inside `get_trailer_offset` because trait bounds on generic parameters
-    // of const fn are unstable on our MSRV.
+    // 将 size_of/align_of 作为参数传入而非在 const fn 内直接调用，
+    // 是因为在我们的 MSRV 上，const fn 的泛型参数 trait bound 还不稳定。
+
+    /// Trailer 字段在 Cell<T, S> 中的字节偏移（按 #[repr(C)] 布局规则计算）
     const TRAILER_OFFSET: usize = get_trailer_offset(
         std::mem::size_of::<Header>(),
         std::mem::size_of::<Core<T, S>>(),
@@ -92,13 +100,14 @@ impl<T: Future, S: Schedule> OffsetHelper<T, S> {
         std::mem::align_of::<Trailer>(),
     );
 
-    // The `scheduler` is the first field of `Core`, so it has the same
-    // offset as `Core`.
+    /// scheduler 字段在 Cell<T, S> 中的字节偏移
+    /// （scheduler 是 Core 的第一个字段，所以偏移等于 Core 的偏移）
     const SCHEDULER_OFFSET: usize = get_core_offset(
         std::mem::size_of::<Header>(),
         std::mem::align_of::<Core<T, S>>(),
     );
 
+    /// task id 字段在 Cell<T, S> 中的字节偏移
     const ID_OFFSET: usize = get_id_offset(
         std::mem::size_of::<Header>(),
         std::mem::align_of::<Core<T, S>>(),
@@ -106,6 +115,7 @@ impl<T: Future, S: Schedule> OffsetHelper<T, S> {
         std::mem::align_of::<Id>(),
     );
 
+    /// spawn 位置字段在 Cell<T, S> 中的字节偏移
     #[cfg(tokio_unstable)]
     const SPAWN_LOCATION_OFFSET: usize = get_spawn_location_offset(
         std::mem::size_of::<Header>(),
@@ -117,11 +127,10 @@ impl<T: Future, S: Schedule> OffsetHelper<T, S> {
     );
 }
 
-/// Compute the offset of the `Trailer` field in `Cell<T, S>` using the
-/// `#[repr(C)]` algorithm.
+/// 按 #[repr(C)] 布局规则计算 Trailer 字段在 Cell<T, S> 中的字节偏移。
 ///
-/// Pseudo-code for the `#[repr(C)]` algorithm can be found here:
-/// <https://doc.rust-lang.org/reference/type-layout.html#reprc-structs>
+/// #[repr(C)] 布局算法伪代码参见：
+/// https://doc.rust-lang.org/reference/type-layout.html#reprc-structs
 const fn get_trailer_offset(
     header_size: usize,
     core_size: usize,
@@ -130,12 +139,14 @@ const fn get_trailer_offset(
 ) -> usize {
     let mut offset = header_size;
 
+    // 对齐 Core 字段
     let core_misalign = offset % core_align;
     if core_misalign > 0 {
         offset += core_align - core_misalign;
     }
     offset += core_size;
 
+    // 对齐 Trailer 字段
     let trailer_misalign = offset % trailer_align;
     if trailer_misalign > 0 {
         offset += trailer_align - trailer_misalign;
@@ -144,11 +155,7 @@ const fn get_trailer_offset(
     offset
 }
 
-/// Compute the offset of the `Core<T, S>` field in `Cell<T, S>` using the
-/// `#[repr(C)]` algorithm.
-///
-/// Pseudo-code for the `#[repr(C)]` algorithm can be found here:
-/// <https://doc.rust-lang.org/reference/type-layout.html#reprc-structs>
+/// 按 #[repr(C)] 布局规则计算 Core<T, S> 字段在 Cell<T, S> 中的字节偏移。
 const fn get_core_offset(header_size: usize, core_align: usize) -> usize {
     let mut offset = header_size;
 
@@ -160,11 +167,7 @@ const fn get_core_offset(header_size: usize, core_align: usize) -> usize {
     offset
 }
 
-/// Compute the offset of the `Id` field in `Cell<T, S>` using the
-/// `#[repr(C)]` algorithm.
-///
-/// Pseudo-code for the `#[repr(C)]` algorithm can be found here:
-/// <https://doc.rust-lang.org/reference/type-layout.html#reprc-structs>
+/// 按 #[repr(C)] 布局规则计算 Id 字段在 Cell<T, S> 中的字节偏移。
 const fn get_id_offset(
     header_size: usize,
     core_align: usize,
@@ -182,11 +185,7 @@ const fn get_id_offset(
     offset
 }
 
-/// Compute the offset of the `&'static Location<'static>` field in `Cell<T, S>`
-/// using the `#[repr(C)]` algorithm.
-///
-/// Pseudo-code for the `#[repr(C)]` algorithm can be found here:
-/// <https://doc.rust-lang.org/reference/type-layout.html#reprc-structs>
+/// 按 #[repr(C)] 布局规则计算 spawn 位置字段在 Cell<T, S> 中的字节偏移。
 #[cfg(tokio_unstable)]
 const fn get_spawn_location_offset(
     header_size: usize,
@@ -208,6 +207,12 @@ const fn get_spawn_location_offset(
 }
 
 impl RawTask {
+    /// 创建新任务，在堆上分配 Cell<T, S>，返回指向其 Header 的 RawTask。
+    ///
+    /// 初始引用计数为 3：
+    ///   1. OwnedTasks 持有的引用
+    ///   2. 作为 Notified 提交给调度器的引用
+    ///   3. JoinHandle 持有的引用
     pub(super) fn new<T, S>(
         task: T,
         scheduler: S,
@@ -218,6 +223,7 @@ impl RawTask {
         T: Future,
         S: Schedule,
     {
+        // 在堆上分配 Cell<T, S>，然后将 Box 转为裸指针（转移所有权）
         let ptr = Box::into_raw(Cell::<_, S>::new(
             task,
             scheduler,
@@ -226,52 +232,61 @@ impl RawTask {
             #[cfg(tokio_unstable)]
             _spawned_at.0,
         ));
+        // Cell 的第一个字段是 Header，所以可以直接将 *mut Cell 转为 *mut Header
         let ptr = unsafe { NonNull::new_unchecked(ptr.cast()) };
 
         RawTask { ptr }
     }
 
+    /// 从已有的 Header 指针构造 RawTask（不增加引用计数）
+    ///
     /// # Safety
     ///
-    /// `ptr` must be a valid pointer to a [`Header`].
+    /// `ptr` 必须是指向有效 Header 的非空指针。
     pub(super) unsafe fn from_raw(ptr: NonNull<Header>) -> RawTask {
         RawTask { ptr }
     }
 
+    /// 返回 Header 的非空指针
     pub(super) fn header_ptr(&self) -> NonNull<Header> {
         self.ptr
     }
 
+    /// 返回 Trailer 的非空指针（通过 vtable 中的偏移量计算）
     pub(super) fn trailer_ptr(&self) -> NonNull<Trailer> {
         unsafe { Header::get_trailer(self.ptr) }
     }
 
-    /// Returns a reference to the task's header.
+    /// 返回 Header 的不可变引用
     pub(super) fn header(&self) -> &Header {
         unsafe { self.ptr.as_ref() }
     }
 
-    /// Returns a reference to the task's trailer.
+    /// 返回 Trailer 的不可变引用
     pub(super) fn trailer(&self) -> &Trailer {
         unsafe { &*self.trailer_ptr().as_ptr() }
     }
 
-    /// Returns a reference to the task's state.
+    /// 返回任务状态（State）的不可变引用
     pub(super) fn state(&self) -> &State {
         &self.header().state
     }
 
-    /// Safety: mutual exclusion is required to call this function.
+    /// 驱动 Future 执行一步（poll）。
+    ///
+    /// Safety: 调用者必须保证对任务的互斥访问（通过 RUNNING 位实现）。
     pub(crate) fn poll(self) {
         let vtable = self.header().vtable;
         unsafe { (vtable.poll)(self.ptr) }
     }
 
+    /// 将任务重新提交到调度器的运行队列（通过 vtable 分发到具体调度器）
     pub(super) fn schedule(self) {
         let vtable = self.header().vtable;
         unsafe { (vtable.schedule)(self.ptr) }
     }
 
+    /// 释放任务占用的堆内存（引用计数归零时调用）
     pub(super) fn dealloc(self) {
         let vtable = self.header().vtable;
         unsafe {
@@ -279,40 +294,41 @@ impl RawTask {
         }
     }
 
-    /// Safety: `dst` must be a `*mut Poll<super::Result<T::Output>>` where `T`
-    /// is the future stored by the task.
+    /// 尝试读取任务的输出结果。
+    ///
+    /// Safety: `dst` 必须是 `*mut Poll<super::Result<T::Output>>` 类型的指针，
+    /// 其中 T 是该任务存储的 Future 类型。
     pub(super) unsafe fn try_read_output<O>(self, dst: *mut Poll<super::Result<O>>, waker: &Waker) {
         let vtable = self.header().vtable;
         (vtable.try_read_output)(self.ptr, dst as *mut _, waker);
     }
 
+    /// JoinHandle 丢弃时的慢路径处理（需要清理 waker 等资源）
     pub(super) fn drop_join_handle_slow(self) {
         let vtable = self.header().vtable;
         unsafe { (vtable.drop_join_handle_slow)(self.ptr) }
     }
 
+    /// AbortHandle 丢弃时减少引用计数
     pub(super) fn drop_abort_handle(self) {
         let vtable = self.header().vtable;
         unsafe { (vtable.drop_abort_handle)(self.ptr) }
     }
 
+    /// 调度器关闭时强制取消任务
     pub(super) fn shutdown(self) {
         let vtable = self.header().vtable;
         unsafe { (vtable.shutdown)(self.ptr) }
     }
 
-    /// Increment the task's reference count.
-    ///
-    /// Currently, this is used only when creating an `AbortHandle`.
+    /// 增加任务引用计数（目前仅在创建 AbortHandle 时使用）
     pub(super) fn ref_inc(self) {
         self.header().state.ref_inc();
     }
 
-    /// Get the queue-next pointer
+    /// 获取注入队列中的 next 指针（用于无锁链表）
     ///
-    /// This is for usage by the injection queue
-    ///
-    /// Safety: make sure only one queue uses this and access is synchronized.
+    /// Safety: 确保只有一个队列使用此字段，且访问已同步。
     pub(crate) unsafe fn get_queue_next(self) -> Option<RawTask> {
         self.header()
             .queue_next
@@ -320,11 +336,9 @@ impl RawTask {
             .map(|p| RawTask::from_raw(p))
     }
 
-    /// Sets the queue-next pointer
+    /// 设置注入队列中的 next 指针（用于无锁链表）
     ///
-    /// This is for usage by the injection queue
-    ///
-    /// Safety: make sure only one queue uses this and access is synchronized.
+    /// Safety: 确保只有一个队列使用此字段，且访问已同步。
     pub(crate) unsafe fn set_queue_next(self, val: Option<RawTask>) {
         self.header().set_next(val.map(|task| task.ptr));
     }
@@ -332,11 +346,17 @@ impl RawTask {
 
 impl Copy for RawTask {}
 
+// ===== Vtable 函数实现 =====
+// 以下函数是 Vtable 中函数指针的具体实现，通过泛型参数恢复类型信息，
+// 然后委托给 Harness<T, S> 执行实际操作。
+
+/// poll vtable 函数：将 Header 指针转为 Harness<T, S>，然后 poll Future
 unsafe fn poll<T: Future, S: Schedule>(ptr: NonNull<Header>) {
     let harness = Harness::<T, S>::from_raw(ptr);
     harness.poll();
 }
 
+/// schedule vtable 函数：从 Header 指针获取调度器，将任务作为 Notified 提交
 unsafe fn schedule<S: Schedule>(ptr: NonNull<Header>) {
     use crate::runtime::task::{Notified, Task};
 
@@ -346,11 +366,13 @@ unsafe fn schedule<S: Schedule>(ptr: NonNull<Header>) {
         .schedule(Notified(Task::from_raw(ptr.cast())));
 }
 
+/// dealloc vtable 函数：释放任务内存
 unsafe fn dealloc<T: Future, S: Schedule>(ptr: NonNull<Header>) {
     let harness = Harness::<T, S>::from_raw(ptr);
     harness.dealloc();
 }
 
+/// try_read_output vtable 函数：读取任务输出结果
 unsafe fn try_read_output<T: Future, S: Schedule>(
     ptr: NonNull<Header>,
     dst: *mut (),
@@ -362,16 +384,19 @@ unsafe fn try_read_output<T: Future, S: Schedule>(
     harness.try_read_output(out, waker);
 }
 
+/// drop_join_handle_slow vtable 函数：JoinHandle 丢弃时的慢路径
 unsafe fn drop_join_handle_slow<T: Future, S: Schedule>(ptr: NonNull<Header>) {
     let harness = Harness::<T, S>::from_raw(ptr);
     harness.drop_join_handle_slow();
 }
 
+/// drop_abort_handle vtable 函数：AbortHandle 丢弃时减少引用计数
 unsafe fn drop_abort_handle<T: Future, S: Schedule>(ptr: NonNull<Header>) {
     let harness = Harness::<T, S>::from_raw(ptr);
     harness.drop_reference();
 }
 
+/// shutdown vtable 函数：强制关闭任务
 unsafe fn shutdown<T: Future, S: Schedule>(ptr: NonNull<Header>) {
     let harness = Harness::<T, S>::from_raw(ptr);
     harness.shutdown();

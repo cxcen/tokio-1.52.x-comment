@@ -1,3 +1,26 @@
+// 运行时线程上下文（Thread-Local Context）
+//
+// 每个线程通过线程局部变量 CONTEXT 存储与当前运行时相关的状态。
+// 这是 Tokio 运行时与线程交互的核心机制：
+//
+//   - current：当前活跃的调度器 Handle（用于 spawn、访问驱动器等）
+//   - scheduler：调度器内部上下文（worker 的 Core、defer 队列等）
+//   - current_task_id：当前正在执行的任务 ID（用于 tokio::task::id()）
+//   - runtime：当前线程是否在运行时上下文中（EnterRuntime 状态）
+//   - budget：协作式调度的剩余 budget（coop 机制）
+//   - rng：线程局部随机数生成器
+//
+// # 关键函数
+//
+//   with_current(f)：获取当前调度器 Handle 并调用 f
+//     → 用于 tokio::spawn、tokio::task::id() 等 API
+//
+//   with_scheduler(f)：获取调度器内部上下文并调用 f
+//     → 用于 yield_now、defer 等需要访问 worker Core 的操作
+//
+//   defer(waker)：将 Waker 加入延迟队列（yield_now 使用）
+//     → 若不在运行时上下文中，直接调用 wake_by_ref
+
 use crate::loom::thread::AccessError;
 use crate::task::coop;
 
@@ -33,37 +56,51 @@ cfg_rt_multi_thread! {
     pub(crate) use runtime_mt::{current_enter_context, exit_runtime};
 }
 
+/// 线程局部上下文（每个线程一份，存储运行时相关状态）
 struct Context {
-    /// Uniquely identifies the current thread
+    /// 当前线程的唯一 ID（懒初始化，首次访问时分配）
     #[cfg(feature = "rt")]
     thread_id: Cell<Option<ThreadId>>,
 
-    /// Handle to the runtime scheduler running on the current thread.
+    /// 当前活跃的调度器 Handle（通过 enter_runtime 或 Handle::enter 设置）。
+    ///
+    /// 用于 tokio::spawn、访问 I/O 驱动器等需要调度器的操作。
+    /// 支持嵌套（depth 计数器追踪嵌套层数）。
     #[cfg(feature = "rt")]
     current: current::HandleCell,
 
-    /// Handle to the scheduler's internal "context"
+    /// 调度器内部上下文（worker 线程的 Core、defer 队列等）。
+    ///
+    /// 仅在 worker 线程执行任务期间有效。
+    /// 通过 set_scheduler/with_scheduler 访问。
     #[cfg(feature = "rt")]
     scheduler: Scoped<scheduler::Context>,
 
+    /// 当前正在执行的任务 ID（用于 tokio::task::id() API）。
+    ///
+    /// 在 Core::poll 中通过 TaskIdGuard 设置和恢复（支持嵌套任务）。
     #[cfg(feature = "rt")]
     current_task_id: Cell<Option<Id>>,
 
-    /// Tracks if the current thread is currently driving a runtime.
-    /// Note, that if this is set to "entered", the current scheduler
-    /// handle may not reference the runtime currently executing. This
-    /// is because other runtime handles may be set to current from
-    /// within a runtime.
+    /// 当前线程是否在运行时上下文中（EnterRuntime 状态）。
+    ///
+    /// 注意：即使设置了 "entered"，current 中的 Handle 也可能不是当前执行的运行时，
+    /// 因为可以在运行时内部设置其他运行时 Handle 为 current。
     #[cfg(feature = "rt")]
     runtime: Cell<EnterRuntime>,
 
+    /// 线程局部随机数生成器（用于 tokio::select! 的随机分支选择等）
     #[cfg(any(feature = "rt", feature = "macros"))]
     rng: Cell<Option<FastRand>>,
 
-    /// Tracks the amount of "work" a task may still do before yielding back to
-    /// the scheduler
+    /// 协作式调度的剩余 budget（coop 机制）。
+    ///
+    /// 每次 poll 任务时设置初始 budget，每次 await 点消耗一个单位。
+    /// budget 耗尽时，任务应主动让出 CPU（返回 Pending）。
+    /// 初始值为 unconstrained（无限制），在 coop::budget 调用时设置有限值。
     budget: Cell<coop::Budget>,
 
+    /// 任务追踪上下文（仅在 taskdump 功能启用时有效）
     #[cfg(all(
         tokio_unstable,
         feature = "taskdump",
@@ -74,35 +111,32 @@ struct Context {
     trace: trace::Context,
 }
 
+/// 线程局部 CONTEXT 实例（每个线程一份，const 初始化）
 tokio_thread_local! {
     static CONTEXT: Context = const {
         Context {
             #[cfg(feature = "rt")]
             thread_id: Cell::new(None),
 
-            // Tracks the current runtime handle to use when spawning,
-            // accessing drivers, etc...
+            // 当前调度器 Handle（spawn、访问驱动器等使用）
             #[cfg(feature = "rt")]
             current: current::HandleCell::new(),
 
-            // Tracks the current scheduler internal context
+            // 调度器内部上下文（worker Core、defer 队列等）
             #[cfg(feature = "rt")]
             scheduler: Scoped::new(),
 
             #[cfg(feature = "rt")]
             current_task_id: Cell::new(None),
 
-            // Tracks if the current thread is currently driving a runtime.
-            // Note, that if this is set to "entered", the current scheduler
-            // handle may not reference the runtime currently executing. This
-            // is because other runtime handles may be set to current from
-            // within a runtime.
+            // 当前线程是否在运行时上下文中
             #[cfg(feature = "rt")]
             runtime: Cell::new(EnterRuntime::NotEntered),
 
             #[cfg(any(feature = "rt", feature = "macros"))]
             rng: Cell::new(None),
 
+            // 初始 budget 为无限制（在 coop::budget 调用时设置有限值）
             budget: Cell::new(coop::Budget::unconstrained()),
 
             #[cfg(all(
@@ -121,6 +155,7 @@ tokio_thread_local! {
     }
 }
 
+/// 获取线程局部随机数（用于 tokio::select! 等）
 #[cfg(any(feature = "macros", all(feature = "sync", feature = "rt")))]
 pub(crate) fn thread_rng_n(n: u32) -> u32 {
     CONTEXT.with(|ctx| {
@@ -131,6 +166,7 @@ pub(crate) fn thread_rng_n(n: u32) -> u32 {
     })
 }
 
+/// 访问当前线程的 coop budget（用于 coop::poll_proceed 等）
 pub(crate) fn budget<R>(f: impl FnOnce(&Cell<coop::Budget>) -> R) -> Result<R, AccessError> {
     CONTEXT.try_with(|ctx| f(&ctx.budget))
 }
@@ -138,6 +174,7 @@ pub(crate) fn budget<R>(f: impl FnOnce(&Cell<coop::Budget>) -> R) -> Result<R, A
 cfg_rt! {
     use crate::runtime::ThreadId;
 
+    /// 获取当前线程 ID（懒初始化，首次调用时分配）
     pub(crate) fn thread_id() -> Result<ThreadId, AccessError> {
         CONTEXT.try_with(|ctx| {
             match ctx.thread_id.get() {
@@ -151,36 +188,46 @@ cfg_rt! {
         })
     }
 
+    /// 设置当前正在执行的任务 ID，返回之前的 ID（用于 TaskIdGuard）
     pub(crate) fn set_current_task_id(id: Option<Id>) -> Option<Id> {
         CONTEXT.try_with(|ctx| ctx.current_task_id.replace(id)).unwrap_or(None)
     }
 
+    /// 获取当前正在执行的任务 ID（用于 tokio::task::id() API）
     pub(crate) fn current_task_id() -> Option<Id> {
         CONTEXT.try_with(|ctx| ctx.current_task_id.get()).unwrap_or(None)
     }
 
+    /// 获取当前 worker 的索引（仅多线程调度器，用于指标）
     #[cfg(tokio_unstable)]
     pub(crate) fn worker_index() -> Option<usize> {
         with_scheduler(|ctx| ctx.and_then(|c| c.worker_index()))
     }
 
+    /// 将 Waker 加入延迟队列（yield_now 使用）。
+    ///
+    /// 若不在运行时上下文中（scheduler 为 None），直接调用 wake_by_ref 立即唤醒。
+    /// 这处理了 block_in_place 期间 core 被转移的情况。
     #[track_caller]
     pub(crate) fn defer(waker: &Waker) {
         with_scheduler(|maybe_scheduler| {
             if let Some(scheduler) = maybe_scheduler {
                 scheduler.defer(waker);
             } else {
-                // Called from outside of the runtime, immediately wake the
-                // task.
+                // 不在运行时上下文中，立即唤醒
                 waker.wake_by_ref();
             }
         });
     }
 
+    /// 设置调度器内部上下文（在 worker 线程执行任务期间调用）
     pub(super) fn set_scheduler<R>(v: &scheduler::Context, f: impl FnOnce() -> R) -> R {
         CONTEXT.with(|c| c.scheduler.set(v, f))
     }
 
+    /// 访问调度器内部上下文（需要在运行时上下文中）。
+    ///
+    /// 若当前线程不在运行时上下文中（runtime != Entered），传入 None。
     #[track_caller]
     pub(super) fn with_scheduler<R>(f: impl FnOnce(Option<&scheduler::Context>) -> R) -> R {
         let mut f = Some(f);
@@ -196,8 +243,11 @@ cfg_rt! {
     }
 
     cfg_taskdump! {
-        /// SAFETY: Callers of this function must ensure that trace frames always
-        /// form a valid linked list.
+        /// 访问任务追踪上下文（用于 taskdump 功能）
+        ///
+        /// # Safety
+        ///
+        /// 调用者必须确保追踪帧始终构成有效的链表。
         pub(crate) unsafe fn with_trace<R>(f: impl FnOnce(&trace::Context) -> R) -> Option<R> {
             CONTEXT.try_with(|c| f(&c.trace)).ok()
         }

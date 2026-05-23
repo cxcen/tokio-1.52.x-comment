@@ -1,3 +1,8 @@
+// 调度器运行时配置（Config）
+//
+// 存储运行时构建时的配置选项，在调度器初始化后不可变。
+// 通过 RuntimeBuilder 设置，传递给调度器的 Core/Shared 结构体。
+
 #![cfg_attr(
     any(not(all(tokio_unstable, feature = "full")), target_family = "wasm"),
     allow(dead_code)

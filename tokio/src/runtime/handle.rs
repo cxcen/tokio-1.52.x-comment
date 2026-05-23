@@ -1,16 +1,34 @@
+// 运行时句柄（Handle）— 对外暴露的运行时访问接口
+//
+// Handle 是用户代码与 Tokio 运行时交互的主要入口：
+//   - 通过 Handle::current() 获取当前线程的运行时句柄
+//   - 通过 handle.spawn() 在运行时上 spawn 任务
+//   - 通过 handle.enter() 进入运行时上下文（允许创建 Sleep、TcpStream 等）
+//   - 通过 handle.block_on() 在当前线程上阻塞执行 Future
+//
+// # 内部结构
+//
+// Handle 内部持有 scheduler::Handle（枚举，区分单线程和多线程调度器）。
+// 通过 scheduler::Handle 的方法分发到具体的调度器实现。
+//
+// # 引用计数
+//
+// Handle 内部是引用计数的（Arc），可以自由克隆。
+// 克隆 Handle 不会创建新的运行时，只是增加引用计数。
+
 use crate::runtime;
 use crate::runtime::{context, scheduler, RuntimeFlavor, RuntimeMetrics};
 
-/// Handle to the runtime.
+/// 运行时句柄（对外公开的运行时访问接口）。
 ///
-/// The handle is internally reference-counted and can be freely cloned. A handle can be
-/// obtained using the [`Runtime::handle`] method.
+/// 内部引用计数，可以自由克隆。
+/// 通过 [`Runtime::handle`] 方法获取。
 ///
 /// [`Runtime::handle`]: crate::runtime::Runtime::handle()
 #[derive(Debug, Clone)]
-// When the `rt` feature is *not* enabled, this type is still defined, but not
-// included in the public API.
+// 当 `rt` feature 未启用时，此类型仍然定义，但不包含在公开 API 中。
 pub struct Handle {
+    /// 内部调度器句柄（区分单线程和多线程调度器）
     pub(crate) inner: scheduler::Handle,
 }
 
@@ -23,16 +41,18 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::{error, fmt, mem};
 
-/// Runtime context guard.
+/// 运行时上下文守卫（RAII 模式）。
 ///
-/// Returned by [`Runtime::enter`] and [`Handle::enter`], the context guard exits
-/// the runtime context on drop.
+/// 由 [`Runtime::enter`] 和 [`Handle::enter`] 返回，
+/// drop 时自动退出运行时上下文。
 ///
 /// [`Runtime::enter`]: fn@crate::runtime::Runtime::enter
 #[derive(Debug)]
 #[must_use = "Creating and dropping a guard does nothing"]
 pub struct EnterGuard<'a> {
+    /// 调度器 Handle 守卫（drop 时恢复之前的 Handle）
     _guard: context::SetCurrentGuard,
+    /// 生命周期标记：绑定到 Handle 的生命周期，防止 Handle 在守卫之前被 drop
     _handle_lifetime: PhantomData<&'a Handle>,
 }
 

@@ -1,182 +1,101 @@
-//! The task module.
+//! 任务模块（Task Module）
 //!
-//! The task module contains the code that manages spawned tasks and provides a
-//! safe API for the rest of the runtime to use. Each task in a runtime is
-//! stored in an `OwnedTasks` or `LocalOwnedTasks` object.
+//! 本模块管理所有 spawn 的任务，为运行时其他部分提供安全的 API。
+//! 每个任务存储在 `OwnedTasks` 或 `LocalOwnedTasks` 中。
 //!
-//! # Task reference types
+//! # 任务引用类型
 //!
-//! A task is usually referenced by multiple handles, and there are several
-//! types of handles.
+//! 一个任务通常被多个句柄引用，每种句柄类型对应不同的访问权限：
 //!
-//!  * `OwnedTask` - tasks stored in an `OwnedTasks` or `LocalOwnedTasks` are of this
-//!    reference type.
+//!  * `Task<S>`（OwnedTask）- 存储在 `OwnedTasks`/`LocalOwnedTasks` 中的所有权引用。
+//!    持有此引用意味着任务在链表中，运行时负责其生命周期。
 //!
-//!  * `JoinHandle` - each task has a `JoinHandle` that allows access to the output
-//!    of the task.
+//!  * `JoinHandle<T>` - 允许等待任务完成并获取输出的句柄。
+//!    持有 JOIN_INTEREST 位，可以 await 获取 Result<T, JoinError>。
 //!
-//!  * `Waker` - every waker for a task has this reference type. There can be any
-//!    number of waker references.
+//!  * `Waker` - 任务的唤醒器，可以有任意数量。
+//!    每个 Waker 持有一个引用计数，通过 wake() 将任务重新入队。
 //!
-//!  * `Notified` - tracks whether the task is notified.
+//!  * `Notified<S>` - 追踪任务是否已被通知（已入队）。
+//!    同一时刻最多只有一个 Notified 存在（由 NOTIFIED 位保证）。
+//!    持有此引用意味着任务在运行队列中，等待被 poll。
 //!
-//!  * `Unowned` - this task reference type is used for tasks not stored in any
-//!    runtime. Mainly used for blocking tasks, but also in tests.
+//!  * `UnownedTask<S>` - 不存储在任何运行时中的任务引用（主要用于 blocking 任务）。
+//!    持有两个引用计数（相当于 Task + Notified）。
 //!
-//! The task uses a reference count to keep track of how many active references
-//! exist. The `Unowned` reference type takes up two ref-counts. All other
-//! reference types take up a single ref-count.
+//! 任务使用引用计数追踪活跃引用数量：
+//!   - `UnownedTask` 占用两个引用计数
+//!   - 其他所有引用类型各占一个引用计数
+//!   - 除 Waker 外，每种引用类型最多只有一个实例
 //!
-//! Besides the waker type, each task has at most one of each reference type.
+//! # 初始引用计数
 //!
-//! # State
+//! 任务创建时引用计数为 3：
+//!   1. Task（存入 OwnedTasks）
+//!   2. Notified（提交给调度器）
+//!   3. JoinHandle（返回给调用者）
 //!
-//! The task stores its state in an atomic `usize` with various bitfields for the
-//! necessary information. The state has the following bitfields:
+//! # 状态位（State Bitfields）
 //!
-//!  * `RUNNING` - Tracks whether the task is currently being polled or cancelled.
-//!    This bit functions as a lock around the task.
+//! 任务状态存储在一个原子 usize 中，通过位域编码：
 //!
-//!  * `COMPLETE` - Is one once the future has fully completed and has been
-//!    dropped. Never unset once set. Never set together with RUNNING.
+//!  * `RUNNING`（bit 0）- 任务正在被 poll 或取消中（充当互斥锁）
+//!  * `COMPLETE`（bit 1）- Future 已完成并被 drop（一旦置位永不清除）
+//!  * `NOTIFIED`（bit 2）- 存在一个 Notified 对象（任务已入队）
+//!  * `CANCELLED`（bit 5）- 任务应尽快被取消
+//!  * `JOIN_INTEREST`（bit 3）- JoinHandle 仍然存活
+//!  * `JOIN_WAKER`（bit 4）- JoinHandle 的 waker 访问控制位（详见下方协议）
+//!  * 高位 - 引用计数
 //!
-//!  * `NOTIFIED` - Tracks whether a Notified object currently exists.
+//! # 任务字段访问规则
 //!
-//!  * `CANCELLED` - Is set to one for tasks that should be cancelled as soon as
-//!    possible. May take any value for completed tasks.
+//!  * `state` 字段：通过原子指令访问
+//!  * `owned` 字段（链表指针）：OwnedTask 引用有独占访问权
+//!  * `queue_next` 字段（注入队列指针）：Notified 引用有独占访问权
+//!  * `owner_id` 字段：构造时设置，之后不可变，任何人可以无锁读取
+//!  * `stage` 字段（Future 或输出）：
+//!    - COMPLETE=0 时：RUNNING 位充当锁，只有设置了 RUNNING 的线程可以访问
+//!    - COMPLETE=1 时：JoinHandle 有独占访问权
+//!  * `waker` 字段（JoinHandle 的 waker）：通过 JOIN_WAKER 位控制访问：
 //!
-//!  * `JOIN_INTEREST` - Is set to one if there exists a `JoinHandle`.
+//! ## JOIN_WAKER 访问控制协议
 //!
-//!  * `JOIN_WAKER` - Acts as an access control bit for the join handle waker. The
-//!    protocol for its usage is described below.
+//!    1. JOIN_WAKER 初始化为 0
+//!    2. JOIN_WAKER=0 时：JoinHandle 有独占（可变）访问权
+//!    3. JOIN_WAKER=1 时：JoinHandle 有共享（只读）访问权
+//!    4. JOIN_WAKER=1 且 COMPLETE=1 时：运行时有共享（只读）访问权
+//!    5. JoinHandle 写入 waker 的步骤：
+//!       (i) 将 JOIN_WAKER 从 1 改为 0（获取独占访问权）
+//!       (ii) 写入新 waker
+//!       (iii) 将 JOIN_WAKER 从 0 改为 1
+//!    6. JoinHandle 只能在 COMPLETE=0 时修改 JOIN_WAKER；
+//!       运行时只能在 COMPLETE=1 时修改 JOIN_WAKER
+//!    7. JOIN_INTEREST=0 且 COMPLETE=1 时：运行时有独占（可变）访问权
 //!
-//! The rest of the bits are used for the ref-count.
+//! # 安全性说明
 //!
-//! # Fields in the task
+//! ## poll/drop Future
 //!
-//! The task has various fields. This section describes how and when it is safe
-//! to access a field.
+//! 对 Future 的任何可变访问都在通过 RUNNING 位获取锁之后进行，保证独占访问。
+//! 任务完成时，输出的独占访问权转移给 JoinHandle。
+//! 若 JoinHandle 已丢弃，执行完成转换的线程保留独占访问权并立即 drop 输出。
 //!
-//!  * The state field is accessed with atomic instructions.
+//! ## non-Send Future
 //!
-//!  * The `OwnedTask` reference has exclusive access to the `owned` field.
+//! non-Send Future 绑定到 LocalOwnedTasks，只能通过 LocalNotified 或
+//! LocalOwnedTasks::shutdown_all 来 poll 或 drop，保证在正确的线程上执行。
 //!
-//!  * The Notified reference has exclusive access to the `queue_next` field.
+//! ## non-Send 输出
 //!
-//!  * The `owner_id` field can be set as part of construction of the task, but
-//!    is otherwise immutable and anyone can access the field immutably without
-//!    synchronization.
+//! non-Send 输出只能在 Future 被 poll 的线程上 drop（即 spawn 线程）。
+//! 由于 JoinHandle<Output> 在 Output 非 Send 时也是 !Send，
+//! JoinHandle 不会将输出跨线程移动。
 //!
-//!  * If COMPLETE is one, then the `JoinHandle` has exclusive access to the
-//!    stage field. If COMPLETE is zero, then the RUNNING bitfield functions as
-//!    a lock for the stage field, and it can be accessed only by the thread
-//!    that set RUNNING to one.
+//! ## 递归 poll/shutdown
 //!
-//!  * The waker field may be concurrently accessed by different threads: in one
-//!    thread the runtime may complete a task and *read* the waker field to
-//!    invoke the waker, and in another thread the task's `JoinHandle` may be
-//!    polled, and if the task hasn't yet completed, the `JoinHandle` may *write*
-//!    a waker to the waker field. The `JOIN_WAKER` bit ensures safe access by
-//!    multiple threads to the waker field using the following rules:
-//!
-//!    1. `JOIN_WAKER` is initialized to zero.
-//!
-//!    2. If `JOIN_WAKER` is zero, then the `JoinHandle` has exclusive (mutable)
-//!       access to the waker field.
-//!
-//!    3. If `JOIN_WAKER` is one, then the `JoinHandle` has shared (read-only)
-//!       access to the waker field.
-//!
-//!    4. If `JOIN_WAKER` is one and COMPLETE is one, then the runtime has shared
-//!       (read-only) access to the waker field.
-//!
-//!    5. If the `JoinHandle` needs to write to the waker field, then the
-//!       `JoinHandle` needs to (i) successfully set `JOIN_WAKER` to zero if it is
-//!       not already zero to gain exclusive access to the waker field per rule
-//!       2, (ii) write a waker, and (iii) successfully set `JOIN_WAKER` to one.
-//!       If the `JoinHandle` unsets `JOIN_WAKER` in the process of being dropped
-//!       to clear the waker field, only steps (i) and (ii) are relevant.
-//!
-//!    6. The `JoinHandle` can change `JOIN_WAKER` only if COMPLETE is zero (i.e.
-//!       the task hasn't yet completed). The runtime can change `JOIN_WAKER` only
-//!       if COMPLETE is one.
-//!
-//!    7. If `JOIN_INTEREST` is zero and COMPLETE is one, then the runtime has
-//!       exclusive (mutable) access to the waker field. This might happen if the
-//!       `JoinHandle` gets dropped right after the task completes and the runtime
-//!       sets the `COMPLETE` bit. In this case the runtime needs the mutable access
-//!       to the waker field to drop it.
-//!
-//!    Rule 6 implies that the steps (i) or (iii) of rule 5 may fail due to a
-//!    race. If step (i) fails, then the attempt to write a waker is aborted. If
-//!    step (iii) fails because COMPLETE is set to one by another thread after
-//!    step (i), then the waker field is cleared. Once COMPLETE is one (i.e.
-//!    task has completed), the `JoinHandle` will not modify `JOIN_WAKER`. After the
-//!    runtime sets COMPLETE to one, it invokes the waker if there is one so in this
-//!    case when a task completes the `JOIN_WAKER` bit implicates to the runtime
-//!    whether it should invoke the waker or not. After the runtime is done with
-//!    using the waker during task completion, it unsets the `JOIN_WAKER` bit to give
-//!    the `JoinHandle` exclusive access again so that it is able to drop the waker
-//!    at a later point.
-//!
-//! All other fields are immutable and can be accessed immutably without
-//! synchronization by anyone.
-//!
-//! # Safety
-//!
-//! This section goes through various situations and explains why the API is
-//! safe in that situation.
-//!
-//! ## Polling or dropping the future
-//!
-//! Any mutable access to the future happens after obtaining a lock by modifying
-//! the RUNNING field, so exclusive access is ensured.
-//!
-//! When the task completes, exclusive access to the output is transferred to
-//! the `JoinHandle`. If the `JoinHandle` is already dropped when the transition to
-//! complete happens, the thread performing that transition retains exclusive
-//! access to the output and should immediately drop it.
-//!
-//! ## Non-Send futures
-//!
-//! If a future is not Send, then it is bound to a `LocalOwnedTasks`.  The future
-//! will only ever be polled or dropped given a `LocalNotified` or inside a call
-//! to `LocalOwnedTasks::shutdown_all`. In either case, it is guaranteed that the
-//! future is on the right thread.
-//!
-//! If the task is never removed from the `LocalOwnedTasks`, then it is leaked, so
-//! there is no risk that the task is dropped on some other thread when the last
-//! ref-count drops.
-//!
-//! ## Non-Send output
-//!
-//! When a task completes, the output is placed in the stage of the task. Then,
-//! a transition that sets COMPLETE to true is performed, and the value of
-//! `JOIN_INTEREST` when this transition happens is read.
-//!
-//! If `JOIN_INTEREST` is zero when the transition to COMPLETE happens, then the
-//! output is immediately dropped.
-//!
-//! If `JOIN_INTEREST` is one when the transition to COMPLETE happens, then the
-//! `JoinHandle` is responsible for cleaning up the output. If the output is not
-//! Send, then this happens:
-//!
-//!  1. The output is created on the thread that the future was polled on. Since
-//!     only non-Send futures can have non-Send output, the future was polled on
-//!     the thread that the future was spawned from.
-//!  2. Since `JoinHandle<Output>` is not Send if Output is not Send, the
-//!     `JoinHandle` is also on the thread that the future was spawned from.
-//!  3. Thus, the `JoinHandle` will not move the output across threads when it
-//!     takes or drops the output.
-//!
-//! ## Recursive poll/shutdown
-//!
-//! Calling poll from inside a shutdown call or vice-versa is not prevented by
-//! the API exposed by the task module, so this has to be safe. In either case,
-//! the lock in the RUNNING bitfield makes the inner call return immediately. If
-//! the inner call is a `shutdown` call, then the CANCELLED bit is set, and the
-//! poll call will notice it when the poll finishes, and the task is cancelled
-//! at that point.
+//! 在 shutdown 调用中调用 poll（或反之）是安全的：
+//! RUNNING 位会使内层调用立即返回。
+//! 若内层是 shutdown，CANCELLED 位会被设置，外层 poll 完成后会检测到并取消任务。
 
 mod core;
 use self::core::Cell;
@@ -227,7 +146,11 @@ use std::panic::Location;
 use std::ptr::NonNull;
 use std::{fmt, mem};
 
-/// An owned handle to the task, tracked by ref count.
+/// 任务所有权句柄（OwnedTask）
+///
+/// 存储在 OwnedTasks 或 LocalOwnedTasks 链表中的引用类型。
+/// 持有此句柄意味着任务在链表中，运行时负责其生命周期。
+/// 任务完成后通过 Schedule::release 从链表中移除。
 #[repr(transparent)]
 pub(crate) struct Task<S: 'static> {
     raw: RawTask,
@@ -237,7 +160,19 @@ pub(crate) struct Task<S: 'static> {
 unsafe impl<S> Send for Task<S> {}
 unsafe impl<S> Sync for Task<S> {}
 
-/// A task was notified.
+/// 已通知的任务句柄（Notified）
+///
+/// 表示任务已被通知（NOTIFIED 位已设置），正在运行队列中等待被 poll。
+/// 同一时刻最多只有一个 Notified 存在（由 NOTIFIED 位保证互斥）。
+///
+/// 持有 Notified 意味着：
+///   1. 任务的 NOTIFIED 位已设置
+///   2. 持有一个引用计数
+///   3. 对 Header::queue_next 字段有独占访问权（用于注入队列链表）
+///
+/// Notified 是 Send 的（即使 Future 是 !Send），因为：
+///   - 持有 Notified 不允许直接访问 Future
+///   - 只有通过 OwnedTasks::assert_owner 转换为 LocalNotified 后才能 poll
 #[repr(transparent)]
 pub(crate) struct Notified<S: 'static>(Task<S>);
 
@@ -249,16 +184,20 @@ impl<S> Notified<S> {
     }
 }
 
-// safety: This type cannot be used to touch the task without first verifying
-// that the value is on a thread where it is safe to poll the task.
+// Safety: 此类型不能在未验证线程安全性的情况下 poll 任务
 unsafe impl<S: Schedule> Send for Notified<S> {}
 unsafe impl<S: Schedule> Sync for Notified<S> {}
 
-/// A non-Send variant of Notified with the invariant that it is on a thread
-/// where it is safe to poll it.
+/// 本地已通知的任务句柄（LocalNotified）
+///
+/// 是 Notified 的"已验证线程安全"版本，表示当前线程有权 poll 此任务。
+/// 通过 OwnedTasks::assert_owner 或 LocalOwnedTasks::assert_owner 创建。
+///
+/// 标记为 !Send（不能跨线程移动），确保 non-Send 任务只在正确的线程上执行。
 #[repr(transparent)]
 pub(crate) struct LocalNotified<S: 'static> {
     task: Task<S>,
+    /// 标记为 !Send（non-Send 任务只能在 spawn 线程上 poll）
     _not_send: PhantomData<*const ()>,
 }
 
@@ -270,56 +209,70 @@ impl<S> LocalNotified<S> {
     }
 }
 
-/// A task that is not owned by any `OwnedTasks`. Used for blocking tasks.
-/// This type holds two ref-counts.
+/// 无所有者的任务句柄（UnownedTask）
+///
+/// 不存储在任何 OwnedTasks 中的任务引用，主要用于 blocking 任务。
+/// 持有两个引用计数（相当于 Task + Notified 的组合）。
 pub(crate) struct UnownedTask<S: 'static> {
     raw: RawTask,
     _p: PhantomData<S>,
 }
 
-// safety: This type can only be created given a Send task.
+// Safety: 只能从 Send 任务创建
 unsafe impl<S> Send for UnownedTask<S> {}
 unsafe impl<S> Sync for UnownedTask<S> {}
 
-/// Task result sent back.
+/// 任务执行结果类型（Ok(T) 或 Err(JoinError)）
 pub(crate) type Result<T> = std::result::Result<T, JoinError>;
 
-/// Hooks for scheduling tasks which are needed in the task harness.
+/// 任务 harness 所需的调度 hooks（任务终止回调）
 #[derive(Clone)]
 pub(crate) struct TaskHarnessScheduleHooks {
+    /// 任务终止时的回调函数（用于监控、追踪等）
     pub(crate) task_terminate_callback: Option<TaskCallback>,
 }
 
+/// 调度器 trait：定义任务与调度器之间的接口。
+///
+/// 实现此 trait 的类型（如 Arc<Handle>）可以作为任务的调度器。
+/// 任务的 Waker 被调用时，最终通过此 trait 的 schedule 方法将任务重新入队。
 pub(crate) trait Schedule: Sync + Sized + 'static {
-    /// The task has completed work and is ready to be released. The scheduler
-    /// should release it immediately and return it. The task module will batch
-    /// the ref-dec with setting other options.
+    /// 任务完成后从调度器释放（从 OwnedTasks 中移除）。
     ///
-    /// If the scheduler has already released the task, then None is returned.
+    /// 调度器应立即释放任务并返回它（用于批量减少引用计数）。
+    /// 若调度器已释放任务，返回 None。
     fn release(&self, task: &Task<Self>) -> Option<Task<Self>>;
 
-    /// Schedule the task
+    /// 将任务提交到运行队列（Waker::wake 的最终目标）
     fn schedule(&self, task: Notified<Self>);
 
+    /// 返回任务 harness 所需的 hooks
     fn hooks(&self) -> TaskHarnessScheduleHooks;
 
-    /// Schedule the task to run in the near future, yielding the thread to
-    /// other tasks.
+    /// 以 yield 模式提交任务（让出 CPU，任务放入队列尾部）。
+    ///
+    /// 默认实现与 schedule 相同，调度器可以覆盖以实现 FIFO 语义。
     fn yield_now(&self, task: Notified<Self>) {
         self.schedule(task);
     }
 
-    /// Polling the task resulted in a panic. Should the runtime shutdown?
+    /// poll 任务时发生了未处理的 panic（是否关闭运行时？）。
+    ///
+    /// 默认实现：不做任何事（保持 1.0 行为）。
     fn unhandled_panic(&self) {
         // By default, do nothing. This maintains the 1.0 behavior.
     }
 }
 
 cfg_rt! {
-    /// This is the constructor for a new task. Three references to the task are
-    /// created. The first task reference is usually put into an `OwnedTasks`
-    /// immediately. The Notified is sent to the scheduler as an ordinary
-    /// notification.
+    /// 创建新任务，返回三个句柄：(Task, Notified, JoinHandle)。
+    ///
+    /// 三个句柄对应初始的三个引用计数：
+    ///   1. Task → 存入 OwnedTasks（建立所有权）
+    ///   2. Notified → 提交给调度器（触发首次 poll）
+    ///   3. JoinHandle → 返回给调用者（用于等待结果或取消）
+    ///
+    /// 初始状态：NOTIFIED=1（Notified 已创建），JOIN_INTEREST=1（JoinHandle 存活）
     fn new_task<T, S>(
         task: T,
         scheduler: S,
@@ -386,6 +339,7 @@ cfg_rt! {
 }
 
 impl<S: 'static> Task<S> {
+    /// 从 RawTask 创建 Task（不增加引用计数）
     unsafe fn new(raw: RawTask) -> Task<S> {
         Task {
             raw,
@@ -393,9 +347,11 @@ impl<S: 'static> Task<S> {
         }
     }
 
+    /// 从 Header 指针创建 Task（不增加引用计数）
+    ///
     /// # Safety
     ///
-    /// `ptr` must be a valid pointer to a [`Header`].
+    /// `ptr` 必须是指向有效 Header 的非空指针。
     unsafe fn from_raw(ptr: NonNull<Header>) -> Task<S> {
         unsafe { Task::new(RawTask::from_raw(ptr)) }
     }
@@ -419,25 +375,23 @@ impl<S: 'static> Task<S> {
         self.raw.header_ptr()
     }
 
-    /// Returns a [task ID] that uniquely identifies this task relative to other
-    /// currently spawned tasks.
-    ///
-    /// [task ID]: crate::task::Id
+    /// 返回任务的唯一 ID
     #[cfg(tokio_unstable)]
     pub(crate) fn id(&self) -> crate::task::Id {
-        // Safety: The header pointer is valid.
+        // Safety: Header 指针有效
         unsafe { Header::get_id(self.raw.header_ptr()) }
     }
 
+    /// 返回任务的 spawn 位置（源码位置）
     #[cfg(tokio_unstable)]
     pub(crate) fn spawned_at(&self) -> &'static Location<'static> {
-        // Safety: The header pointer is valid.
+        // Safety: Header 指针有效
         unsafe { Header::get_spawn_location(self.raw.header_ptr()) }
     }
 
-    // Explicit `'task` and `'meta` lifetimes are necessary here, as otherwise,
-    // the compiler infers the lifetimes to be the same, and considers the task
-    // to be borrowed for the lifetime of the returned `TaskMeta`.
+    /// 返回任务元数据（ID + spawn 位置），用于 hooks 回调
+    // 显式声明 'task 和 'meta 生命周期，防止编译器将两者推断为相同，
+    // 导致 task 在 TaskMeta 的生命周期内被借用
     #[cfg(tokio_unstable)]
     pub(crate) fn task_meta<'meta>(&self) -> crate::runtime::TaskMeta<'meta> {
         crate::runtime::TaskMeta {
@@ -448,19 +402,18 @@ impl<S: 'static> Task<S> {
     }
 
     cfg_taskdump! {
-        /// Notify the task for task dumping.
+        /// 为任务追踪（taskdump）通知任务。
         ///
-        /// Returns `None` if the task has already been notified.
+        /// 若任务已被通知（NOTIFIED=1），返回 None（避免重复通知）。
+        /// 若成功设置 NOTIFIED 位，返回 Some(Notified)（引用计数已增加）。
         pub(super) fn notify_for_tracing(&self) -> Option<Notified<S>> {
             if self.as_raw().state().transition_to_notified_for_tracing() {
-                // SAFETY: `transition_to_notified_for_tracing` increments the
-                // refcount.
+                // Safety: transition_to_notified_for_tracing 已增加引用计数
                 Some(unsafe { Notified(Task::new(self.raw)) })
             } else {
                 None
             }
         }
-
     }
 }
 
@@ -477,98 +430,117 @@ impl<S: 'static> Notified<S> {
 }
 
 impl<S: 'static> Notified<S> {
+    /// 从 RawTask 创建 Notified（不增加引用计数）。
+    ///
     /// # Safety
     ///
-    /// [`RawTask::ptr`] must be a valid pointer to a [`Header`].
+    /// `ptr` 必须是指向有效 Header 的 RawTask，且 NOTIFIED 位已设置。
     pub(crate) unsafe fn from_raw(ptr: RawTask) -> Notified<S> {
         Notified(unsafe { Task::new(ptr) })
     }
 }
 
 impl<S: 'static> Notified<S> {
+    /// 将 Notified 转换为 RawTask（转移所有权，不减少引用计数）。
+    ///
+    /// 用于将任务推入注入队列（链表操作需要裸指针）。
     pub(crate) fn into_raw(self) -> RawTask {
         let raw = self.0.raw;
-        mem::forget(self);
+        mem::forget(self); // 防止 Drop 减少引用计数
         raw
     }
 }
 
 impl<S: Schedule> Task<S> {
-    /// Preemptively cancels the task as part of the shutdown process.
+    /// 作为关闭流程的一部分，强制取消任务。
+    ///
+    /// 通过 vtable 的 shutdown 函数指针调用 Harness::shutdown，
+    /// 设置 CANCELLED 位并 drop Future，存储取消错误作为输出。
     pub(crate) fn shutdown(self) {
         let raw = self.raw;
-        mem::forget(self);
+        mem::forget(self); // 防止 Drop 减少引用计数（shutdown 内部会处理）
         raw.shutdown();
     }
 }
 
 impl<S: Schedule> LocalNotified<S> {
-    /// Runs the task.
+    /// 执行任务（poll Future 一步）。
+    ///
+    /// 通过 vtable 的 poll 函数指针调用 Harness::poll，
+    /// 执行状态转换并驱动 Future。
     pub(crate) fn run(self) {
         let raw = self.task.raw;
-        mem::forget(self);
+        mem::forget(self); // 防止 Drop 减少引用计数（poll 内部会处理）
         raw.poll();
     }
 }
 
 impl<S: Schedule> UnownedTask<S> {
-    // Used in test of the inject queue.
+    // 测试用：将 UnownedTask 转换为 Notified（减少一个引用计数）
     #[cfg(test)]
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pub(super) fn into_notified(self) -> Notified<S> {
         Notified(self.into_task())
     }
 
+    /// 将 UnownedTask 转换为 Task（减少一个引用计数）。
+    ///
+    /// UnownedTask 持有两个引用计数，转换为 Task 后只持有一个。
     fn into_task(self) -> Task<S> {
-        // Convert into a task.
         let task = Task {
             raw: self.raw,
             _p: PhantomData,
         };
-        mem::forget(self);
+        mem::forget(self); // 防止 Drop 减少两个引用计数
 
-        // Drop a ref-count since an UnownedTask holds two.
+        // 减少一个引用计数（UnownedTask 持有两个，Task 只持有一个）
         task.header().state.ref_dec();
 
         task
     }
 
+    /// 执行 UnownedTask（用于 blocking 任务）。
+    ///
+    /// 使用两个引用计数中的一个作为 Task（存入 task 变量），
+    /// 另一个用于 poll（通过 raw.poll()）。
+    /// poll 完成后，drop task 变量减少第一个引用计数。
     pub(crate) fn run(self) {
         let raw = self.raw;
-        mem::forget(self);
+        mem::forget(self); // 防止 Drop 减少两个引用计数
 
-        // Transfer one ref-count to a Task object.
+        // 将一个引用计数转移给 Task 对象（用于 poll 完成后的清理）
         let task = Task::<S> {
             raw,
             _p: PhantomData,
         };
 
-        // Use the other ref-count to poll the task.
+        // 使用另一个引用计数 poll 任务
         raw.poll();
-        // Decrement our extra ref-count
+        // 减少第一个引用计数（drop task）
         drop(task);
     }
 
+    /// 强制取消 UnownedTask（关闭流程使用）
     pub(crate) fn shutdown(self) {
         self.into_task().shutdown();
     }
 }
 
+/// Task drop：减少引用计数，若归零则释放内存
 impl<S: 'static> Drop for Task<S> {
     fn drop(&mut self) {
-        // Decrement the ref count
         if self.header().state.ref_dec() {
-            // Deallocate if this is the final ref count
+            // 引用计数归零，释放任务内存
             self.raw.dealloc();
         }
     }
 }
 
+/// UnownedTask drop：减少两个引用计数，若归零则释放内存
 impl<S: 'static> Drop for UnownedTask<S> {
     fn drop(&mut self) {
-        // Decrement the ref count
         if self.raw.header().state.ref_dec_twice() {
-            // Deallocate if this is the final ref count
+            // 引用计数归零，释放任务内存
             self.raw.dealloc();
         }
     }

@@ -1,19 +1,44 @@
+// JoinError — 任务执行失败的错误类型
+//
+// JoinHandle::await 返回 Result<T, JoinError>，JoinError 有两种情况：
+//   1. Cancelled：任务被取消（通过 abort() 或运行时关闭）
+//   2. Panic：任务 poll 时发生了 panic（捕获后包装为 JoinError）
+//
+// # 设计要点
+//
+// panic 的载体是 Box<dyn Any + Send + 'static>，通过 SyncWrapper 包装使其 Sync。
+// 这允许 JoinError 在线程间传递（Send + Sync），即使 panic 值本身不是 Sync。
+//
+// # 任务 ID
+//
+// JoinError 携带任务 ID，用于调试（可以通过 id() 方法获取）。
+
 use std::any::Any;
 use std::fmt;
 use std::io;
 
 use super::Id;
 use crate::util::SyncWrapper;
+
 cfg_rt! {
-    /// Task failed to execute to completion.
+    /// 任务执行失败的错误（取消或 panic）。
+    ///
+    /// 通过 JoinHandle::await 获取，有两种情况：
+    ///   - `is_cancelled()`：任务被取消（abort() 或运行时关闭）
+    ///   - `is_panic()`：任务 poll 时发生了 panic
     pub struct JoinError {
+        /// 错误类型（取消或 panic）
         repr: Repr,
+        /// 发生错误的任务 ID（用于调试）
         id: Id,
     }
 }
 
+/// JoinError 的内部表示
 enum Repr {
+    /// 任务被取消
     Cancelled,
+    /// 任务 panic（SyncWrapper 使 Box<dyn Any + Send> 变为 Sync）
     Panic(SyncWrapper<Box<dyn Any + Send + 'static>>),
 }
 

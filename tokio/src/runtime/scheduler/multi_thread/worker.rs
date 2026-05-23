@@ -1,60 +1,71 @@
-//! A scheduler is initialized with a fixed number of workers. Each worker is
-//! driven by a thread. Each worker has a "core" which contains data such as the
-//! run queue and other state. When `block_in_place` is called, the worker's
-//! "core" is handed off to a new thread allowing the scheduler to continue to
-//! make progress while the originating thread blocks.
+//! 多线程调度器的 Worker（工作线程）实现
 //!
-//! # Shutdown
+//! # 架构概述
 //!
-//! Shutting down the runtime involves the following steps:
+//! 调度器初始化时创建固定数量的 worker。每个 worker 由一个线程驱动。
+//! 每个 worker 拥有一个 "core"，包含本地运行队列和其他状态。
 //!
-//!  1. The Shared::close method is called. This closes the inject queue and
-//!     `OwnedTasks` instance and wakes up all worker threads.
+//! 当调用 `block_in_place` 时，worker 的 "core" 被移交给新线程，
+//! 使调度器在原始线程阻塞期间仍能继续运行。
 //!
-//!  2. Each worker thread observes the close signal next time it runs
-//!     Core::maintenance by checking whether the inject queue is closed.
-//!     The `Core::is_shutdown` flag is set to true.
+//! # 核心数据结构关系
 //!
-//!  3. The worker thread calls `pre_shutdown` in parallel. Here, the worker
-//!     will keep removing tasks from `OwnedTasks` until it is empty. No new
-//!     tasks can be pushed to the `OwnedTasks` during or after this step as it
-//!     was closed in step 1.
+//! ```text
+//! Worker (Arc, 每线程一个)
+//!   ├── handle: Arc<Handle>  ← 所有 worker 共享
+//!   ├── index: usize         ← 该 worker 在 remotes 数组中的索引
+//!   └── core: AtomicCell<Core>  ← 可在线程间转移（block_in_place）
 //!
-//!  5. The workers call Shared::shutdown to enter the single-threaded phase of
-//!     shutdown. These calls will push their core to `Shared::shutdown_cores`,
-//!     and the last thread to push its core will finish the shutdown procedure.
+//! Handle (Arc, 全局唯一)
+//!   └── shared: Shared
+//!         ├── remotes: [Remote]  ← 每个 worker 一个，含 steal 句柄和 unpark 句柄
+//!         ├── inject: inject::Shared  ← 全局注入队列（跨线程提交任务）
+//!         ├── idle: Idle         ← 空闲 worker 协调器
+//!         ├── owned: OwnedTasks  ← 所有活跃任务的所有权列表
+//!         └── synced: Mutex<Synced>  ← 需要互斥保护的状态
 //!
-//!  6. The local run queue of each core is emptied, then the inject queue is
-//!     emptied.
+//! Core (每 worker 一个，可转移)
+//!   ├── lifo_slot: Option<Notified>  ← LIFO 优化槽（最近调度的任务优先执行）
+//!   ├── run_queue: queue::Local      ← 本地工作窃取队列
+//!   ├── tick: u32                    ← 用于定期检查全局队列
+//!   └── park: Option<Parker>         ← 线程休眠/唤醒机制
+//! ```
 //!
-//! At this point, shutdown has completed. It is not possible for any of the
-//! collections to contain any tasks at this point, as each collection was
-//! closed first, then emptied afterwards.
+//! # 任务调度流程
 //!
-//! ## Spawns during shutdown
+//! 1. 本地调度（schedule_local）：
+//!    - 若 LIFO 启用且非 yield：任务放入 lifo_slot（最高优先级）
+//!    - 否则：任务放入本地运行队列尾部
+//!    - 若队列满：溢出到全局注入队列
 //!
-//! When spawning tasks during shutdown, there are two cases:
+//! 2. 远程调度（push_remote_task）：
+//!    - 任务放入全局注入队列
+//!    - 唤醒一个休眠的 worker
 //!
-//!  * The spawner observes the `OwnedTasks` being open, and the inject queue is
-//!    closed.
-//!  * The spawner observes the `OwnedTasks` being closed and doesn't check the
-//!    inject queue.
+//! 3. Worker 主循环（Context::run）：
+//!    - 优先从 lifo_slot 取任务
+//!    - 其次从本地队列取任务
+//!    - 定期从全局注入队列批量取任务
+//!    - 无任务时尝试从其他 worker 窃取
+//!    - 仍无任务则休眠（park）
 //!
-//! The first case can only happen if the `OwnedTasks::bind` call happens before
-//! or during step 1 of shutdown. In this case, the runtime will clean up the
-//! task in step 3 of shutdown.
+//! # 关闭流程
 //!
-//! In the latter case, the task was not spawned and the task is immediately
-//! cancelled by the spawner.
+//! 1. 调用 Shared::close：关闭注入队列和 OwnedTasks，唤醒所有 worker 线程
+//! 2. 每个 worker 在 Core::maintenance 中检测到注入队列已关闭，设置 is_shutdown=true
+//! 3. 各 worker 并行调用 pre_shutdown：从 OwnedTasks 中取出并取消所有任务
+//! 4. 各 worker 调用 shutdown_core，最后一个 worker 执行最终清理
+//! 5. 清空各 core 的本地队列，再清空全局注入队列
 //!
-//! The correctness of shutdown requires both the inject queue and `OwnedTasks`
-//! collection to have a closed bit. With a close bit on only the inject queue,
-//! spawning could run in to a situation where a task is successfully bound long
-//! after the runtime has shut down. With a close bit on only the `OwnedTasks`,
-//! the first spawning situation could result in the notification being pushed
-//! to the inject queue after step 6 of shutdown, which would leave a task in
-//! the inject queue indefinitely. This would be a ref-count cycle and a memory
-//! leak.
+//! ## 关闭期间的 spawn
+//!
+//! 关闭期间 spawn 有两种情况：
+//!   - spawner 看到 OwnedTasks 开放但注入队列已关闭：任务在步骤 3 中被清理
+//!   - spawner 看到 OwnedTasks 已关闭：任务立即被取消
+//!
+//! 正确性要求注入队列和 OwnedTasks 都有关闭位：
+//!   - 只有注入队列有关闭位：任务可能在运行时关闭后仍被绑定到 OwnedTasks
+//!   - 只有 OwnedTasks 有关闭位：通知可能在步骤 6 后被推入注入队列，造成内存泄漏
 
 use crate::loom::sync::{Arc, Mutex};
 use crate::runtime;
@@ -95,172 +106,181 @@ use crate::runtime::time_alt;
 #[cfg(all(tokio_unstable, feature = "time"))]
 use crate::runtime::scheduler::util;
 
-/// A scheduler worker
+/// 调度器工作线程
+///
+/// 每个 worker 由一个 OS 线程驱动。worker 持有调度器句柄的引用和自己的 core。
+/// core 可以通过 AtomicCell 在线程间转移（用于 block_in_place）。
 pub(super) struct Worker {
-    /// Reference to scheduler's handle
+    /// 调度器句柄（所有 worker 共享）
     handle: Arc<Handle>,
 
-    /// Index holding this worker's remote state
+    /// 该 worker 在 Shared::remotes 数组中的索引（用于访问自己的 steal 句柄和 unpark 句柄）
     index: usize,
 
-    /// Used to hand-off a worker's core to another thread.
+    /// worker 的核心数据（可在线程间转移）。
+    /// block_in_place 时，当前线程将 core 放入此 AtomicCell，
+    /// 新线程从中取出 core 继续运行。
     core: AtomicCell<Core>,
 }
 
-/// Core data
+/// Worker 核心数据（每个 worker 一份，可在线程间转移）
 struct Core {
-    /// Used to schedule bookkeeping tasks every so often.
+    /// 调度计数器，每次主循环迭代递增。
+    /// 用于定期触发维护操作（检查全局队列、提交统计等）。
     tick: u32,
 
-    /// When a task is scheduled from a worker, it is stored in this slot. The
-    /// worker will check this slot for a task **before** checking the run
-    /// queue. This effectively results in the **last** scheduled task to be run
-    /// next (LIFO). This is an optimization for improving locality which
-    /// benefits message passing patterns and helps to reduce latency.
+    /// LIFO 优化槽：存储最近被调度的任务。
+    ///
+    /// worker 在检查本地运行队列之前，**优先**检查此槽位。
+    /// 效果：最后被调度的任务最先执行（LIFO 顺序）。
+    /// 优化目标：提升消息传递模式的局部性，降低延迟。
+    ///
+    /// 注意：连续使用 LIFO 槽超过 MAX_LIFO_POLLS_PER_TICK 次后会暂时禁用，
+    /// 防止 ping-pong 模式下两个任务互相饥饿其他任务。
     lifo_slot: Option<Notified>,
 
-    /// When `true`, locally scheduled tasks go to the LIFO slot. When `false`,
-    /// they go to the back of the `run_queue`.
+    /// LIFO 槽是否启用。
+    /// true：本地调度的任务放入 lifo_slot（LIFO 优先）
+    /// false：任务放入 run_queue 尾部（FIFO 顺序）
     lifo_enabled: bool,
 
-    /// The worker-local run queue.
+    /// 本地工作窃取队列（只有本 worker 可以推入，其他 worker 可以窃取）
     run_queue: queue::Local<Arc<Handle>>,
 
+    /// 本地定时器上下文（仅在 tokio_unstable + time feature 下启用）
     #[cfg(all(tokio_unstable, feature = "time"))]
     time_context: time_alt::LocalContext,
 
-    /// True if the worker is currently searching for more work. Searching
-    /// involves attempting to steal from other workers.
+    /// 该 worker 是否正在搜索任务（尝试从其他 worker 窃取）。
+    /// 搜索状态下，worker 会遍历其他 worker 的队列尝试窃取任务。
     is_searching: bool,
 
-    /// True if the scheduler is being shutdown
+    /// 调度器是否正在关闭（检测到注入队列已关闭后设置为 true）
     is_shutdown: bool,
 
-    /// True if the scheduler is being traced
+    /// 调度器是否正在进行任务追踪（taskdump）
     is_traced: bool,
 
-    /// Whether or not the worker has just returned from a park in which we
-    /// parked on the I/O driver.
+    /// 该 worker 上次 park 时是否持有 I/O 驱动器。
+    /// 用于决定是否需要主动移交驱动器给其他 worker。
     had_driver: park::HadDriver,
 
-    /// If `true`, the worker should eagerly notify another worker when polling
-    /// the first task after returning from a park in which it parked on the I/O
-    /// or time driver.
+    /// 若为 true，worker 在从持有 I/O/时间驱动器的 park 返回后，
+    /// poll 第一个任务时应主动通知另一个 worker 来接管驱动器。
     enable_eager_driver_handoff: bool,
 
-    /// Parker
-    ///
-    /// Stored in an `Option` as the parker is added / removed to make the
-    /// borrow checker happy.
+    /// 线程休眠/唤醒机制（Parker）。
+    /// 存储在 Option 中，以便在 park 期间临时取出（满足借用检查器要求）。
     park: Option<Parker>,
 
-    /// Per-worker runtime stats
+    /// 该 worker 的运行时统计数据（任务数、窃取数等）
     stats: Stats,
 
-    /// How often to check the global queue
+    /// 检查全局队列的频率（每隔多少个 tick 检查一次）。
+    /// 动态调整：根据全局队列长度和 worker 数量自动调优。
     global_queue_interval: u32,
 
-    /// Fast random number generator.
+    /// 快速随机数生成器（用于随机选择窃取目标，避免所有 worker 都从同一个目标窃取）
     rand: FastRand,
 }
 
-/// State shared across all workers
+/// 所有 worker 共享的调度器状态
 pub(crate) struct Shared {
-    /// Per-worker remote state. All other workers have access to this and is
-    /// how they communicate between each other.
+    /// 每个 worker 的远程状态数组。
+    /// 其他 worker 通过此数组与特定 worker 通信（窃取任务、唤醒线程）。
     remotes: Box<[Remote]>,
 
-    /// Global task queue used for:
-    ///  1. Submit work to the scheduler while **not** currently on a worker thread.
-    ///  2. Submit work to the scheduler when a worker run queue is saturated
+    /// 全局任务注入队列，用于：
+    ///   1. 从非 worker 线程提交任务（如 tokio::spawn 在非运行时线程调用）
+    ///   2. 本地队列满时的溢出（push_back_or_overflow）
     pub(super) inject: inject::Shared<Arc<Handle>>,
 
-    /// Coordinates idle workers
+    /// 空闲 worker 协调器（追踪休眠 worker，决定是否需要唤醒）
     idle: Idle,
 
-    /// Collection of all active tasks spawned onto this executor.
+    /// 所有活跃任务的所有权集合（用于关闭时批量取消任务）
     pub(crate) owned: OwnedTasks<Arc<Handle>>,
 
-    /// Data synchronized by the scheduler mutex
+    /// 需要互斥保护的同步状态（idle 的休眠列表、注入队列的同步状态等）
     pub(super) synced: Mutex<Synced>,
 
-    /// Cores that have observed the shutdown signal
+    /// 已观察到关闭信号的 core 列表。
     ///
-    /// The core is **not** placed back in the worker to avoid it from being
-    /// stolen by a thread that was spawned as part of `block_in_place`.
-    #[allow(clippy::vec_box)] // we're moving an already-boxed value
+    /// core **不**放回 worker，防止被 block_in_place 产生的新线程窃取。
+    /// 最后一个提交 core 的线程负责执行最终清理。
+    #[allow(clippy::vec_box)]
     shutdown_cores: Mutex<Vec<Box<Core>>>,
 
-    /// The number of cores that have observed the trace signal.
+    /// 已观察到追踪信号的 core 数量（用于 taskdump 功能）
     pub(super) trace_status: TraceStatus,
 
-    /// Scheduler configuration options
+    /// 调度器配置选项（事件间隔、LIFO 槽开关等）
     config: Config,
 
-    /// Collects metrics from the runtime.
+    /// 调度器级别的运行时指标（远程调度次数等）
     pub(super) scheduler_metrics: SchedulerMetrics,
 
+    /// 每个 worker 的运行时指标（线程 ID、任务数等）
     pub(super) worker_metrics: Box<[WorkerMetrics]>,
 
-    /// Only held to trigger some code on drop. This is used to get internal
-    /// runtime metrics that can be useful when doing performance
-    /// investigations. This does nothing (empty struct, no drop impl) unless
-    /// the `tokio_internal_mt_counters` `cfg` flag is set.
+    /// 仅用于触发 drop 时的代码（内部性能调查用）。
+    /// 除非设置了 `tokio_internal_mt_counters` cfg flag，否则是空结构体，无 drop 实现。
     _counters: Counters,
 }
 
-/// Data synchronized by the scheduler mutex
+/// 由调度器互斥锁保护的同步状态
 pub(crate) struct Synced {
-    /// Synchronized state for `Idle`.
+    /// Idle 协调器的同步状态（休眠 worker 列表）
     pub(super) idle: idle::Synced,
 
-    /// Synchronized state for `Inject`.
+    /// 注入队列的同步状态（队列头尾指针、关闭标志）
     pub(crate) inject: inject::Synced,
 
+    /// 待注册的定时器列表（当 Core 不在当前线程时，通过此列表跨线程注册定时器）
     #[cfg(all(tokio_unstable, feature = "time"))]
-    /// Timers pending to be registered.
-    /// This is used to register a timer but the [`Core`]
-    /// is not available in the current thread.
     inject_timers: Vec<time_alt::EntryHandle>,
 }
 
-/// Used to communicate with a worker from other threads.
+/// 用于从其他线程与特定 worker 通信的远程状态
 struct Remote {
-    /// Steals tasks from this worker.
+    /// 从该 worker 的本地队列窃取任务的句柄（可被多个线程共享）
     pub(super) steal: queue::Steal<Arc<Handle>>,
 
-    /// Unparks the associated worker thread
+    /// 唤醒该 worker 线程的句柄（调用 unpark 使休眠的线程醒来）
     unpark: Unparker,
 }
 
-/// Thread-local context
+/// Worker 线程的本地上下文（存储在线程局部变量中）
 pub(crate) struct Context {
-    /// Worker
+    /// 该线程对应的 Worker（Arc 引用）
     worker: Arc<Worker>,
 
-    /// Core data
+    /// 该线程当前持有的 Core（RefCell 允许在不可变引用下修改）。
+    /// block_in_place 时会将 core 取出并放入 worker.core，
+    /// 新线程从 worker.core 取出 core 继续运行。
     core: RefCell<Option<Box<Core>>>,
 
-    /// Tasks to wake after resource drivers are polled. This is mostly to
-    /// handle yielded tasks.
+    /// 资源驱动器（I/O/时间）poll 完成后需要唤醒的任务列表。
+    /// 主要用于处理 yield_now 产生的延迟任务。
     pub(crate) defer: Defer,
 }
 
-/// Starts the workers
+/// 启动所有 worker 线程的句柄
 pub(crate) struct Launch(Vec<Arc<Worker>>);
 
-/// Running a task may consume the core. If the core is still available when
-/// running the task completes, it is returned. Otherwise, the worker will need
-/// to stop processing.
+/// 运行任务可能消耗 core（block_in_place 时 core 被转移到新线程）。
+/// Ok(core) 表示任务运行完成且 core 仍可用；
+/// Err(()) 表示 core 已被转移，worker 应停止处理。
 type RunResult = Result<Box<Core>, ()>;
 
-/// A notified task handle
+/// 已通知的任务句柄类型别名
 type Notified = task::Notified<Arc<Handle>>;
 
-/// Value picked out of thin-air. Running the LIFO slot a handful of times
-/// seems sufficient to benefit from locality. More than 3 times probably is
-/// over-weighting. The value can be tuned in the future with data that shows
-/// improvements.
+/// 每个 tick 内 LIFO 槽最多连续执行的次数。
+///
+/// 在 ping-pong 模式（任务 A 唤醒任务 B，任务 B 唤醒任务 A）中，
+/// 若无限制地优先执行 LIFO 槽，这两个任务会互相饥饿其他任务。
+/// 限制为 3 次后，LIFO 槽被禁用，任务回到普通队列，其他任务得以执行。
 const MAX_LIFO_POLLS_PER_TICK: usize = 3;
 
 #[allow(clippy::too_many_arguments)]
@@ -518,24 +538,24 @@ fn run(worker: Arc<Worker>) {
         }
     }
 
-    // Catching panics on worker threads in tests is quite tricky. Instead, when
-    // debug assertions are enabled, we just abort the process.
+    // debug 模式下，worker 线程 panic 时直接中止进程（测试中捕获 panic 很复杂）
     #[cfg(debug_assertions)]
     let _abort_on_panic = AbortOnPanic;
 
-    // Acquire a core. If this fails, then another thread is running this
-    // worker and there is nothing further to do.
+    // 尝试获取 core。若失败，说明另一个线程已在运行此 worker（block_in_place 场景），无需操作。
     let core = match worker.core.take() {
         Some(core) => core,
         None => return,
     };
 
+    // 记录当前线程 ID（用于指标和调试）
     worker.handle.shared.worker_metrics[worker.index].set_thread_id(thread::current().id());
 
     let handle = scheduler::Handle::MultiThread(worker.handle.clone());
 
+    // 进入运行时上下文（设置线程局部变量）
     crate::runtime::context::enter_runtime(&handle, true, |_| {
-        // Set the worker context.
+        // 设置 worker 上下文（线程局部变量）
         let cx = scheduler::Context::MultiThread(Context {
             worker,
             core: RefCell::new(None),
@@ -545,67 +565,73 @@ fn run(worker: Arc<Worker>) {
         context::set_scheduler(&cx, || {
             let cx = cx.expect_multi_thread();
 
-            // This should always be an error. It only returns a `Result` to support
-            // using `?` to short circuit.
+            // 运行 worker 主循环（正常情况下永远返回 Err(())）
             assert!(cx.run(core).is_err());
 
-            // Check if there are any deferred tasks to notify. This can happen when
-            // the worker core is lost due to `block_in_place()` being called from
-            // within the task.
+            // 检查是否有延迟任务需要唤醒（block_in_place 导致 core 丢失时可能产生）
             cx.defer.wake();
         });
     });
 }
 
 impl Context {
+    /// Worker 主循环：不断取任务执行，直到调度器关闭。
+    ///
+    /// 任务获取优先级（从高到低）：
+    ///   1. lifo_slot（最近调度的任务，LIFO 优化）
+    ///   2. 本地运行队列（run_queue）
+    ///   3. 全局注入队列（inject，定期检查）
+    ///   4. 从其他 worker 窃取（steal_work）
+    ///   5. 休眠等待（park）
     fn run(&self, mut core: Box<Core>) -> RunResult {
-        // Reset `lifo_enabled` here in case the core was previously stolen from
-        // a task that had the LIFO slot disabled.
+        // 重置 lifo_enabled（防止从 block_in_place 偷来的 core 状态不一致）
         self.reset_lifo_enabled(&mut core);
 
-        // Start as "processing" tasks as polling tasks from the local queue
-        // will be one of the first things we do.
+        // 开始统计任务处理时间
         core.stats.start_processing_scheduled_tasks();
 
         while !core.is_shutdown {
             self.assert_lifo_enabled_is_correct(&core);
 
+            // 若正在追踪（taskdump），先处理追踪逻辑
             if core.is_traced {
                 core = self.worker.handle.trace_core(core);
             }
 
-            // Increment the tick
+            // 递增 tick 计数器（用于定期触发维护操作）
             core.tick();
 
-            // Run maintenance, if needed
+            // 定期执行维护：检查 I/O 驱动器、更新统计等
             core = self.maintenance(core);
 
-            // First, check work available to the current worker.
+            // 尝试获取下一个任务（本地队列 + 定期检查全局队列）
             if let Some(task) = core.next_task(&self.worker) {
                 core = self.run_task(task, core)?;
                 continue;
             }
 
-            // We consumed all work in the queues and will start searching for work.
+            // 本地队列已空，停止统计处理时间
             core.stats.end_processing_scheduled_tasks();
 
-            // There is no more **local** work to process, try to steal work
-            // from other workers.
+            // 尝试从其他 worker 窃取任务
             if let Some(task) = core.steal_work(&self.worker) {
-                // Found work, switch back to processing
+                // 找到任务，重新开始统计处理时间
                 core.stats.start_processing_scheduled_tasks();
                 core = self.run_task(task, core)?;
             } else {
-                // Wait for work
+                // 没有任务可执行，进入休眠
                 core = if !self.defer.is_empty() {
+                    // 有延迟任务（yield_now 产生），使用零超时 park（让出 CPU 但不真正休眠）
                     self.park_yield(core)
                 } else {
+                    // 真正休眠，等待新任务或 I/O 事件
                     self.park(core)
                 };
                 core.stats.start_processing_scheduled_tasks();
             }
         }
 
+        // 调度器关闭：处理定时器清理（仅 alternative timer 模式）
         #[cfg(all(tokio_unstable, feature = "time"))]
         {
             match self.worker.handle.timer_flavor {
@@ -621,40 +647,37 @@ impl Context {
             }
         }
 
+        // 关闭前清理：取消所有任务
         core.pre_shutdown(&self.worker);
-        // Signal shutdown
+        // 通知调度器此 core 已完成关闭
         self.worker.handle.shutdown_core(core);
         Err(())
     }
 
+    /// 执行一个任务，返回执行后的 core（若 core 未被 block_in_place 转移）。
+    ///
+    /// 执行流程：
+    ///   1. 验证任务属于当前调度器
+    ///   2. 若 worker 处于搜索状态，退出搜索（通知其他 worker 可能有任务）
+    ///   3. 若启用了 eager driver handoff，通知其他 worker 接管驱动器
+    ///   4. 在 coop budget 内执行任务
+    ///   5. 执行完后，检查 lifo_slot 并继续执行（最多 MAX_LIFO_POLLS_PER_TICK 次）
     fn run_task(&self, task: Notified, mut core: Box<Core>) -> RunResult {
         #[cfg(tokio_unstable)]
         let task_meta = task.task_meta();
 
+        // 验证任务属于当前调度器（防止跨调度器执行）
         let task = self.worker.handle.shared.owned.assert_owner(task);
 
-        // Make sure the worker is not in the **searching** state. This enables
-        // another idle worker to try to steal work.
+        // 退出搜索状态（找到任务了，通知其他空闲 worker 也来找任务）
         let notified_parked_worker = core.transition_from_searching(&self.worker);
 
-        // If the setting to wake eagerly when releasing the I/O driver is
-        // enabled, and this worker had the driver, wake a parked worker to come
-        // grab it from us.
-        //
-        // Note that this is only done when we are *actually* about to poll a
-        // task, rather than whenever the worker has unparked. When the worker
-        // has been unparked, it may not actually have any tasks to poll, and if
-        // it's still holding the I/O driver, it should just go back to polling
-        // the driver again, rather than trying to wake someone else spuriously.
-        //
-        // Note that this explicitly checks `cfg!(tokio_unstable)` in addition,
-        // as that should result in this whole expression being eliminated at
-        // compile-time when unstable features are disabled.
+        // eager driver handoff：若此 worker 持有 I/O 驱动器，主动通知其他 worker 来接管
+        // 这样 I/O 驱动器可以更快地被其他 worker 使用，减少 I/O 延迟
         if cfg!(tokio_unstable)
             && core.enable_eager_driver_handoff
             && core.had_driver == park::HadDriver::Yes
             && !notified_parked_worker
-        // don't do it a second time
         {
             core.had_driver = park::HadDriver::No;
             self.worker.handle.notify_parked_local();
@@ -662,19 +685,14 @@ impl Context {
 
         self.assert_lifo_enabled_is_correct(&core);
 
-        // Measure the poll start time. Note that we may end up polling other
-        // tasks under this measurement. In this case, the tasks came from the
-        // LIFO slot and are considered part of the current task for scheduling
-        // purposes. These tasks inherent the "parent"'s limits.
+        // 开始统计 poll 时间
         core.stats.start_poll();
 
-        // Make the core available to the runtime context
+        // 将 core 放入上下文（任务执行期间可能需要访问 core，如 spawn 新任务）
         *self.core.borrow_mut() = Some(core);
 
-        // Run the task
+        // 在 coop budget 内执行任务（防止单个任务长时间占用线程）
         coop::budget(|| {
-            // Unlike the poll time above, poll start callback is attached to the task id,
-            // so it is tightly associated with the actual poll invocation.
             #[cfg(tokio_unstable)]
             self.worker
                 .handle
@@ -688,25 +706,23 @@ impl Context {
 
             let mut lifo_polls = 0;
 
-            // As long as there is budget remaining and a task exists in the
-            // `lifo_slot`, then keep running.
+            // LIFO 优化循环：只要 budget 充足且 lifo_slot 有任务，继续执行
             loop {
-                // Check if we still have the core. If not, the core was stolen
-                // by another worker.
+                // 检查 core 是否仍在上下文中（block_in_place 会将其取走）
                 let mut core = match self.core.borrow_mut().take() {
                     Some(core) => core,
                     None => {
-                        // In this case, we cannot call `reset_lifo_enabled()`
-                        // because the core was stolen. The stealer will handle
-                        // that at the top of `Context::run`
+                        // core 已被转移到新线程，当前线程停止处理
+                        // 注意：不能调用 reset_lifo_enabled，由接管 core 的线程处理
                         return Err(());
                     }
                 };
 
-                // Check for a task in the LIFO slot
+                // 检查 lifo_slot 是否有任务
                 let task = match core.lifo_slot.take() {
                     Some(task) => task,
                     None => {
+                        // lifo_slot 为空，结束 LIFO 循环
                         self.reset_lifo_enabled(&mut core);
                         core.stats.end_poll();
                         return Ok(core);
@@ -714,38 +730,28 @@ impl Context {
                 };
 
                 if !coop::has_budget_remaining() {
+                    // budget 耗尽，将 lifo_slot 的任务推回队列尾部
                     core.stats.end_poll();
-
-                    // Not enough budget left to run the LIFO task, push it to
-                    // the back of the queue and return.
                     core.run_queue.push_back_or_overflow(
                         task,
                         &*self.worker.handle,
                         &mut core.stats,
                     );
-                    // If we hit this point, the LIFO slot should be enabled.
-                    // There is no need to reset it.
                     debug_assert!(core.lifo_enabled);
                     return Ok(core);
                 }
 
-                // Track that we are about to run a task from the LIFO slot.
+                // 执行 lifo_slot 中的任务
                 lifo_polls += 1;
                 super::counters::inc_lifo_schedules();
 
-                // Disable the LIFO slot if we reach our limit
-                //
-                // In ping-ping style workloads where task A notifies task B,
-                // which notifies task A again, continuously prioritizing the
-                // LIFO slot can cause starvation as these two tasks will
-                // repeatedly schedule the other. To mitigate this, we limit the
-                // number of times the LIFO slot is prioritized.
+                // 超过限制时禁用 LIFO 槽（防止 ping-pong 饥饿）
                 if lifo_polls >= MAX_LIFO_POLLS_PER_TICK {
                     core.lifo_enabled = false;
                     super::counters::inc_lifo_capped();
                 }
 
-                // Run the LIFO task, then loop
+                // 将 core 放回上下文，执行 lifo_slot 中的任务
                 *self.core.borrow_mut() = Some(core);
                 let task = self.worker.handle.shared.owned.assert_owner(task);
 
@@ -766,6 +772,7 @@ impl Context {
         })
     }
 
+    /// 重置 lifo_enabled 为配置值（每次从 park 返回或接管 core 时调用）
     fn reset_lifo_enabled(&self, core: &mut Core) {
         core.lifo_enabled = !self.worker.handle.shared.config.disable_lifo_slot;
     }
@@ -777,17 +784,22 @@ impl Context {
         );
     }
 
+    /// 定期维护：每隔 event_interval 个 tick 执行一次。
+    ///
+    /// 主要工作：
+    ///   - 以零超时调用 park（让 I/O 驱动器、定时器等有机会运行）
+    ///   - 检查调度器是否已关闭
+    ///   - 检查是否需要进行任务追踪
     fn maintenance(&self, mut core: Box<Core>) -> Box<Core> {
         if core.tick % self.worker.handle.shared.config.event_interval == 0 {
             super::counters::inc_num_maintenance();
 
             core.stats.end_processing_scheduled_tasks();
 
-            // Call `park` with a 0 timeout. This enables the I/O driver, timer, ...
-            // to run without actually putting the thread to sleep.
+            // 零超时 park：让 I/O 驱动器、定时器等运行，但不真正休眠
             core = self.park_yield(core);
 
-            // Run regularly scheduled maintenance
+            // 执行定期维护（检查关闭信号、追踪信号等）
             core.maintenance(&self.worker);
 
             core.stats.start_processing_scheduled_tasks();
@@ -796,35 +808,32 @@ impl Context {
         core
     }
 
-    /// Parks the worker thread while waiting for tasks to execute.
+    /// 休眠等待任务（真正的 park，可能长时间阻塞）。
     ///
-    /// This function checks if indeed there's no more work left to be done before parking.
-    /// Also important to notice that, before parking, the worker thread will try to take
-    /// ownership of the Driver (IO/Time) and dispatch any events that might have fired.
-    /// Whenever a worker thread executes the Driver loop, all waken tasks are scheduled
-    /// in its own local queue until the queue saturates (ntasks > `LOCAL_QUEUE_CAPACITY`).
-    /// When the local queue is saturated, the overflow tasks are added to the injection queue
-    /// from where other workers can pick them up.
-    /// Also, we rely on the workstealing algorithm to spread the tasks amongst workers
-    /// after all the IOs get dispatched
+    /// 在 park 前检查是否真的没有任务（防止虚假休眠）。
+    /// park 期间，worker 会尝试获取 I/O/时间驱动器并处理事件。
+    /// 被唤醒后，执行维护并检查是否应该继续休眠。
     fn park(&self, mut core: Box<Core>) -> Box<Core> {
         if let Some(f) = &self.worker.handle.shared.config.before_park {
             f();
         }
 
+        // 尝试转换为 parked 状态（若有任务则不 park）
         if core.transition_to_parked(&self.worker) {
             while !core.is_shutdown && !core.is_traced {
                 core.stats.about_to_park();
                 core.stats
                     .submit(&self.worker.handle.shared.worker_metrics[self.worker.index]);
 
+                // 真正休眠（阻塞直到被唤醒）
                 core = self.park_internal(core, None);
 
                 core.stats.unparked();
 
-                // Run regularly scheduled maintenance
+                // 被唤醒后执行维护
                 core.maintenance(&self.worker);
 
+                // 检查是否应该退出 park 循环（有任务或被显式唤醒）
                 if core.transition_from_parked(&self.worker) {
                     break;
                 }
@@ -837,27 +846,33 @@ impl Context {
         core
     }
 
+    /// 零超时 park（让出 CPU 但立即返回，用于驱动 I/O/定时器）
     fn park_yield(&self, core: Box<Core>) -> Box<Core> {
         self.park_internal(core, Some(Duration::from_millis(0)))
     }
 
+    /// park 的内部实现（处理 parker 的取出/放回和驱动器交互）。
+    ///
+    /// 步骤：
+    ///   1. 从 core 取出 parker
+    ///   2. 将 core 存入上下文（park 期间任务可能被调度）
+    ///   3. 调用 parker.park 或 park_timeout（阻塞或零超时）
+    ///   4. 唤醒延迟任务（defer 队列）
+    ///   5. 从上下文取回 core，将 parker 放回 core
     fn park_internal(&self, mut core: Box<Core>, duration: Option<Duration>) -> Box<Core> {
         self.assert_lifo_enabled_is_correct(&core);
 
-        // Take the parker out of core
+        // 从 core 取出 parker（满足借用检查器要求）
         let mut park = core.park.take().expect("park missing");
-        // Store `core` in context
+        // 将 core 存入上下文（park 期间可能有任务被调度到此 worker）
         *self.core.borrow_mut() = Some(core);
 
+        // 处理定时器（仅 alternative timer 模式）
         #[cfg(feature = "time")]
         let (duration, auto_advance_duration) = match self.worker.handle.timer_flavor {
             TimerFlavor::Traditional => (duration, None::<Duration>),
             #[cfg(tokio_unstable)]
             TimerFlavor::Alternative => {
-                // Must happens after taking out the parker, as the `Handle::schedule_local`
-                // will delay the notify if the parker taken out.
-                //
-                // See comments in `Handle::schedule_local` for more details.
                 let MaintainLocalTimer {
                     park_duration: duration,
                     auto_advance_duration,
@@ -866,48 +881,46 @@ impl Context {
             }
         };
 
-        // Park thread
+        // 执行 park（阻塞或零超时）
         let had_driver = if let Some(timeout) = duration {
             park.park_timeout(&self.worker.handle.driver, timeout)
         } else {
             park.park(&self.worker.handle.driver)
         };
 
+        // 唤醒延迟任务（yield_now 产生的任务）
         self.defer.wake();
 
+        // 处理定时器（仅 alternative timer 模式）
         #[cfg(feature = "time")]
         match self.worker.handle.timer_flavor {
             TimerFlavor::Traditional => {
-                // suppress unused variable warning
                 let _ = auto_advance_duration;
             }
             #[cfg(tokio_unstable)]
             TimerFlavor::Alternative => {
-                // Must happens before placing back the parker, as the `Handle::schedule_local`
-                // will delay the notify if the parker is still in `core`.
-                //
-                // See comments in `Handle::schedule_local` for more details.
                 self.maintain_local_timers_after_parking(auto_advance_duration);
             }
         }
 
-        // Remove `core` from context
+        // 从上下文取回 core，将 parker 放回 core
         core = self.core.borrow_mut().take().expect("core missing");
-
-        // Place `park` back in `core`
         core.park = Some(park);
         core.had_driver = had_driver;
 
+        // 若 core 有多个任务，通知其他 worker 来帮忙
         if core.should_notify_others() {
             self.worker.handle.notify_parked_local();
         }
         core
     }
 
+    /// 将 waker 加入延迟队列（用于 block_in_place 期间的 yield_now）。
+    ///
+    /// 若当前线程没有 core（处于 block_in_place 中），直接唤醒 waker。
     pub(crate) fn defer(&self, waker: &Waker) {
         if self.core.borrow().is_none() {
-            // If there is no core, then the worker is currently in a block_in_place. In this case,
-            // we cannot use the defer queue as we aren't really in the current runtime.
+            // 没有 core，不能使用延迟队列，直接唤醒
             waker.wake_by_ref();
         } else {
             self.defer.defer(waker);
@@ -1053,15 +1066,20 @@ impl Context {
 }
 
 impl Core {
-    /// Increment the tick
+    /// 递增 tick 计数器（回绕安全）
     fn tick(&mut self) {
         self.tick = self.tick.wrapping_add(1);
     }
 
-    /// Return the next notified task available to this worker.
+    /// 获取下一个待执行的任务。
+    ///
+    /// 任务获取策略：
+    ///   - 每隔 global_queue_interval 个 tick，优先检查全局注入队列（防止全局队列饥饿）
+    ///   - 其他时候优先从本地队列取（lifo_slot → run_queue）
+    ///   - 若本地队列为空且全局队列非空，批量从全局队列取任务填充本地队列
     fn next_task(&mut self, worker: &Worker) -> Option<Notified> {
         if self.tick % self.global_queue_interval == 0 {
-            // Update the global queue interval, if needed
+            // 定期检查全局队列（防止全局队列中的任务长时间得不到执行）
             self.tune_global_queue_interval(worker);
 
             worker
@@ -1079,78 +1097,61 @@ impl Core {
                 return None;
             }
 
+            // 本地队列为空但全局队列非空：批量取任务填充本地队列
             let cap = usize::min(
-                // Other threads can only **remove** tasks from the current
-                // worker's `run_queue`. So, we can be confident that by the
-                // time we call `run_queue.push_back` below, there will be *at
-                // least* `cap` available slots in the queue.
-                //
-                // Note that even though `next_local_task()` just returned
-                // `None`, this may be different from `max_capacity()` if
-                // another worker is currently stealing tasks from us.
+                // 确保取出的任务能放入本地队列的前半部分
+                // （前半部分的任务不会被 push_overflow 推回全局队列）
                 self.run_queue.remaining_slots(),
-                // We want to make sure that all of the tasks we take end up in
-                // the first half of the local queue. This ensures that the
-                // tasks do not get pushed to the inject queue again if overflow
-                // occurs, as overflow only affects tasks in the second half of
-                // the local queue.
-                //
-                // Note that even if there are concurrent stealers, we do not
-                // need to consider the value of `remaining_slots()` because a
-                // future call to `push_overflow()` can only succeed once that
-                // concurrent stealer has finished stealing, so at that point
-                // the tasks we are adding now will be in the first half.
                 self.run_queue.max_capacity() / 2,
             );
 
-            // The worker is currently idle, pull a batch of work from the
-            // injection queue. We don't want to pull *all* the work so other
-            // workers can also get some.
+            // 按比例分配：每个 worker 取全局队列长度 / worker 数量 + 1 个任务
+            // 避免一个 worker 取走所有任务，让其他 worker 也能获得工作
             let n = usize::min(
                 worker.inject().len() / worker.handle.shared.remotes.len() + 1,
                 cap,
             );
 
-            // Take at least one task since the first task is returned directly
-            // and not pushed onto the local queue.
+            // 至少取一个（第一个直接返回，不放入本地队列）
             let n = usize::max(1, n);
 
             let mut synced = worker.handle.shared.synced.lock();
-            // safety: passing in the correct `inject::Synced`.
+            // Safety: 传入正确的 inject::Synced
             let mut tasks = unsafe { worker.inject().pop_n(&mut synced.inject, n) };
 
-            // Pop the first task to return immediately
+            // 第一个任务直接返回执行
             let ret = tasks.next();
 
-            // Push the rest of the on the run queue
+            // 其余任务放入本地队列（供后续 tick 使用或被其他 worker 窃取）
             self.run_queue.push_back(tasks);
 
             ret
         }
     }
 
+    /// 从本地队列取任务（优先 lifo_slot，其次 run_queue）
     fn next_local_task(&mut self) -> Option<Notified> {
         self.lifo_slot.take().or_else(|| self.run_queue.pop())
     }
 
-    /// Function responsible for stealing tasks from another worker
+    /// 尝试从其他 worker 窃取任务。
     ///
-    /// Note: Only if less than half the workers are searching for tasks to steal
-    /// a new worker will actually try to steal. The idea is to make sure not all
-    /// workers will be trying to steal at the same time.
+    /// 限制：若已有超过一半的 worker 在搜索，则不参与（避免过多竞争）。
+    /// 策略：从随机位置开始遍历所有 worker，尝试窃取约一半的任务。
+    /// 若所有 worker 都没有任务，再检查全局注入队列。
     fn steal_work(&mut self, worker: &Worker) -> Option<Notified> {
         if !self.transition_to_searching(worker) {
-            return None;
+            return None; // 搜索者太多，不参与
         }
 
         let num = worker.handle.shared.remotes.len();
-        // Start from a random worker
+        // 从随机位置开始，避免所有 worker 都从同一个目标窃取
         let start = self.rand.fastrand_n(num as u32) as usize;
 
         for i in 0..num {
             let i = (start + i) % num;
 
-            // Don't steal from ourself! We know we don't have work.
+            // 不从自己窃取
             if i == worker.index {
                 continue;
             }
@@ -1164,10 +1165,11 @@ impl Core {
             }
         }
 
-        // Fallback on checking the global queue
+        // 所有 worker 都没有任务，检查全局注入队列
         worker.handle.next_remote_task()
     }
 
+    /// 尝试进入搜索状态（若搜索者不超过 worker 总数的一半）
     fn transition_to_searching(&mut self, worker: &Worker) -> bool {
         if !self.is_searching {
             self.is_searching = worker.handle.shared.idle.transition_worker_to_searching();
@@ -1176,6 +1178,9 @@ impl Core {
         self.is_searching
     }
 
+    /// 退出搜索状态（找到任务后调用）。
+    ///
+    /// 返回 true 表示成功通知了一个休眠的 worker（因为找到了任务）。
     fn transition_from_searching(&mut self, worker: &Worker) -> bool {
         if !self.is_searching {
             return false;
@@ -1185,57 +1190,55 @@ impl Core {
         worker.handle.transition_worker_from_searching()
     }
 
+    /// 本地队列（lifo_slot + run_queue）是否有任务
     fn has_tasks(&self) -> bool {
         self.lifo_slot.is_some() || self.run_queue.has_tasks()
     }
 
+    /// 是否应该通知其他 worker 来帮忙（有多个任务但自己不在搜索状态）
     fn should_notify_others(&self) -> bool {
-        // If there are tasks available to steal, but this worker is not
-        // looking for tasks to steal, notify another worker.
         if self.is_searching {
             return false;
         }
+        // lifo_slot 中的任务 + run_queue 中的任务 > 1 时，通知其他 worker
         self.lifo_slot.is_some() as usize + self.run_queue.len() > 1
     }
 
-    /// Prepares the worker state for parking.
+    /// 尝试将 worker 转换为 parked 状态。
     ///
-    /// Returns true if the transition happened, false if there is work to do first.
+    /// 若有任务或正在追踪，则不 park（返回 false）。
+    /// 若这是最后一个搜索中的 worker，需要做最终的任务检查（notify_if_work_pending）。
+    /// 返回 true 表示成功进入 parked 状态。
     fn transition_to_parked(&mut self, worker: &Worker) -> bool {
-        // Workers should not park if they have work to do
+        // 有任务或正在追踪时不 park
         if self.has_tasks() || self.is_traced {
             return false;
         }
 
-        // When the final worker transitions **out** of searching to parked, it
-        // must check all the queues one last time in case work materialized
-        // between the last work scan and transitioning out of searching.
+        // 通知 Idle 协调器，此 worker 即将休眠
         let is_last_searcher = worker.handle.shared.idle.transition_worker_to_parked(
             &worker.handle.shared,
             worker.index,
             self.is_searching,
         );
 
-        // The worker is no longer searching. Setting this is the local cache
-        // only.
         self.is_searching = false;
 
         if is_last_searcher {
+            // 这是最后一个搜索中的 worker，需要检查是否有任务被遗漏
             worker.handle.notify_if_work_pending();
         }
 
         true
     }
 
-    /// Returns `true` if the transition happened.
+    /// 从 parked 状态转换回运行状态。
+    ///
+    /// 返回 true 表示应该继续运行（有任务或被显式唤醒）。
     fn transition_from_parked(&mut self, worker: &Worker) -> bool {
-        // If a task is in the lifo slot/run queue, then we must unpark regardless of
-        // being notified
+        // 若有任务，无论是否被显式唤醒都应该运行
         if self.has_tasks() {
-            // When a worker wakes, it should only transition to the "searching"
-            // state when the wake originates from another worker *or* a new task
-            // is pushed. We do *not* want the worker to transition to "searching"
-            // when it wakes when the I/O driver receives new events.
+            // 若是被其他 worker 唤醒（而非 I/O 事件），进入搜索状态
             self.is_searching = !worker
                 .handle
                 .shared
@@ -1244,6 +1247,7 @@ impl Core {
             return true;
         }
 
+        // 若仍在休眠列表中，说明没有被显式唤醒，继续休眠
         if worker
             .handle
             .shared
@@ -1253,36 +1257,37 @@ impl Core {
             return false;
         }
 
-        // When unparked, the worker is in the searching state.
+        // 被显式唤醒（从休眠列表中移除），进入搜索状态
         self.is_searching = true;
         true
     }
 
-    /// Runs maintenance work such as checking the pool's state.
+    /// 定期维护：提交统计数据，检查关闭信号和追踪信号
     fn maintenance(&mut self, worker: &Worker) {
         self.stats
             .submit(&worker.handle.shared.worker_metrics[worker.index]);
 
         if !self.is_shutdown {
-            // Check if the scheduler has been shutdown
+            // 检查注入队列是否已关闭（调度器关闭信号）
             let synced = worker.handle.shared.synced.lock();
             self.is_shutdown = worker.inject().is_closed(&synced.inject);
         }
 
         if !self.is_traced {
-            // Check if the worker should be tracing.
+            // 检查是否需要进行任务追踪（taskdump）
             self.is_traced = worker.handle.shared.trace_status.trace_requested();
         }
     }
 
-    /// Signals all tasks to shut down, and waits for them to complete. Must run
-    /// before we enter the single-threaded phase of shutdown processing.
+    /// 关闭前清理：取消所有任务（并行执行，每个 worker 处理一部分）。
+    ///
+    /// 从随机分片开始，遍历 OwnedTasks 并取消所有任务。
+    /// 此步骤完成后，OwnedTasks 为空，不会有新任务被添加（已在步骤 1 关闭）。
     fn pre_shutdown(&mut self, worker: &Worker) {
-        // Start from a random inner list
+        // 从随机分片开始，避免所有 worker 都从同一分片开始（减少竞争）
         let start = self
             .rand
             .fastrand_n(worker.handle.shared.owned.get_shard_size() as u32);
-        // Signal to all tasks to shut down.
         worker
             .handle
             .shared
@@ -1293,23 +1298,23 @@ impl Core {
             .submit(&worker.handle.shared.worker_metrics[worker.index]);
     }
 
-    /// Shuts down the core.
+    /// 关闭 core：清空本地队列，关闭 parker
     fn shutdown(&mut self, handle: &Handle) {
-        // Take the core
         let mut park = self.park.take().expect("park missing");
 
-        // Drain the queue
+        // 清空本地队列（丢弃所有剩余任务）
         while self.next_local_task().is_some() {}
 
         park.shutdown(&handle.driver);
     }
 
+    /// 动态调整全局队列检查间隔（根据负载自动调优）
     fn tune_global_queue_interval(&mut self, worker: &Worker) {
         let next = self
             .stats
             .tuned_global_queue_interval(&worker.handle.shared.config);
 
-        // Smooth out jitter
+        // 平滑抖动：只有差异超过 2 时才更新（避免频繁变化）
         if u32::abs_diff(self.global_queue_interval, next) > 2 {
             self.global_queue_interval = next;
         }
@@ -1324,12 +1329,17 @@ impl Worker {
 }
 
 impl Handle {
+    /// 调度任务（统一入口）：根据当前线程是否在此调度器的 worker 上，
+    /// 选择本地调度或远程调度。
+    ///
+    /// - 若在当前调度器的 worker 线程上且持有 core：本地调度（schedule_local）
+    /// - 否则：推入全局注入队列并唤醒一个休眠 worker（push_remote_task + notify）
     pub(super) fn schedule_task(&self, task: Notified, is_yield: bool) {
         with_current(|maybe_cx| {
             if let Some(cx) = maybe_cx {
-                // Make sure the task is part of the **current** scheduler.
+                // 确认任务属于当前调度器
                 if self.ptr_eq(&cx.worker.handle) {
-                    // And the current thread still holds a core
+                    // 当前线程持有 core，使用本地调度（更高效）
                     if let Some(core) = cx.core.borrow_mut().as_mut() {
                         self.schedule_local(core, task, is_yield);
                         return;
@@ -1337,34 +1347,38 @@ impl Handle {
                 }
             }
 
-            // Otherwise, use the inject queue.
+            // 不在 worker 线程上（或 core 已被转移），使用远程调度
             self.push_remote_task(task);
             self.notify_parked_remote();
         });
     }
 
-    // Separated case to reduce LLVM codegen in `Handle::bind_new_task`.
+    /// 调度可选任务（非 yield 模式），用于减少 LLVM 代码生成量
     pub(super) fn schedule_option_task_without_yield(&self, task: Option<Notified>) {
         if let Some(task) = task {
             self.schedule_task(task, false);
         }
     }
 
+    /// 本地调度：将任务放入当前 worker 的本地队列。
+    ///
+    /// 调度策略：
+    ///   - is_yield=true 或 LIFO 禁用：任务放入 run_queue 尾部（FIFO）
+    ///   - 否则：任务放入 lifo_slot（LIFO 优先），原 lifo_slot 中的任务移入 run_queue
+    ///
+    /// 若有任务被推入队列且 parker 可用（非驱动器 park 期间），通知其他 worker。
     fn schedule_local(&self, core: &mut Core, task: Notified, is_yield: bool) {
         core.stats.inc_local_schedule_count();
 
-        // Spawning from the worker thread. If scheduling a "yield" then the
-        // task must always be pushed to the back of the queue, enabling other
-        // tasks to be executed. If **not** a yield, then there is more
-        // flexibility and the task may go to the front of the queue.
         let should_notify = if is_yield || !core.lifo_enabled {
+            // yield 或 LIFO 禁用：直接放入队列尾部
             core.run_queue
                 .push_back_or_overflow(task, self, &mut core.stats);
             true
         } else {
-            // Push to the LIFO slot
+            // LIFO 优化：新任务放入 lifo_slot，原任务移入队列
             let prev = core.lifo_slot.take();
-            let ret = prev.is_some();
+            let ret = prev.is_some(); // 若有原任务被移出，需要通知其他 worker
 
             if let Some(prev) = prev {
                 core.run_queue
@@ -1376,34 +1390,35 @@ impl Handle {
             ret
         };
 
-        // Only notify if not currently parked. If `park` is `None`, then the
-        // scheduling is from a resource driver. As notifications often come in
-        // batches, the notification is delayed until the park is complete.
+        // 若 park 为 None，说明正在驱动器 park 期间，通知会延迟到 park 完成后批量发送
         if should_notify && core.park.is_some() {
             self.notify_parked_local();
         }
     }
 
+    /// 从全局注入队列取一个任务（若队列非空）
     fn next_remote_task(&self) -> Option<Notified> {
         if self.shared.inject.is_empty() {
             return None;
         }
 
         let mut synced = self.shared.synced.lock();
-        // safety: passing in correct `idle::Synced`
+        // Safety: 传入正确的 inject::Synced
         unsafe { self.shared.inject.pop(&mut synced.inject) }
     }
 
+    /// 将任务推入全局注入队列（远程调度）
     fn push_remote_task(&self, task: Notified) {
         self.shared.scheduler_metrics.inc_remote_schedule_count();
 
         let mut synced = self.shared.synced.lock();
-        // safety: passing in correct `idle::Synced`
+        // Safety: 传入正确的 inject::Synced
         unsafe {
             self.shared.inject.push(&mut synced.inject, task);
         }
     }
 
+    /// 推入远程定时器（仅 alternative timer 模式）
     #[cfg(all(tokio_unstable, feature = "time"))]
     pub(crate) fn push_remote_timer(&self, hdl: time_alt::EntryHandle) {
         assert_eq!(self.timer_flavor, TimerFlavor::Alternative);
@@ -1414,17 +1429,18 @@ impl Handle {
         self.notify_parked_remote();
     }
 
+    /// 取出所有待注册的远程定时器（仅 alternative timer 模式）
     #[cfg(all(tokio_unstable, feature = "time"))]
     pub(crate) fn take_remote_timers(&self) -> Vec<time_alt::EntryHandle> {
         assert_eq!(self.timer_flavor, TimerFlavor::Alternative);
-        // It's ok to lost the race, as another worker is
-        // draining the inject_timers.
+        // 允许竞争失败（另一个 worker 正在处理定时器）
         match self.shared.synced.try_lock() {
             Some(mut synced) => std::mem::take(&mut synced.inject_timers),
             None => Vec::new(),
         }
     }
 
+    /// 关闭调度器：关闭注入队列并唤醒所有 worker
     pub(super) fn close(&self) {
         if self
             .shared
@@ -1435,9 +1451,9 @@ impl Handle {
         }
     }
 
-    /// Notify a parked worker.
+    /// 从本地线程通知一个休眠的 worker（有新任务时调用）。
     ///
-    /// Returns `true` if a worker was notified, `false` otherwise.
+    /// 返回 true 表示成功唤醒了一个 worker。
     fn notify_parked_local(&self) -> bool {
         super::counters::inc_num_inc_notify_local();
 
@@ -1450,18 +1466,23 @@ impl Handle {
         }
     }
 
+    /// 从远程线程通知一个休眠的 worker（跨线程调度时调用）
     fn notify_parked_remote(&self) {
         if let Some(index) = self.shared.idle.worker_to_notify(&self.shared) {
             self.shared.remotes[index].unpark.unpark(&self.driver);
         }
     }
 
+    /// 唤醒所有 worker（关闭时调用）
     pub(super) fn notify_all(&self) {
         for remote in &self.shared.remotes[..] {
             remote.unpark.unpark(&self.driver);
         }
     }
 
+    /// 若有待处理的任务，通知一个 worker（最后一个搜索者退出时调用）。
+    ///
+    /// 检查所有 worker 的本地队列和全局注入队列，若有任务则唤醒一个 worker。
     fn notify_if_work_pending(&self) {
         for remote in &self.shared.remotes[..] {
             if !remote.steal.is_empty() {
@@ -1475,43 +1496,47 @@ impl Handle {
         }
     }
 
-    /// Returns `true` if another parked worker was notified, `false` otherwise.
+    /// worker 退出搜索状态时调用。
+    ///
+    /// 若这是最后一个搜索中的 worker（找到了任务），需要通知另一个 worker 来帮忙。
+    /// 返回 true 表示成功通知了一个休眠的 worker。
     fn transition_worker_from_searching(&self) -> bool {
         if self.shared.idle.transition_worker_from_searching() {
-            // We are the final searching worker. Because work was found, we
-            // need to notify another worker.
+            // 最后一个搜索者找到了任务，通知另一个 worker
             self.notify_parked_local()
         } else {
             false
         }
     }
 
-    /// Signals that a worker has observed the shutdown signal and has replaced
-    /// its core back into its handle.
+    /// worker 完成关闭后调用（将 core 提交到 shutdown_cores）。
     ///
-    /// If all workers have reached this point, the final cleanup is performed.
+    /// 最后一个提交 core 的 worker 负责执行最终清理：
+    ///   - 清空所有 core 的本地队列
+    ///   - 清空全局注入队列
     fn shutdown_core(&self, core: Box<Core>) {
         let mut cores = self.shared.shutdown_cores.lock();
         cores.push(core);
 
+        // 等待所有 worker 都提交了 core
         if cores.len() != self.shared.remotes.len() {
             return;
         }
 
         debug_assert!(self.shared.owned.is_empty());
 
+        // 最后一个 worker：执行最终清理
         for mut core in cores.drain(..) {
             core.shutdown(self);
         }
 
-        // Drain the injection queue
-        //
-        // We already shut down every task, so we can simply drop the tasks.
+        // 清空全局注入队列（所有任务已在 pre_shutdown 中取消，直接 drop）
         while let Some(task) = self.next_remote_task() {
             drop(task);
         }
     }
 
+    /// 比较两个 Handle 是否指向同一个调度器实例（指针比较）
     fn ptr_eq(&self, other: &Handle) -> bool {
         std::ptr::eq(self, other)
     }

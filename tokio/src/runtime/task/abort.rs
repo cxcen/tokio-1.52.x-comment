@@ -1,80 +1,65 @@
+// AbortHandle — 任务取消句柄
+//
+// AbortHandle 是 JoinHandle 的"轻量版"：
+//   - 只能取消任务，不能等待任务完成（无 Future 实现）
+//   - 可以克隆（每次克隆增加引用计数）
+//   - drop 时减少引用计数（不取消任务）
+//
+// 与 JoinHandle 的区别：
+//   - JoinHandle：持有 JOIN_INTEREST 位，可以 await 获取输出
+//   - AbortHandle：不持有 JOIN_INTEREST 位，只能调用 abort()
+//
+// 取消流程（abort）：
+//   remote_abort → state::transition_to_notified_and_cancel
+//     → 设置 CANCELLED 位 + NOTIFIED 位
+//     → 若任务处于 Idle：提交新 Notified 到运行队列
+//     → 任务被 poll 时检测到 CANCELLED 位，执行取消逻辑（drop Future，存储 JoinError）
+
 use crate::runtime::task::{Header, RawTask};
 use std::fmt;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 
-/// An owned permission to abort a spawned task, without awaiting its completion.
+/// 任务取消句柄（可克隆，不能等待任务完成）。
 ///
-/// Unlike a [`JoinHandle`], an `AbortHandle` does *not* represent the
-/// permission to await the task's completion, only to terminate it.
-///
-/// The task may be aborted by calling the [`AbortHandle::abort`] method.
-/// Dropping an `AbortHandle` releases the permission to terminate the task
-/// --- it does *not* abort the task.
-///
-/// Be aware that tasks spawned using [`spawn_blocking`] cannot be aborted
-/// because they are not async. If you call `abort` on a `spawn_blocking` task,
-/// then this *will not have any effect*, and the task will continue running
-/// normally. The exception is if the task has not started running yet; in that
-/// case, calling `abort` may prevent the task from starting.
-///
-/// [`JoinHandle`]: crate::task::JoinHandle
-/// [`spawn_blocking`]: crate::task::spawn_blocking
+/// drop AbortHandle 不会取消任务，只会释放引用计数。
+/// 调用 abort() 才会请求取消任务。
 #[cfg_attr(docsrs, doc(cfg(feature = "rt")))]
 pub struct AbortHandle {
+    /// 任务的原始句柄（类型擦除后的指针）
     raw: RawTask,
 }
 
 impl AbortHandle {
+    /// 从 RawTask 创建 AbortHandle（由 JoinHandle::abort_handle 调用）
     pub(super) fn new(raw: RawTask) -> Self {
         Self { raw }
     }
 
-    /// Abort the task associated with the handle.
+    /// 请求取消任务（远程中止）。
     ///
-    /// Awaiting a cancelled task might complete as usual if the task was
-    /// already completed at the time it was cancelled, but most likely it
-    /// will fail with a [cancelled] `JoinError`.
+    /// 通过 remote_abort 设置 CANCELLED 位并将任务重新入队。
+    /// 任务在下次被 poll 时会检测到 CANCELLED 位并执行取消逻辑。
     ///
-    /// If the task was already cancelled, such as by [`JoinHandle::abort`],
-    /// this method will do nothing.
-    ///
-    /// Be aware that tasks spawned using [`spawn_blocking`] cannot be aborted
-    /// because they are not async. If you call `abort` on a `spawn_blocking`
-    /// task, then this *will not have any effect*, and the task will continue
-    /// running normally. The exception is if the task has not started running
-    /// yet; in that case, calling `abort` may prevent the task from starting.
-    ///
-    /// See also [the module level docs] for more information on cancellation.
-    ///
-    /// [cancelled]: method@super::error::JoinError::is_cancelled
-    /// [`JoinHandle::abort`]: method@super::JoinHandle::abort
-    /// [the module level docs]: crate::task#cancellation
-    /// [`spawn_blocking`]: crate::task::spawn_blocking
+    /// 若任务已取消或已完成，此方法无效。
+    /// spawn_blocking 任务无法被中止（非 async）。
     pub fn abort(&self) {
         self.raw.remote_abort();
     }
 
-    /// Checks if the task associated with this `AbortHandle` has finished.
-    ///
-    /// Please note that this method can return `false` even if `abort` has been
-    /// called on the task. This is because the cancellation process may take
-    /// some time, and this method does not return `true` until it has
-    /// completed.
+    /// 检查任务是否已完成（COMPLETE 位是否已设置）
     pub fn is_finished(&self) -> bool {
         let state = self.raw.state().load();
         state.is_complete()
     }
 
-    /// Returns a [task ID] that uniquely identifies this task relative to other
-    /// currently spawned tasks.
-    ///
-    /// [task ID]: crate::task::Id
+    /// 返回任务的唯一 ID
     pub fn id(&self) -> super::Id {
-        // Safety: The header pointer is valid.
+        // Safety: Header 指针有效
         unsafe { Header::get_id(self.raw.header_ptr()) }
     }
 }
 
+// AbortHandle 可以安全地跨线程传递和共享
 unsafe impl Send for AbortHandle {}
 unsafe impl Sync for AbortHandle {}
 
@@ -83,23 +68,26 @@ impl RefUnwindSafe for AbortHandle {}
 
 impl fmt::Debug for AbortHandle {
     fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Safety: The header pointer is valid.
         let id_ptr = unsafe { Header::get_id_ptr(self.raw.header_ptr()) };
         let id = unsafe { id_ptr.as_ref() };
         fmt.debug_struct("AbortHandle").field("id", id).finish()
     }
 }
 
+/// drop AbortHandle：减少引用计数（不取消任务）。
+///
+/// 通过 vtable 的 drop_abort_handle 函数指针调用 Harness::drop_reference，
+/// 若引用计数归零则释放任务内存。
 impl Drop for AbortHandle {
     fn drop(&mut self) {
         self.raw.drop_abort_handle();
     }
 }
 
+/// clone AbortHandle：增加引用计数，返回新句柄。
 impl Clone for AbortHandle {
-    /// Returns a cloned `AbortHandle` that can be used to remotely abort this task.
     fn clone(&self) -> Self {
-        self.raw.ref_inc();
+        self.raw.ref_inc(); // 为新句柄增加引用计数
         Self::new(self.raw)
     }
 }

@@ -1,3 +1,9 @@
+// 阻塞线程池模块（blocking）
+//
+// 为 spawn_blocking 提供专用线程池，将阻塞操作从异步运行时线程中隔离出去。
+// 当 "blocking" feature 未启用时，这些 API 是空壳（shell），
+// 通过条件编译隔离复杂性。
+
 //! Abstracts out the APIs necessary to `Runtime` for integrating the blocking
 //! pool. When the `blocking` feature flag is **not** enabled, these APIs are
 //! shells. This isolates the complexity of dealing with conditional

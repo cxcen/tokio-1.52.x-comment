@@ -1,3 +1,24 @@
+// I/O 资源注册集合（RegistrationSet）
+//
+// 管理所有向 I/O 驱动器注册的 I/O 资源（ScheduledIo）的生命周期。
+//
+// # 核心职责
+//
+//   1. 分配（allocate）：为新注册的 I/O 资源创建 ScheduledIo，加入链表
+//   2. 延迟释放（deregister）：Registration drop 时将 ScheduledIo 放入 pending_release，
+//      由 I/O 驱动器在下次 turn 时统一释放（防止释放时 ScheduledIo 仍在 epoll 事件中）
+//   3. 关闭（shutdown）：关闭所有注册，唤醒等待的任务
+//
+// # 延迟释放的必要性
+//
+// 当 Registration 被 drop 时，不能立即释放 ScheduledIo，因为：
+//   - epoll 可能仍持有对该 fd 的引用
+//   - I/O 驱动器可能正在处理该 fd 的事件
+//   - 立即释放会导致 use-after-free
+//
+// 解决方案：将 ScheduledIo 放入 pending_release 列表，
+// 由 I/O 驱动器在 turn 开始时（release_pending_registrations）统一释放。
+
 use crate::loom::sync::atomic::AtomicUsize;
 use crate::runtime::io::ScheduledIo;
 use crate::util::linked_list::{self, LinkedList};
@@ -7,21 +28,30 @@ use std::ptr::NonNull;
 use std::sync::atomic::Ordering::{Acquire, Release};
 use std::sync::Arc;
 
+/// 触发批量通知的阈值（积累 16 个待释放注册后通知驱动器）
 // Kind of arbitrary, but buffering 16 `ScheduledIo`s doesn't seem like much
 const NOTIFY_AFTER: usize = 16;
 
+/// I/O 资源注册集合（无锁部分）
 pub(super) struct RegistrationSet {
+    /// 待释放注册的数量（原子计数器，用于快速检查是否需要释放，无需持锁）
     num_pending_release: AtomicUsize,
 }
 
+/// 由 I/O 驱动器互斥锁保护的同步状态
 pub(super) struct Synced {
+    /// I/O 驱动器是否已关闭（关闭后不再接受新注册）
     // True when the I/O driver shutdown. At this point, no more registrations
     // should be added to the set.
     is_shutdown: bool,
 
+    /// 所有活跃注册的双向链表（通过 ScheduledIo 的 linked_list_pointers 字段串联）
     // List of all registrations tracked by the set
     registrations: LinkedList<Arc<ScheduledIo>, ScheduledIo>,
 
+    /// 待释放的注册列表（Registration drop 时放入，驱动器 turn 开始时统一释放）
+    ///
+    /// 延迟释放的原因：防止在 epoll 事件处理期间释放 ScheduledIo（use-after-free）
     // Registrations that are pending drop. When a `Registration` is dropped, it
     // stores its `ScheduledIo` in this list. The I/O driver is responsible for
     // dropping it. This ensures the `ScheduledIo` is not freed while it can
@@ -30,6 +60,7 @@ pub(super) struct Synced {
 }
 
 impl RegistrationSet {
+    /// 创建新的注册集合，返回 (RegistrationSet, Synced) 对
     pub(super) fn new() -> (RegistrationSet, Synced) {
         let set = RegistrationSet {
             num_pending_release: AtomicUsize::new(0),
@@ -48,11 +79,15 @@ impl RegistrationSet {
         synced.is_shutdown
     }
 
-    /// Returns `true` if there are registrations that need to be released
+    /// 是否有待释放的注册（快速路径，无锁检查）
+    // Returns `true` if there are registrations that need to be released
     pub(super) fn needs_release(&self) -> bool {
         self.num_pending_release.load(Acquire) != 0
     }
 
+    /// 为新 I/O 资源分配 ScheduledIo 并加入注册链表。
+    ///
+    /// 若驱动器已关闭，返回错误（不再接受新注册）。
     pub(super) fn allocate(&self, synced: &mut Synced) -> io::Result<Arc<ScheduledIo>> {
         if synced.is_shutdown {
             return Err(io::Error::new(
@@ -69,6 +104,10 @@ impl RegistrationSet {
         Ok(ret)
     }
 
+    /// 将 ScheduledIo 放入待释放列表（Registration drop 时调用）。
+    ///
+    /// 若积累了 NOTIFY_AFTER 个待释放注册，返回 true，
+    /// 调用者应唤醒 I/O 驱动器以尽快处理待释放列表。
     // Returns `true` if the caller should unblock the I/O driver to purge
     // registrations pending release.
     pub(super) fn deregister(&self, synced: &mut Synced, registration: &Arc<ScheduledIo>) -> bool {
@@ -80,6 +119,10 @@ impl RegistrationSet {
         len == NOTIFY_AFTER
     }
 
+    /// 关闭所有注册：设置关闭标志，返回所有活跃的 ScheduledIo 列表。
+    ///
+    /// 调用者负责对每个 ScheduledIo 调用 shutdown()，唤醒等待的任务。
+    /// 注意：shutdown() 必须在不持有锁的情况下调用（内部会获取锁）。
     pub(super) fn shutdown(&self, synced: &mut Synced) -> Vec<Arc<ScheduledIo>> {
         if synced.is_shutdown {
             return vec![];

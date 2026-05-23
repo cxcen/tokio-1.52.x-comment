@@ -1,3 +1,22 @@
+// 运行时上下文进入/退出管理
+//
+// 本模块管理线程进入/退出运行时上下文的状态，
+// 防止在运行时内部再次进入运行时（避免死锁）。
+//
+// # EnterRuntime 状态
+//
+//   NotEntered：当前线程不在任何运行时上下文中
+//   Entered { allow_block_in_place }：当前线程在运行时上下文中
+//     - allow_block_in_place=true：允许调用 block_in_place
+//     - allow_block_in_place=false：不允许调用 block_in_place（已在 block_in_place 中）
+//
+// # enter_runtime 的作用
+//
+//   1. 设置 EnterRuntime::Entered 状态（防止嵌套进入）
+//   2. 设置当前调度器 Handle（用于 spawn 等操作）
+//   3. 初始化线程局部随机数生成器（使用运行时提供的种子）
+//   4. 返回 EnterRuntimeGuard，drop 时自动恢复之前的状态
+
 use super::{BlockingRegionGuard, SetCurrentGuard, CONTEXT};
 
 use crate::runtime::scheduler;
@@ -5,32 +24,50 @@ use crate::util::rand::{FastRand, RngSeed};
 
 use std::fmt;
 
+/// 运行时上下文状态
 #[derive(Debug, Clone, Copy)]
 #[must_use]
 pub(crate) enum EnterRuntime {
-    /// Currently in a runtime context.
+    /// 当前线程在运行时上下文中
     #[cfg_attr(not(feature = "rt"), allow(dead_code))]
-    Entered { allow_block_in_place: bool },
+    Entered {
+        /// 是否允许调用 block_in_place（多线程调度器允许，单线程不允许）
+        allow_block_in_place: bool,
+    },
 
-    /// Not in a runtime context **or** a blocking region.
+    /// 当前线程不在运行时上下文中（或在阻塞区域中）
     NotEntered,
 }
 
-/// Guard tracking that a caller has entered a runtime context.
+/// 进入运行时上下文的守卫（RAII 模式）。
+///
+/// drop 时自动恢复之前的运行时状态（EnterRuntime、Handle、RNG 种子）。
 #[must_use]
 pub(crate) struct EnterRuntimeGuard {
-    /// Tracks that the current thread has entered a blocking function call.
+    /// 阻塞区域守卫（允许在此上下文中调用阻塞操作）
     pub(crate) blocking: BlockingRegionGuard,
 
-    #[allow(dead_code)] // Only tracking the guard.
+    /// 调度器 Handle 守卫（drop 时恢复之前的 Handle）
+    #[allow(dead_code)] // 仅用于追踪守卫生命周期
     pub(crate) handle: SetCurrentGuard,
 
-    // Tracks the previous random number generator seed
+    /// 进入前的 RNG 种子（drop 时恢复）
     old_seed: RngSeed,
 }
 
-/// Marks the current thread as being within the dynamic extent of an
-/// executor.
+/// 将当前线程标记为在运行时上下文中，并执行 f。
+///
+/// 步骤：
+///   1. 检查是否已在运行时上下文中（防止嵌套进入）
+///   2. 设置 EnterRuntime::Entered 状态
+///   3. 从 Handle 获取新的 RNG 种子，替换线程局部 RNG
+///   4. 设置当前调度器 Handle
+///   5. 执行 f（传入 BlockingRegionGuard）
+///   6. EnterRuntimeGuard drop 时自动恢复状态
+///
+/// # Panics
+///
+/// 若当前线程已在运行时上下文中（嵌套进入），panic 提示用户。
 #[track_caller]
 pub(crate) fn enter_runtime<F, R>(handle: &scheduler::Handle, allow_block_in_place: bool, f: F) -> R
 where
@@ -38,24 +75,24 @@ where
 {
     let maybe_guard = CONTEXT.with(|c| {
         if c.runtime.get().is_entered() {
-            None
+            None // 已在运行时上下文中，返回 None 触发 panic
         } else {
-            // Set the entered flag
+            // 设置进入状态
             c.runtime.set(EnterRuntime::Entered {
                 allow_block_in_place,
             });
 
-            // Generate a new seed
+            // 从 Handle 获取新的 RNG 种子（每次进入运行时使用不同种子）
             let rng_seed = handle.seed_generator().next_seed();
 
-            // Swap the RNG seed
+            // 替换线程局部 RNG 种子，保存旧种子（drop 时恢复）
             let mut rng = c.rng.get().unwrap_or_else(FastRand::new);
             let old_seed = rng.replace_seed(rng_seed);
             c.rng.set(Some(rng));
 
             Some(EnterRuntimeGuard {
                 blocking: BlockingRegionGuard::new(),
-                handle: c.set_current(handle),
+                handle: c.set_current(handle), // 设置当前 Handle
                 old_seed,
             })
         }
@@ -65,6 +102,7 @@ where
         return f(&mut guard.blocking);
     }
 
+    // 嵌套进入运行时，panic 提示用户
     panic!(
         "Cannot start a runtime from within a runtime. This happens \
             because a function (like `block_on`) attempted to block the \
@@ -79,12 +117,14 @@ impl fmt::Debug for EnterRuntimeGuard {
     }
 }
 
+/// EnterRuntimeGuard drop：恢复之前的运行时状态
 impl Drop for EnterRuntimeGuard {
     fn drop(&mut self) {
         CONTEXT.with(|c| {
             assert!(c.runtime.get().is_entered());
+            // 恢复 NotEntered 状态
             c.runtime.set(EnterRuntime::NotEntered);
-            // Replace the previous RNG seed
+            // 恢复之前的 RNG 种子
             let mut rng = c.rng.get().unwrap_or_else(FastRand::new);
             rng.replace_seed(self.old_seed.clone());
             c.rng.set(Some(rng));
@@ -93,6 +133,7 @@ impl Drop for EnterRuntimeGuard {
 }
 
 impl EnterRuntime {
+    /// 是否在运行时上下文中
     pub(crate) fn is_entered(self) -> bool {
         matches!(self, EnterRuntime::Entered { .. })
     }

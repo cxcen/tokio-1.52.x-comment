@@ -1,3 +1,15 @@
+// task/spawn.rs — tokio::spawn 的公开入口
+//
+// 完整的 spawn 调用链：
+//
+//   tokio::spawn(future)
+//     └─ spawn_inner(future, meta)
+//           └─ context::with_current(|handle| handle.spawn(task, id, spawned_at))
+//                 └─ Handle::bind_new_task(me, future, id, spawned_at)
+//                       ├─ OwnedTasks::bind(future, scheduler, id)   ← 分配任务内存，绑定到 OwnedTasks
+//                       ├─ task_hooks.spawn(...)                      ← 触发 spawn hook
+//                       └─ schedule_option_task_without_yield(notified) ← 将 Notified 提交到运行队列
+
 use crate::runtime::BOX_FUTURE_THRESHOLD;
 use crate::task::JoinHandle;
 use crate::util::trace::SpawnMeta;
@@ -5,171 +17,24 @@ use crate::util::trace::SpawnMeta;
 use std::future::Future;
 
 cfg_rt! {
-    /// Spawns a new asynchronous task, returning a
-    /// [`JoinHandle`] for it.
+    /// 创建一个新的异步任务，返回 [`JoinHandle`]。
     ///
-    /// The provided future will start running in the background immediately
-    /// when `spawn` is called, even if you don't await the returned
-    /// [`JoinHandle`].
+    /// 调用 `spawn` 后，任务立即在后台开始运行，无需 await 返回的 `JoinHandle`。
     ///
-    /// Spawning a task enables the task to execute concurrently to other tasks. The
-    /// spawned task may execute on the current thread, or it may be sent to a
-    /// different thread to be executed. The specifics depend on the current
-    /// [`Runtime`](crate::runtime::Runtime) configuration. In a
-    /// [running runtime][running-runtime], the task will start immediately in the
-    /// background. On a blocked runtime, the user must drive the runtime forward (for
-    /// example, by calling [`Runtime::block_on`](crate::runtime::Runtime::block_on)).
+    /// # 大 Future 的自动装箱
     ///
-    /// It is guaranteed that spawn will not synchronously poll the task being spawned.
-    /// This means that calling spawn while holding a lock does not pose a risk of
-    /// deadlocking with the spawned task.
+    /// 若 Future 的大小超过 `BOX_FUTURE_THRESHOLD`（默认 2048 字节），
+    /// 会自动将其装箱（`Box::pin`）再传入 `spawn_inner`，
+    /// 避免在栈上移动大型 Future 带来的性能开销。
     ///
-    /// There is no guarantee that a spawned task will execute to completion.
-    /// When a runtime is shutdown, all outstanding tasks are dropped,
-    /// regardless of the lifecycle of that task.
+    /// # 保证
     ///
-    /// This function must be called from the context of a Tokio runtime. Tasks running on
-    /// the Tokio runtime are always inside its context, but you can also enter the context
-    /// using the [`Runtime::enter`](crate::runtime::Runtime::enter()) method.
-    ///
-    /// [running-runtime]: ../runtime/index.html#driving-the-runtime
-    ///
-    /// # Examples
-    ///
-    /// In this example, a server is started and `spawn` is used to start a new task
-    /// that processes each received connection.
-    ///
-    /// ```no_run
-    /// # #[cfg(not(target_family = "wasm"))]
-    /// # {
-    /// use tokio::net::{TcpListener, TcpStream};
-    ///
-    /// use std::io;
-    ///
-    /// async fn process(socket: TcpStream) {
-    ///     // ...
-    /// # drop(socket);
-    /// }
-    ///
-    /// #[tokio::main]
-    /// async fn main() -> io::Result<()> {
-    ///     let listener = TcpListener::bind("127.0.0.1:8080").await?;
-    ///
-    ///     loop {
-    ///         let (socket, _) = listener.accept().await?;
-    ///
-    ///         tokio::spawn(async move {
-    ///             // Process each socket concurrently.
-    ///             process(socket).await
-    ///         });
-    ///     }
-    /// }
-    /// # }
-    /// ```
-    ///
-    /// To run multiple tasks in parallel and receive their results, join
-    /// handles can be stored in a vector.
-    /// ```
-    /// # #[tokio::main(flavor = "current_thread")] async fn main() {
-    /// async fn my_background_op(id: i32) -> String {
-    ///     let s = format!("Starting background task {}.", id);
-    ///     println!("{}", s);
-    ///     s
-    /// }
-    ///
-    /// let ops = vec![1, 2, 3];
-    /// let mut tasks = Vec::with_capacity(ops.len());
-    /// for op in ops {
-    ///     // This call will make them start running in the background
-    ///     // immediately.
-    ///     tasks.push(tokio::spawn(my_background_op(op)));
-    /// }
-    ///
-    /// let mut outputs = Vec::with_capacity(tasks.len());
-    /// for task in tasks {
-    ///     outputs.push(task.await.unwrap());
-    /// }
-    /// println!("{:?}", outputs);
-    /// # }
-    /// ```
-    /// This example pushes the tasks to `outputs` in the order they were
-    /// started in. If you do not care about the ordering of the outputs, then
-    /// you can also use a [`JoinSet`].
-    ///
-    /// [`JoinSet`]: struct@crate::task::JoinSet
+    /// - spawn 不会同步 poll 任务（持锁时 spawn 不会死锁）
+    /// - 运行时关闭时，所有未完成的任务都会被 drop（无论其生命周期）
     ///
     /// # Panics
     ///
-    /// Panics if called from **outside** of the Tokio runtime.
-    ///
-    /// # Using `!Send` values from a task
-    ///
-    /// The task supplied to `spawn` must implement `Send`. However, it is
-    /// possible to **use** `!Send` values from the task as long as they only
-    /// exist between calls to `.await`.
-    ///
-    /// For example, this will work:
-    ///
-    /// ```
-    /// use tokio::task;
-    ///
-    /// use std::rc::Rc;
-    ///
-    /// fn use_rc(rc: Rc<()>) {
-    ///     // Do stuff w/ rc
-    /// # drop(rc);
-    /// }
-    ///
-    /// # #[tokio::main(flavor = "current_thread")]
-    /// # async fn main() {
-    /// tokio::spawn(async {
-    ///     // Force the `Rc` to stay in a scope with no `.await`
-    ///     {
-    ///         let rc = Rc::new(());
-    ///         use_rc(rc.clone());
-    ///     }
-    ///
-    ///     task::yield_now().await;
-    /// }).await.unwrap();
-    /// # }
-    /// ```
-    ///
-    /// This will **not** work:
-    ///
-    /// ```compile_fail
-    /// use tokio::task;
-    ///
-    /// use std::rc::Rc;
-    ///
-    /// fn use_rc(rc: Rc<()>) {
-    ///     // Do stuff w/ rc
-    /// # drop(rc);
-    /// }
-    ///
-    /// #[tokio::main]
-    /// async fn main() {
-    ///     tokio::spawn(async {
-    ///         let rc = Rc::new(());
-    ///
-    ///         task::yield_now().await;
-    ///
-    ///         use_rc(rc.clone());
-    ///     }).await.unwrap();
-    /// }
-    /// ```
-    ///
-    /// Holding on to a `!Send` value across calls to `.await` will result in
-    /// an unfriendly compile error message similar to:
-    ///
-    /// ```text
-    /// `[... some type ...]` cannot be sent between threads safely
-    /// ```
-    ///
-    /// or:
-    ///
-    /// ```text
-    /// error[E0391]: cycle detected when processing `main`
-    /// ```
+    /// 在 Tokio 运行时上下文之外调用时 panic。
     #[track_caller]
     pub fn spawn<F>(future: F) -> JoinHandle<F::Output>
     where
@@ -178,12 +43,20 @@ cfg_rt! {
     {
         let fut_size = std::mem::size_of::<F>();
         if fut_size > BOX_FUTURE_THRESHOLD {
+            // Future 太大，装箱后再 spawn（避免栈上大对象移动）
             spawn_inner(Box::pin(future), SpawnMeta::new_unnamed(fut_size))
         } else {
             spawn_inner(future, SpawnMeta::new_unnamed(fut_size))
         }
     }
 
+    /// spawn 的内部实现（对外不可见）。
+    ///
+    /// 步骤：
+    ///   1. 若启用 taskdump，用 Trace::root 包装 future（用于任务追踪）
+    ///   2. 分配任务 ID（全局单调递增）
+    ///   3. 用 trace::task 包装 future（用于 tracing 集成）
+    ///   4. 通过当前运行时 Handle 的 spawn 方法绑定并调度任务
     #[track_caller]
     pub(super) fn spawn_inner<T>(future: T, meta: SpawnMeta<'_>) -> JoinHandle<T::Output>
     where
@@ -192,6 +65,7 @@ cfg_rt! {
     {
         use crate::runtime::{context, task};
 
+        // taskdump 支持：用 Trace::root 包装 future，使其可被追踪
         #[cfg(all(
             tokio_unstable,
             feature = "taskdump",
@@ -204,9 +78,14 @@ cfg_rt! {
             )
         ))]
         let future = task::trace::Trace::root(future);
+
+        // 分配全局唯一的任务 ID
         let id = task::Id::next();
+        // 用 tracing 包装 future（在 tracing feature 下记录 poll 事件）
         let task = crate::util::trace::task(future, "task", meta, id.as_u64());
 
+        // 通过当前运行时 Handle 绑定并调度任务
+        // with_current 从线程局部变量获取当前运行时 Handle
         match context::with_current(|handle| handle.spawn(task, id, meta.spawned_at)) {
             Ok(join_handle) => join_handle,
             Err(e) => panic!("{}", e),

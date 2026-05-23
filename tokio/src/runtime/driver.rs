@@ -1,3 +1,35 @@
+// 运行时驱动器（Driver）— 所有子驱动器的统一抽象层
+//
+// 将 I/O 驱动器、信号驱动器、时间驱动器组合成一个统一的 Driver 类型，
+// 供调度器的 Parker 使用。
+//
+// # 驱动器层次结构
+//
+// ```text
+// Driver（最外层）
+//   └── TimeDriver（时间驱动器，包装 I/O 驱动器）
+//         └── IoStack（I/O 驱动器栈）
+//               ├── SignalDriver（Unix 信号处理，包装 I/O 驱动器）
+//               │     └── IoDriver（mio::Poll，底层 epoll/kqueue/IOCP）
+//               └── IoDriver（直接，无信号处理）
+// ```
+//
+// # Handle 层次结构
+//
+// ```text
+// Handle
+//   ├── io: IoHandle（I/O 驱动器句柄）
+//   ├── signal: SignalHandle（信号驱动器句柄）
+//   ├── time: TimeHandle（时间驱动器句柄）
+//   └── clock: Clock（时间源，test-util 模式下可暂停）
+// ```
+//
+// # park/unpark 流程
+//
+// 调度器 Parker 调用 Driver::park/park_timeout，
+// 最终委托给最内层的 IoDriver（mio::Poll::poll），
+// 同时处理时间事件（定时器到期）和 I/O 事件（fd 就绪）。
+
 //! Abstracts out the entire chain of runtime sub-drivers into common types.
 
 // Eventually, this file will see significant refactoring / cleanup. For now, we
@@ -12,24 +44,31 @@ use crate::runtime::park::{ParkThread, UnparkThread};
 use std::io;
 use std::time::Duration;
 
+/// 运行时驱动器（最外层包装）
+///
+/// 内部是 TimeDriver，它包装了 I/O 驱动器栈。
+/// 调度器 Parker 通过此类型的 park/park_timeout/shutdown 方法驱动所有子驱动器。
 #[derive(Debug)]
 pub(crate) struct Driver {
     inner: TimeDriver,
 }
 
+/// 运行时驱动器句柄（可跨线程共享）
+///
+/// 持有所有子驱动器的句柄，供任务和调度器访问 I/O、时间等功能。
 #[derive(Debug)]
 pub(crate) struct Handle {
-    /// IO driver handle
+    /// I/O 驱动器句柄（注册 I/O 资源、分发 I/O 事件）
     pub(crate) io: IoHandle,
 
-    /// Signal driver handle
+    /// 信号驱动器句柄（Unix 信号处理）
     #[cfg_attr(any(not(unix), loom), allow(dead_code))]
     pub(crate) signal: SignalHandle,
 
-    /// Time driver handle
+    /// 时间驱动器句柄（定时器注册、到期检查）
     pub(crate) time: TimeHandle,
 
-    /// Source of `Instant::now()`
+    /// 时间源（Instant::now() 的抽象，test-util 模式下可暂停/手动推进）
     #[cfg_attr(not(all(feature = "time", feature = "test-util")), allow(dead_code))]
     pub(crate) clock: Clock,
 }

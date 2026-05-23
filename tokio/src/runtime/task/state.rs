@@ -1,128 +1,158 @@
+// 任务状态机模块
+//
+// 任务的所有状态信息被压缩存储在一个 AtomicUsize 中，通过位域（bitfield）管理：
+//
+//  低位（状态位）：
+//    bit 0 (RUNNING)       - 任务正在被 poll 或取消中（相当于互斥锁）
+//    bit 1 (COMPLETE)      - Future 已完成并被 drop，一旦置位永不清除
+//    bit 2 (NOTIFIED)      - 存在一个 Notified 对象（任务已入队）
+//    bit 3 (JOIN_INTEREST) - JoinHandle 仍然存活
+//    bit 4 (JOIN_WAKER)    - JoinHandle 的 waker 已设置（访问控制位）
+//    bit 5 (CANCELLED)     - 任务应尽快被取消
+//
+//  高位（引用计数）：
+//    bit 6 及以上 - 引用计数（每个引用占 REF_ONE = 1 << 6）
+//
+// 所有状态转换通过 CAS（compare-and-swap）原子操作完成，建立明确的修改顺序。
+
 use crate::loom::sync::atomic::AtomicUsize;
 
 use std::fmt;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
 
+/// 任务状态，内部是一个原子整数，同时编码了状态位和引用计数
 pub(super) struct State {
     val: AtomicUsize,
 }
 
-/// Current state value.
+/// 状态快照（某一时刻的状态值副本，用于读取各状态位）
 #[derive(Copy, Clone)]
 pub(super) struct Snapshot(usize);
 
 type UpdateResult = Result<Snapshot, Snapshot>;
 
-/// The task is currently being run.
+/// 任务正在被 poll 或取消（充当互斥锁，防止并发 poll）
 const RUNNING: usize = 0b0001;
 
-/// The task is complete.
-///
-/// Once this bit is set, it is never unset.
+/// Future 已完成并被 drop（一旦置位永不清除，与 RUNNING 互斥）
 const COMPLETE: usize = 0b0010;
 
-/// Extracts the task's lifecycle value from the state.
+/// 生命周期掩码：提取 RUNNING 和 COMPLETE 两位
 const LIFECYCLE_MASK: usize = 0b11;
 
-/// Flag tracking if the task has been pushed into a run queue.
+/// 任务已被推入运行队列（存在一个 Notified 对象）
 const NOTIFIED: usize = 0b100;
 
-/// The join handle is still around.
+/// JoinHandle 仍然存活
 const JOIN_INTEREST: usize = 0b1_000;
 
-/// A join handle waker has been set.
+/// JoinHandle 的 waker 已设置（详细访问控制规则见 task/mod.rs）
 const JOIN_WAKER: usize = 0b10_000;
 
-/// The task has been forcibly cancelled.
+/// 任务已被强制取消（应尽快终止）
 const CANCELLED: usize = 0b100_000;
 
-/// All bits.
+/// 所有状态位的掩码
 const STATE_MASK: usize = LIFECYCLE_MASK | NOTIFIED | JOIN_INTEREST | JOIN_WAKER | CANCELLED;
 
-/// Bits used by the ref count portion of the state.
+/// 引用计数部分的掩码（高位）
 const REF_COUNT_MASK: usize = !STATE_MASK;
 
-/// Number of positions to shift the ref count.
+/// 引用计数在整数中的起始位位置
 const REF_COUNT_SHIFT: usize = REF_COUNT_MASK.count_zeros() as usize;
 
-/// One ref count.
+/// 一个引用计数单位（= 1 << REF_COUNT_SHIFT）
 const REF_ONE: usize = 1 << REF_COUNT_SHIFT;
 
-/// State a task is initialized with.
+/// 任务初始状态：引用计数为 3，设置 JOIN_INTEREST 和 NOTIFIED 位。
 ///
-/// A task is initialized with three references:
-///
-///  * A reference that will be stored in an `OwnedTasks` or `LocalOwnedTasks`.
-///  * A reference that will be sent to the scheduler as an ordinary notification.
-///  * A reference for the `JoinHandle`.
-///
-/// As the task starts with a `JoinHandle`, `JOIN_INTEREST` is set.
-/// As the task starts with a `Notified`, `NOTIFIED` is set.
+/// 初始 3 个引用：
+///   1. 存入 OwnedTasks 的引用
+///   2. 作为 Notified 提交给调度器的引用
+///   3. JoinHandle 持有的引用
 const INITIAL_STATE: usize = (REF_ONE * 3) | JOIN_INTEREST | NOTIFIED;
 
+/// transition_to_running 的返回值
 #[must_use]
 pub(super) enum TransitionToRunning {
+    /// 成功获取 RUNNING 锁，可以开始 poll
     Success,
+    /// 任务已被取消，应直接执行取消逻辑
     Cancelled,
+    /// 任务不在 Idle 状态（已在运行或已完成），无需操作
     Failed,
+    /// 引用计数归零，应释放内存
     Dealloc,
 }
 
+/// transition_to_idle 的返回值（poll 完成后从 Running 回到 Idle）
 #[must_use]
 pub(super) enum TransitionToIdle {
+    /// 成功回到 Idle，无需重新调度
     Ok,
+    /// 成功回到 Idle，但 poll 期间收到了新的唤醒通知，需要重新调度
     OkNotified,
+    /// 引用计数归零，应释放内存
     OkDealloc,
+    /// poll 期间任务被取消，应执行取消逻辑
     Cancelled,
 }
 
+/// wake_by_val（消费型唤醒）的状态转换结果
 #[must_use]
 pub(super) enum TransitionToNotifiedByVal {
+    /// 无需操作（任务已在运行/已通知/已完成）
     DoNothing,
+    /// 需要将任务提交到运行队列
     Submit,
+    /// 引用计数归零，应释放内存
     Dealloc,
 }
 
+/// wake_by_ref（借用型唤醒）的状态转换结果
 #[must_use]
 pub(crate) enum TransitionToNotifiedByRef {
+    /// 无需操作
     DoNothing,
+    /// 需要将任务提交到运行队列
     Submit,
 }
 
+/// drop_join_handle 的状态转换结果
 #[must_use]
 pub(super) struct TransitionToJoinHandleDrop {
+    /// JoinHandle 是否需要 drop waker
     pub(super) drop_waker: bool,
+    /// JoinHandle 是否需要 drop 任务输出
     pub(super) drop_output: bool,
 }
 
-/// All transitions are performed via RMW operations. This establishes an
-/// unambiguous modification order.
+/// 所有状态转换通过 RMW（Read-Modify-Write）原子操作完成，建立明确的修改顺序。
 impl State {
-    /// Returns a task's initial state.
+    /// 创建初始状态（引用计数=3，设置 JOIN_INTEREST 和 NOTIFIED）
     pub(super) fn new() -> State {
-        // The raw task returned by this method has a ref-count of three. See
-        // the comment on INITIAL_STATE for more.
         State {
             val: AtomicUsize::new(INITIAL_STATE),
         }
     }
 
-    /// Loads the current state, establishes `Acquire` ordering.
+    /// 以 Acquire 顺序加载当前状态快照
     pub(super) fn load(&self) -> Snapshot {
         Snapshot(self.val.load(Acquire))
     }
 
-    /// Attempts to transition the lifecycle to `Running`. This sets the
-    /// notified bit to false so notifications during the poll can be detected.
+    /// 尝试将生命周期从 Idle 转换为 Running。
+    ///
+    /// 同时清除 NOTIFIED 位，以便在 poll 期间检测到新的唤醒通知。
+    /// 消费一个引用计数（对应 Notified 对象的引用）。
     pub(super) fn transition_to_running(&self) -> TransitionToRunning {
         self.fetch_update_action(|mut next| {
             let action;
             assert!(next.is_notified());
 
             if !next.is_idle() {
-                // This happens if the task is either currently running or if it
-                // has already completed, e.g. if it was cancelled during
-                // shutdown. Consume the ref-count and return.
+                // 任务正在运行或已完成（例如关闭期间被取消）
+                // 消费引用计数并返回
                 next.ref_dec();
                 if next.ref_count() == 0 {
                     action = TransitionToRunning::Dealloc;
@@ -130,9 +160,9 @@ impl State {
                     action = TransitionToRunning::Failed;
                 }
             } else {
-                // We are able to lock the RUNNING bit.
+                // 成功获取 RUNNING 锁
                 next.set_running();
-                next.unset_notified();
+                next.unset_notified(); // 清除通知位，以便检测 poll 期间的新唤醒
 
                 if next.is_cancelled() {
                     action = TransitionToRunning::Cancelled;
@@ -144,24 +174,25 @@ impl State {
         })
     }
 
-    /// Transitions the task from `Running` -> `Idle`.
+    /// 将任务从 Running 转换回 Idle。
     ///
-    /// The transition to `Idle` fails if the task has been flagged to be
-    /// cancelled.
+    /// 如果 poll 期间收到了新的唤醒通知（NOTIFIED 位被设置），
+    /// 则增加引用计数并返回 OkNotified，调用者需要重新调度任务。
     pub(super) fn transition_to_idle(&self) -> TransitionToIdle {
         self.fetch_update_action(|curr| {
             assert!(curr.is_running());
 
             if curr.is_cancelled() {
+                // poll 期间任务被取消，不转换到 Idle
                 return (TransitionToIdle::Cancelled, None);
             }
 
             let mut next = curr;
             let action;
-            next.unset_running();
+            next.unset_running(); // 释放 RUNNING 锁
 
             if !next.is_notified() {
-                // Polling the future consumes the ref-count of the Notified.
+                // poll 期间没有新的唤醒通知，消费 Notified 的引用计数
                 next.ref_dec();
                 if next.ref_count() == 0 {
                     action = TransitionToIdle::OkDealloc;
@@ -169,9 +200,8 @@ impl State {
                     action = TransitionToIdle::Ok;
                 }
             } else {
-                // The caller will schedule a new notification, so we create a
-                // new ref-count for the notification. Our own ref-count is kept
-                // for now, and the caller will drop it shortly.
+                // poll 期间收到了新的唤醒通知，需要重新调度
+                // 为新的 Notified 增加引用计数，调用者的引用计数稍后释放
                 next.ref_inc();
                 action = TransitionToIdle::OkNotified;
             }
@@ -180,7 +210,10 @@ impl State {
         })
     }
 
-    /// Transitions the task from `Running` -> `Complete`.
+    /// 将任务从 Running 转换为 Complete（Future 已完成）。
+    ///
+    /// 使用 XOR 原子操作同时清除 RUNNING 位并设置 COMPLETE 位。
+    /// 返回转换后的状态快照。
     pub(super) fn transition_to_complete(&self) -> Snapshot {
         const DELTA: usize = RUNNING | COMPLETE;
 
@@ -191,10 +224,9 @@ impl State {
         Snapshot(prev.0 ^ DELTA)
     }
 
-    /// Transitions from `Complete` -> `Terminal`, decrementing the reference
-    /// count the specified number of times.
+    /// 从 Complete 转换为 Terminal（最终状态），减少指定次数的引用计数。
     ///
-    /// Returns true if the task should be deallocated.
+    /// 返回 true 表示引用计数归零，应释放内存。
     pub(super) fn transition_to_terminal(&self, count: usize) -> bool {
         let prev = Snapshot(self.val.fetch_sub(count * REF_ONE, AcqRel));
         assert!(
@@ -206,40 +238,32 @@ impl State {
         prev.ref_count() == count
     }
 
-    /// Transitions the state to `NOTIFIED`.
+    /// 消费型唤醒（wake_by_val）的状态转换。
     ///
-    /// If no task needs to be submitted, a ref-count is consumed.
-    ///
-    /// If a task needs to be submitted, the ref-count is incremented for the
-    /// new Notified.
+    /// 调用者传入一个引用计数（即 Waker 的所有权）。
+    /// 根据当前状态决定是否需要提交新的 Notified 到运行队列。
     pub(super) fn transition_to_notified_by_val(&self) -> TransitionToNotifiedByVal {
         self.fetch_update_action(|mut snapshot| {
             let action;
 
             if snapshot.is_running() {
-                // If the task is running, we mark it as notified, but we should
-                // not submit anything as the thread currently running the
-                // future is responsible for that.
+                // 任务正在运行：设置 NOTIFIED 位，让运行中的线程负责重新调度
+                // 消费调用者传入的引用计数（运行中的线程持有另一个引用）
                 snapshot.set_notified();
                 snapshot.ref_dec();
-
-                // The thread that set the running bit also holds a ref-count.
                 assert!(snapshot.ref_count() > 0);
-
                 action = TransitionToNotifiedByVal::DoNothing;
             } else if snapshot.is_complete() || snapshot.is_notified() {
-                // We do not need to submit any notifications, but we have to
-                // decrement the ref-count.
+                // 任务已完成或已通知：无需提交，消费引用计数
                 snapshot.ref_dec();
-
                 if snapshot.ref_count() == 0 {
                     action = TransitionToNotifiedByVal::Dealloc;
                 } else {
                     action = TransitionToNotifiedByVal::DoNothing;
                 }
             } else {
-                // We create a new notified that we can submit. The caller
-                // retains ownership of the ref-count they passed in.
+                // 任务处于 Idle 且未通知：设置 NOTIFIED 位，增加引用计数，提交新 Notified
+                // 调用者的引用计数保留（用于防止 schedule 调用期间任务被释放）
                 snapshot.set_notified();
                 snapshot.ref_inc();
                 action = TransitionToNotifiedByVal::Submit;
@@ -249,27 +273,25 @@ impl State {
         })
     }
 
-    /// Transitions the state to `NOTIFIED`.
+    /// 借用型唤醒（wake_by_ref）的状态转换。
+    ///
+    /// 调用者不传入引用计数，但持有一个引用。
+    /// 若需要提交 Notified，内部会增加引用计数。
     pub(super) fn transition_to_notified_by_ref(&self) -> TransitionToNotifiedByRef {
         self.fetch_update_action(|mut snapshot| {
             if snapshot.is_complete() {
-                // The complete state is final
+                // 已完成，无需操作
                 (TransitionToNotifiedByRef::DoNothing, None)
             } else if snapshot.is_notified() {
-                // Even hough we have nothing to do in this branch,
-                // wake_by_ref() should synchronize-with the task starting execution,
-                // therefore we must use an Release store (with the same value),
-                // to pair with the Acquire in transition_to_running.
+                // 已通知：虽然无需操作，但仍需 Release 存储以与 transition_to_running 的
+                // Acquire 配对，保证内存顺序（happens-before 关系）
                 (TransitionToNotifiedByRef::DoNothing, Some(snapshot))
             } else if snapshot.is_running() {
-                // If the task is running, we mark it as notified, but we should
-                // not submit as the thread currently running the future is
-                // responsible for that.
+                // 任务正在运行：设置 NOTIFIED 位，让运行中的线程负责重新调度
                 snapshot.set_notified();
                 (TransitionToNotifiedByRef::DoNothing, Some(snapshot))
             } else {
-                // The task is idle and not notified. We should submit a
-                // notification.
+                // 任务处于 Idle：设置 NOTIFIED 位，增加引用计数，提交新 Notified
                 snapshot.set_notified();
                 snapshot.ref_inc();
                 (TransitionToNotifiedByRef::Submit, Some(snapshot))
@@ -277,11 +299,9 @@ impl State {
         })
     }
 
-    /// Transitions the state to `NOTIFIED`, unconditionally increasing the ref
-    /// count.
+    /// 为任务追踪（taskdump）无条件设置 NOTIFIED 位并增加引用计数。
     ///
-    /// Returns `true` if the notified bit was transitioned from `0` to `1`;
-    /// otherwise `false.`
+    /// 返回 true 表示 NOTIFIED 位从 0 变为 1（即成功设置）。
     #[cfg(all(
         tokio_unstable,
         feature = "taskdump",
@@ -301,30 +321,22 @@ impl State {
         })
     }
 
-    /// Sets the cancelled bit and transitions the state to `NOTIFIED` if idle.
+    /// 设置 CANCELLED 位，并在任务处于 Idle 时将其转换为 NOTIFIED。
     ///
-    /// Returns `true` if the task needs to be submitted to the pool for
-    /// execution.
+    /// 返回 true 表示需要将任务提交到运行队列执行取消逻辑。
     pub(super) fn transition_to_notified_and_cancel(&self) -> bool {
         self.fetch_update_action(|mut snapshot| {
             if snapshot.is_cancelled() || snapshot.is_complete() {
-                // Aborts to completed or cancelled tasks are no-ops.
+                // 已取消或已完成，无需操作
                 (false, None)
             } else if snapshot.is_running() {
-                // If the task is running, we mark it as cancelled. The thread
-                // running the task will notice the cancelled bit when it
-                // stops polling and it will kill the task.
-                //
-                // The set_notified() call is not strictly necessary but it will
-                // in some cases let a wake_by_ref call return without having
-                // to perform a compare_exchange.
+                // 任务正在运行：设置取消位，运行中的线程 poll 完成后会检测到并取消
+                // 同时设置 NOTIFIED 位（优化：让 wake_by_ref 可以快速返回）
                 snapshot.set_notified();
                 snapshot.set_cancelled();
                 (false, Some(snapshot))
             } else {
-                // The task is idle. We set the cancelled and notified bits and
-                // submit a notification if the notified bit was not already
-                // set.
+                // 任务处于 Idle：设置取消位，若未通知则提交新 Notified
                 snapshot.set_cancelled();
                 if !snapshot.is_notified() {
                     snapshot.set_notified();
@@ -337,9 +349,9 @@ impl State {
         })
     }
 
-    /// Sets the `CANCELLED` bit and attempts to transition to `Running`.
+    /// 设置 CANCELLED 位并尝试将任务转换为 Running（用于调度器关闭时强制取消）。
     ///
-    /// Returns `true` if the transition to `Running` succeeded.
+    /// 返回 true 表示成功转换为 Running（即任务之前处于 Idle 状态）。
     pub(super) fn transition_to_shutdown(&self) -> bool {
         let mut prev = Snapshot(0);
 
@@ -347,12 +359,11 @@ impl State {
             prev = snapshot;
 
             if snapshot.is_idle() {
+                // 任务处于 Idle，直接转换为 Running
                 snapshot.set_running();
             }
+            // 若任务正在运行，运行中的线程会检测到 CANCELLED 位并取消
 
-            // If the task was not idle, the thread currently running the task
-            // will notice the cancelled bit and cancel it once the poll
-            // completes.
             snapshot.set_cancelled();
             Some(snapshot)
         });
@@ -360,18 +371,12 @@ impl State {
         prev.is_idle()
     }
 
-    /// Optimistically tries to swap the state assuming the join handle is
-    /// __immediately__ dropped on spawn.
+    /// 快速路径：尝试在 spawn 后立即丢弃 JoinHandle（假设 JoinHandle 从未被使用）。
+    ///
+    /// 使用 Relaxed 顺序，因为如果 JoinHandle 从未被 poll，则不存在竞争。
     pub(super) fn drop_join_handle_fast(&self) -> Result<(), ()> {
         use std::sync::atomic::Ordering::Relaxed;
 
-        // Relaxed is acceptable as if this function is called and succeeds,
-        // then nothing has been done w/ the join handle.
-        //
-        // The moment the join handle is used (polled), the `JOIN_WAKER` flag is
-        // set, at which point the CAS will fail.
-        //
-        // Given this, there is no risk if this operation is reordered.
         self.val
             .compare_exchange_weak(
                 INITIAL_STATE,
@@ -383,10 +388,10 @@ impl State {
             .map_err(|_| ())
     }
 
-    /// Unsets the `JOIN_INTEREST` flag. If `COMPLETE` is not set, the `JOIN_WAKER`
-    /// flag is also unset.
-    /// The returned `TransitionToJoinHandleDrop` indicates whether the `JoinHandle` should drop
-    /// the output of the future or the join waker after the transition.
+    /// 清除 JOIN_INTEREST 位（JoinHandle 被丢弃时调用）。
+    ///
+    /// 若任务未完成，同时清除 JOIN_WAKER 位，让 JoinHandle 获得 waker 的独占访问权。
+    /// 返回值指示 JoinHandle 是否需要 drop waker 和/或 drop 输出。
     pub(super) fn transition_to_join_handle_dropped(&self) -> TransitionToJoinHandleDrop {
         self.fetch_update_action(|mut snapshot| {
             assert!(snapshot.is_join_interested());
@@ -399,25 +404,15 @@ impl State {
             snapshot.unset_join_interested();
 
             if !snapshot.is_complete() {
-                // If `COMPLETE` is unset we also unset `JOIN_WAKER` to give the
-                // `JoinHandle` exclusive access to the waker following rule 6 in task/mod.rs.
-                // The `JoinHandle` will drop the waker if it has exclusive access
-                // to drop it.
+                // 任务未完成：清除 JOIN_WAKER 位，让 JoinHandle 独占 waker 访问权
                 snapshot.unset_join_waker();
             } else {
-                // If `COMPLETE` is set the task is completed so the `JoinHandle` is responsible
-                // for dropping the output.
+                // 任务已完成：JoinHandle 负责 drop 输出
                 transition.drop_output = true;
             }
 
             if !snapshot.is_join_waker_set() {
-                // If the `JOIN_WAKER` bit is unset and the `JOIN_HANDLE` has exclusive access to
-                // the join waker and should drop it following this transition.
-                // This might happen in two situations:
-                //  1. The task is not completed and we just unset the `JOIN_WAKer` above in this
-                //     function.
-                //  2. The task is completed. In that case the `JOIN_WAKER` bit was already unset
-                //     by the runtime during completion.
+                // JOIN_WAKER 未设置：JoinHandle 有独占访问权，负责 drop waker
                 transition.drop_waker = true;
             }
 
@@ -425,17 +420,16 @@ impl State {
         })
     }
 
-    /// Sets the `JOIN_WAKER` bit.
+    /// 设置 JOIN_WAKER 位（JoinHandle 存储 waker 后调用）。
     ///
-    /// Returns `Ok` if the bit is set, `Err` otherwise. This operation fails if
-    /// the task has completed.
+    /// 若任务已完成则返回 Err（不能设置）。
     pub(super) fn set_join_waker(&self) -> UpdateResult {
         self.fetch_update(|curr| {
             assert!(curr.is_join_interested());
             assert!(!curr.is_join_waker_set());
 
             if curr.is_complete() {
-                return None;
+                return None; // 任务已完成，不能设置
             }
 
             let mut next = curr;
@@ -445,10 +439,9 @@ impl State {
         })
     }
 
-    /// Unsets the `JOIN_WAKER` bit.
+    /// 清除 JOIN_WAKER 位（JoinHandle 需要更新 waker 时先清除）。
     ///
-    /// Returns `Ok` has been unset, `Err` otherwise. This operation fails if
-    /// the task has completed.
+    /// 若任务已完成则返回 Err。
     pub(super) fn unset_waker(&self) -> UpdateResult {
         self.fetch_update(|curr| {
             assert!(curr.is_join_interested());
@@ -457,8 +450,6 @@ impl State {
                 return None;
             }
 
-            // If the task is completed, this bit may have been unset by
-            // `unset_waker_after_complete`.
             assert!(curr.is_join_waker_set());
 
             let mut next = curr;
@@ -468,9 +459,7 @@ impl State {
         })
     }
 
-    /// Unsets the `JOIN_WAKER` bit unconditionally after task completion.
-    ///
-    /// This operation requires the task to be completed.
+    /// 任务完成后无条件清除 JOIN_WAKER 位（运行时调用，将 waker 访问权归还给 JoinHandle）
     pub(super) fn unset_waker_after_complete(&self) -> Snapshot {
         let prev = Snapshot(self.val.fetch_and(!JOIN_WAKER, AcqRel));
         assert!(prev.is_complete());
@@ -478,43 +467,44 @@ impl State {
         Snapshot(prev.0 & !JOIN_WAKER)
     }
 
+    /// 增加引用计数（Relaxed 顺序，因为已有引用保证对象存活）
     pub(super) fn ref_inc(&self) {
         use std::process;
         use std::sync::atomic::Ordering::Relaxed;
 
-        // Using a relaxed ordering is alright here, as knowledge of the
-        // original reference prevents other threads from erroneously deleting
-        // the object.
-        //
-        // As explained in the [Boost documentation][1], Increasing the
-        // reference counter can always be done with memory_order_relaxed: New
-        // references to an object can only be formed from an existing
-        // reference, and passing an existing reference from one thread to
-        // another must already provide any required synchronization.
-        //
-        // [1]: (www.boost.org/doc/libs/1_55_0/doc/html/atomic/usage_examples.html)
+        // Relaxed 顺序足够：已有引用的存在防止了其他线程错误地释放对象。
+        // 参考 Boost 文档关于引用计数的说明：
+        // www.boost.org/doc/libs/1_55_0/doc/html/atomic/usage_examples.html
         let prev = self.val.fetch_add(REF_ONE, Relaxed);
 
-        // If the reference count overflowed, abort.
+        // 引用计数溢出时中止进程
         if prev > isize::MAX as usize {
             process::abort();
         }
     }
 
-    /// Returns `true` if the task should be released.
+    /// 减少引用计数（AcqRel 顺序）。
+    ///
+    /// 返回 true 表示引用计数归零，调用者应释放内存。
     pub(super) fn ref_dec(&self) -> bool {
         let prev = Snapshot(self.val.fetch_sub(REF_ONE, AcqRel));
         assert!(prev.ref_count() >= 1);
         prev.ref_count() == 1
     }
 
-    /// Returns `true` if the task should be released.
+    /// 一次减少两个引用计数（用于 UnownedTask，它持有两个引用）。
+    ///
+    /// 返回 true 表示引用计数归零，调用者应释放内存。
     pub(super) fn ref_dec_twice(&self) -> bool {
         let prev = Snapshot(self.val.fetch_sub(2 * REF_ONE, AcqRel));
         assert!(prev.ref_count() >= 2);
         prev.ref_count() == 2
     }
 
+    /// 通用的 fetch-update-action 原语：在 CAS 循环中执行状态转换并返回动作值。
+    ///
+    /// f 接收当前状态快照，返回 (动作值, 新状态)。
+    /// 若新状态为 None，则不执行 CAS，直接返回动作值。
     fn fetch_update_action<F, T>(&self, mut f: F) -> T
     where
         F: FnMut(Snapshot) -> (T, Option<Snapshot>),
@@ -528,15 +518,19 @@ impl State {
                 None => return output,
             };
 
+            // AcqRel 成功，Acquire 失败（读取最新值重试）
             let res = self.val.compare_exchange(curr.0, next.0, AcqRel, Acquire);
 
             match res {
                 Ok(_) => return output,
-                Err(actual) => curr = Snapshot(actual),
+                Err(actual) => curr = Snapshot(actual), // CAS 失败，用最新值重试
             }
         }
     }
 
+    /// 通用的 fetch-update 原语：在 CAS 循环中执行状态转换。
+    ///
+    /// f 接收当前状态快照，返回新状态（None 表示放弃更新）。
     fn fetch_update<F>(&self, mut f: F) -> Result<Snapshot, Snapshot>
     where
         F: FnMut(Snapshot) -> Option<Snapshot>,
@@ -559,15 +553,15 @@ impl State {
     }
 }
 
-// ===== impl Snapshot =====
+// ===== Snapshot 方法 =====
 
 impl Snapshot {
-    /// Returns `true` if the task is in an idle state.
+    /// 任务处于 Idle 状态（既未运行也未完成）
     pub(super) fn is_idle(self) -> bool {
         self.0 & (RUNNING | COMPLETE) == 0
     }
 
-    /// Returns `true` if the task has been flagged as notified.
+    /// NOTIFIED 位是否已设置（任务已入队）
     pub(super) fn is_notified(self) -> bool {
         self.0 & NOTIFIED == NOTIFIED
     }
@@ -580,6 +574,7 @@ impl Snapshot {
         self.0 |= NOTIFIED;
     }
 
+    /// RUNNING 位是否已设置（任务正在被 poll）
     pub(super) fn is_running(self) -> bool {
         self.0 & RUNNING == RUNNING
     }
@@ -592,6 +587,7 @@ impl Snapshot {
         self.0 &= !RUNNING;
     }
 
+    /// CANCELLED 位是否已设置（任务应被取消）
     pub(super) fn is_cancelled(self) -> bool {
         self.0 & CANCELLED == CANCELLED
     }
@@ -600,11 +596,12 @@ impl Snapshot {
         self.0 |= CANCELLED;
     }
 
-    /// Returns `true` if the task's future has completed execution.
+    /// COMPLETE 位是否已设置（Future 已完成）
     pub(super) fn is_complete(self) -> bool {
         self.0 & COMPLETE == COMPLETE
     }
 
+    /// JOIN_INTEREST 位是否已设置（JoinHandle 仍存活）
     pub(super) fn is_join_interested(self) -> bool {
         self.0 & JOIN_INTEREST == JOIN_INTEREST
     }
@@ -613,6 +610,7 @@ impl Snapshot {
         self.0 &= !JOIN_INTEREST;
     }
 
+    /// JOIN_WAKER 位是否已设置（JoinHandle 的 waker 已存储）
     pub(super) fn is_join_waker_set(self) -> bool {
         self.0 & JOIN_WAKER == JOIN_WAKER
     }
@@ -625,6 +623,7 @@ impl Snapshot {
         self.0 &= !JOIN_WAKER;
     }
 
+    /// 读取引用计数值
     pub(super) fn ref_count(self) -> usize {
         (self.0 & REF_COUNT_MASK) >> REF_COUNT_SHIFT
     }

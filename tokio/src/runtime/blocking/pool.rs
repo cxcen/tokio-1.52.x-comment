@@ -1,4 +1,28 @@
-//! Thread pool for blocking operations
+//! 阻塞线程池（BlockingPool）
+//!
+//! 为 `spawn_blocking` 提供专用的线程池，将阻塞操作从异步运行时线程中隔离出去。
+//!
+//! # 架构
+//!
+//! ```text
+//! BlockingPool
+//!   └── Spawner (Arc<Inner>)
+//!         ├── shared: Mutex<Shared>   ← 任务队列、线程状态
+//!         ├── condvar: Condvar        ← 唤醒空闲线程
+//!         └── metrics: SpawnerMetrics ← 线程数、队列深度等指标
+//! ```
+//!
+//! # 线程生命周期
+//!
+//! 1. 首次提交任务时，若无空闲线程且未达上限，创建新线程
+//! 2. 线程执行完任务后进入空闲状态，等待新任务（condvar.wait_timeout）
+//! 3. 空闲超过 keep_alive（默认 10s）后，线程自动退出
+//! 4. 运行时关闭时，所有线程被通知退出
+//!
+//! # 任务类型
+//!
+//! - NonMandatory：普通阻塞任务，关闭时可以被丢弃
+//! - Mandatory：必须执行的任务（如文件系统操作），关闭时仍会执行
 
 use crate::loom::sync::{Arc, Condvar, Mutex};
 use crate::loom::thread;
@@ -16,20 +40,28 @@ use std::io;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+/// 阻塞线程池（对外接口）
 pub(crate) struct BlockingPool {
+    /// 任务提交器（可克隆，跨线程共享）
     spawner: Spawner,
+    /// 关闭信号接收端（等待所有线程退出）
     shutdown_rx: shutdown::Receiver,
 }
 
+/// 阻塞任务提交器（可克隆，通过 Arc<Inner> 共享状态）
 #[derive(Clone)]
 pub(crate) struct Spawner {
     inner: Arc<Inner>,
 }
 
+/// 线程池指标（原子计数器，无锁读取）
 #[derive(Default)]
 pub(crate) struct SpawnerMetrics {
+    /// 当前活跃线程数
     num_threads: MetricAtomicUsize,
+    /// 当前空闲线程数
     num_idle_threads: MetricAtomicUsize,
+    /// 当前队列深度（待执行任务数）
     queue_depth: MetricAtomicUsize,
 }
 
@@ -73,63 +105,80 @@ impl SpawnerMetrics {
     }
 }
 
+/// 线程池内部共享状态（通过 Arc 在所有 Spawner 之间共享）
 struct Inner {
-    /// State shared between worker threads.
+    /// 需要互斥保护的状态（任务队列、线程句柄等）
     shared: Mutex<Shared>,
 
-    /// Pool threads wait on this.
+    /// 条件变量：用于唤醒空闲线程（有新任务时调用 notify_one）
     condvar: Condvar,
 
-    /// Spawned threads use this name.
+    /// 线程名称生成函数（每个线程调用一次）
     thread_name: ThreadNameFn,
 
-    /// Spawned thread stack size.
+    /// 线程栈大小（None 表示使用系统默认值）
     stack_size: Option<usize>,
 
-    /// Call after a thread starts.
+    /// 线程启动后的回调（after_start hook）
     after_start: Option<Callback>,
 
-    /// Call before a thread stops.
+    /// 线程退出前的回调（before_stop hook）
     before_stop: Option<Callback>,
 
-    // Maximum number of threads.
+    /// 线程数量上限（超过此值不再创建新线程）
     thread_cap: usize,
 
-    // Customizable wait timeout.
+    /// 空闲线程的存活时间（超时后线程自动退出，默认 10s）
     keep_alive: Duration,
 
-    // Metrics about the pool.
+    /// 线程池指标（无锁读取）
     metrics: SpawnerMetrics,
 }
 
+/// 由互斥锁保护的共享状态
 struct Shared {
+    /// 待执行的阻塞任务队列（FIFO）
     queue: VecDeque<Task>,
+
+    /// 待处理的唤醒通知计数。
+    /// 线程库可能产生虚假唤醒，此计数器用于区分真实唤醒和虚假唤醒。
+    /// spawn_task 时递增，线程被真实唤醒时递减。
     num_notify: u32,
+
+    /// 线程池是否正在关闭
     shutdown: bool,
+
+    /// 关闭信号发送端（drop 时触发关闭）
     shutdown_tx: Option<shutdown::Sender>,
-    /// Prior to shutdown, we clean up `JoinHandles` by having each timed-out
-    /// thread join on the previous timed-out thread. This is not strictly
-    /// necessary but helps avoid Valgrind false positives, see
-    /// <https://github.com/tokio-rs/tokio/commit/646fbae76535e397ef79dbcaacb945d4c829f666>
-    /// for more information.
+
+    /// 最后一个超时退出的线程的 JoinHandle。
+    /// 用于避免 Valgrind 误报：每个超时线程 join 前一个超时线程，
+    /// 确保线程资源被正确回收。
     last_exiting_thread: Option<thread::JoinHandle<()>>,
-    /// This holds the `JoinHandles` for all running threads; on shutdown, the thread
-    /// calling shutdown handles joining on these.
+
+    /// 所有活跃线程的 JoinHandle（线程 ID → JoinHandle）。
+    /// 关闭时由调用 shutdown 的线程负责 join 所有线程。
     worker_threads: HashMap<usize, thread::JoinHandle<()>>,
-    /// This is a counter used to iterate `worker_threads` in a consistent order (for loom's
-    /// benefit).
+
+    /// 线程 ID 计数器（用于 loom 测试中保证一致的遍历顺序）
     worker_thread_index: usize,
 }
 
+/// 阻塞任务包装器（包含任务句柄和优先级）
 pub(crate) struct Task {
+    /// 任务句柄（UnownedTask，持有两个引用计数）
     task: task::UnownedTask<BlockingSchedule>,
+    /// 任务优先级：Mandatory 表示关闭时仍需执行，NonMandatory 表示可以丢弃
     mandatory: Mandatory,
 }
 
+/// 任务优先级
 #[derive(PartialEq, Eq)]
 pub(crate) enum Mandatory {
+    /// 必须执行（如文件系统操作），关闭时仍会运行
     #[cfg_attr(not(feature = "fs"), allow(dead_code))]
     Mandatory,
+    /// 普通任务，关闭时可以被丢弃
     NonMandatory,
 }
 
@@ -169,11 +218,13 @@ impl Task {
     }
 }
 
+/// 空闲线程存活时间（默认 10 秒）
 const KEEP_ALIVE: Duration = Duration::from_secs(10);
 
-/// Runs the provided function on an executor dedicated to blocking operations.
-/// Tasks will be scheduled as non-mandatory, meaning they may not get executed
-/// in case of runtime shutdown.
+/// 在专用阻塞线程上执行闭包（NonMandatory 优先级）。
+///
+/// 这是 `tokio::task::spawn_blocking` 的底层实现。
+/// 若闭包大小超过 BOX_FUTURE_THRESHOLD，自动装箱以避免栈上大对象移动。
 #[track_caller]
 #[cfg_attr(target_os = "wasi", allow(dead_code))]
 pub(crate) fn spawn_blocking<F, R>(func: F) -> JoinHandle<R>
@@ -294,6 +345,10 @@ impl fmt::Debug for BlockingPool {
 // ===== impl Spawner =====
 
 impl Spawner {
+    /// 提交阻塞任务（NonMandatory 优先级）。
+    ///
+    /// 若闭包大小超过 BOX_FUTURE_THRESHOLD，自动装箱减少栈开销。
+    /// 若线程池正在关闭，返回一个永远不会完成的 JoinHandle（兼容旧行为）。
     #[track_caller]
     pub(crate) fn spawn_blocking<F, R>(&self, rt: &Handle, func: F) -> JoinHandle<R>
     where
@@ -363,6 +418,12 @@ impl Spawner {
         }
     }
 
+    /// 提交阻塞任务的内部实现（被 spawn_blocking 和 spawn_mandatory_blocking 共用）。
+    ///
+    /// 步骤：
+    ///   1. 分配任务 ID，将闭包包装为 BlockingTask（Future）
+    ///   2. 创建 UnownedTask（持有两个引用计数）和 JoinHandle
+    ///   3. 调用 spawn_task 将任务推入队列并唤醒/创建线程
     #[track_caller]
     pub(crate) fn spawn_blocking_inner<F, R>(
         &self,
@@ -390,6 +451,13 @@ impl Spawner {
         (handle, spawned)
     }
 
+    /// 将任务推入队列，并在必要时唤醒或创建线程。
+    ///
+    /// 调度策略：
+    ///   - 若线程池已关闭：立即取消任务，返回 ShuttingDown 错误
+    ///   - 若有空闲线程：递减空闲计数，通过 condvar 唤醒一个线程
+    ///   - 若无空闲线程且未达上限：创建新线程
+    ///   - 若无空闲线程且已达上限：任务留在队列，等待忙碌线程完成当前任务后取走
     fn spawn_task(&self, task: Task, rt: &Handle) -> Result<(), SpawnError> {
         let mut shared = self.inner.shared.lock();
 
@@ -500,6 +568,18 @@ fn is_temporary_os_thread_error(error: &io::Error) -> bool {
 }
 
 impl Inner {
+    /// 阻塞线程的主循环。
+    ///
+    /// 状态机：BUSY（执行任务）↔ IDLE（等待任务）
+    ///
+    /// BUSY 阶段：
+    ///   - 从队列取任务并执行，直到队列为空
+    ///
+    /// IDLE 阶段：
+    ///   - 通过 condvar.wait_timeout 等待新任务或超时
+    ///   - 收到真实唤醒（num_notify > 0）：回到 BUSY 状态
+    ///   - 超时（keep_alive 到期）：线程退出
+    ///   - 收到关闭信号：执行清理并退出
     fn run(&self, worker_thread_id: usize) {
         if let Some(f) = &self.after_start {
             f();

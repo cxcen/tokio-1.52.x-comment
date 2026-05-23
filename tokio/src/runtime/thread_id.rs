@@ -1,5 +1,12 @@
+// 运行时线程 ID（ThreadId）
+//
+// 与 std::thread::ThreadId 不同，此 ThreadId 是 Tokio 内部使用的线程标识符，
+// 通过全局原子计数器分配，保证唯一性（在进程生命周期内）。
+// 主要用于 WorkerMetrics 中记录 worker 线程 ID。
+
 use std::num::NonZeroU64;
 
+/// Tokio 内部线程 ID（全局唯一，通过原子计数器分配）
 #[derive(Eq, PartialEq, Clone, Copy, Hash, Debug)]
 pub(crate) struct ThreadId(NonZeroU64);
 

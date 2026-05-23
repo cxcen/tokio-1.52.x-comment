@@ -22,112 +22,133 @@ use std::thread::ThreadId;
 use std::time::Duration;
 use std::{fmt, thread};
 
-/// Executes tasks on the current thread
+/// 单线程调度器（current_thread）
+///
+/// 在调用 block_on 的线程上执行所有任务，不创建额外线程。
+/// 适用于：
+///   - 单线程环境（嵌入式、WASM）
+///   - 需要 non-Send 任务的场景（LocalSet）
+///   - 低延迟场景（无线程切换开销）
+///
+/// # 与多线程调度器的区别
+///
+/// - 没有工作窃取（单线程，无需竞争）
+/// - 没有 LIFO 槽（使用 VecDeque，FIFO 顺序）
+/// - 支持 non-Send 任务（通过 LocalOwnedTasks）
+/// - block_on 驱动整个调度器（而非独立的 worker 线程）
+///
+/// # Core 转移机制
+///
+/// Core 存储在 AtomicCell 中，允许在线程间转移。
+/// 当多个线程竞争 block_on 时，只有一个线程能获取 Core 并执行调度，
+/// 其他线程通过 notify 等待 Core 可用或 Future 完成。
 pub(crate) struct CurrentThread {
-    /// Core scheduler data is acquired by a thread entering `block_on`.
+    /// 调度器核心数据（通过 AtomicCell 支持线程间转移）
     core: AtomicCell<Core>,
 
-    /// Notifier for waking up other threads to steal the
-    /// driver.
+    /// 用于通知其他线程 Core 已可用（block_on 完成时触发）
     notify: Notify,
 }
 
-/// Handle to the current thread scheduler
+/// 单线程调度器句柄
 pub(crate) struct Handle {
-    /// The name of the runtime
+    /// 运行时名称（用于调试和指标）
     name: Option<String>,
 
-    /// Scheduler state shared across threads
+    /// 跨线程共享的调度器状态（注入队列、任务列表等）
     shared: Shared,
 
-    /// Resource driver handles
+    /// 资源驱动器句柄（I/O、时间）
     pub(crate) driver: driver::Handle,
 
-    /// Blocking pool spawner
+    /// 阻塞线程池 spawner（用于 spawn_blocking）
     pub(crate) blocking_spawner: blocking::Spawner,
 
-    /// Current random number generator seed
+    /// 随机数生成器种子
     pub(crate) seed_generator: RngSeedGenerator,
 
-    /// User-supplied hooks to invoke for things
+    /// 用户提供的任务生命周期 hooks
     pub(crate) task_hooks: TaskHooks,
 
-    /// If this is a `LocalRuntime`, flags the owning thread ID.
+    /// 若为 LocalRuntime，记录拥有线程的 ID（防止跨线程访问）
     pub(crate) local_tid: Option<ThreadId>,
 }
 
-/// Data required for executing the scheduler. The struct is passed around to
-/// a function that will perform the scheduling work and acts as a capability token.
+/// 调度器核心数据（执行调度所需的所有状态）。
+///
+/// 通过 AtomicCell 在线程间转移：
+///   - block_on 调用时从 AtomicCell 取出
+///   - block_on 返回时放回 AtomicCell
+///   - block_in_place 时转移给新线程
 struct Core {
-    /// Scheduler run queue
+    /// 本地任务队列（FIFO 顺序，VecDeque 支持高效的头部弹出）
     tasks: VecDeque<Notified>,
 
-    /// Current tick
+    /// 调度计数器，每次主循环迭代递增（用于定期检查全局队列）
     tick: u32,
 
-    /// Runtime driver
-    ///
-    /// The driver is removed before starting to park the thread
+    /// 资源驱动器（I/O、时间）。
+    /// park 前取出，park 后放回（满足借用检查器要求）。
     driver: Option<Driver>,
 
-    /// Metrics batch
+    /// 运行时指标批次（定期提交到 WorkerMetrics）
     metrics: MetricsBatch,
 
-    /// How often to check the global queue
+    /// 检查全局注入队列的频率（每隔多少个 tick 检查一次）
     global_queue_interval: u32,
 
-    /// True if a task panicked without being handled and the runtime is
-    /// configured to shutdown on unhandled panic.
+    /// 是否有未处理的 panic（配置了 shutdown_on_unhandled_panic 时使用）
     unhandled_panic: bool,
 }
 
-/// Scheduler state shared between threads.
+/// 跨线程共享的调度器状态
 struct Shared {
-    /// Remote run queue
+    /// 全局注入队列（从非 worker 线程 spawn 的任务放入此队列）
     inject: Inject<Arc<Handle>>,
 
-    /// Collection of all active tasks spawned onto this executor.
+    /// 所有活跃任务的所有权集合（关闭时批量取消）
     owned: OwnedTasks<Arc<Handle>>,
 
-    /// Indicates whether the blocked on thread was woken.
+    /// 标记 block_on 线程是否已被唤醒（防止重复唤醒）
     woken: AtomicBool,
 
-    /// Scheduler configuration options
+    /// 调度器配置选项
     config: Config,
 
-    /// Keeps track of various runtime metrics.
+    /// 调度器级别的运行时指标
     scheduler_metrics: SchedulerMetrics,
 
-    /// This scheduler only has one worker.
+    /// 单线程调度器只有一个 worker，因此只有一个 WorkerMetrics
     worker_metrics: WorkerMetrics,
 }
 
-/// Thread-local context.
+/// 线程局部上下文（存储在 CONTEXT 线程局部变量中）
 ///
-/// pub(crate) to store in `runtime::context`.
+/// pub(crate) 以便存储在 runtime::context 中。
 pub(crate) struct Context {
-    /// Scheduler handle
+    /// 调度器句柄（用于 spawn 等操作）
     handle: Arc<Handle>,
 
-    /// Scheduler core, enabling the holder of `Context` to execute the
-    /// scheduler.
+    /// 调度器核心（持有此字段的线程可以执行调度）。
+    /// RefCell 允许在不可变引用下修改（单线程，无并发）。
     core: RefCell<Option<Box<Core>>>,
 
-    /// Deferred tasks, usually ones that called `task::yield_now()`.
+    /// 延迟唤醒队列（yield_now 产生的 Waker）
     pub(crate) defer: Defer,
 }
 
+/// 已通知任务句柄类型别名
 type Notified = task::Notified<Arc<Handle>>;
 
-/// Initial queue capacity.
+/// 本地任务队列初始容量
 const INITIAL_CAPACITY: usize = 64;
 
-/// Used if none is specified. This is a temporary constant and will be removed
-/// as we unify tuning logic between the multi-thread and current-thread
-/// schedulers.
+/// 默认全局队列检查间隔（每 31 个 tick 检查一次全局注入队列）。
+/// 临时常量，后续会与多线程调度器统一调优逻辑。
 const DEFAULT_GLOBAL_QUEUE_INTERVAL: u32 = 31;
 
 impl CurrentThread {
+    /// 创建单线程调度器，返回 (CurrentThread, Arc<Handle>) 对。
     pub(crate) fn new(
         driver: Driver,
         driver_handle: driver::Handle,
@@ -186,6 +207,17 @@ impl CurrentThread {
         (scheduler, handle)
     }
 
+    /// 在当前线程上阻塞执行 Future，同时驱动所有 spawn 的任务。
+    ///
+    /// 这是单线程调度器的核心入口。
+    ///
+    /// 流程：
+    ///   1. 进入运行时上下文（enter_runtime）
+    ///   2. 尝试获取 Core（take_core）
+    ///      - 成功：直接在当前线程上执行调度循环（core.block_on）
+    ///      - 失败（Core 被其他线程持有）：
+    ///        等待 notify 通知（Core 可用）或 Future 完成
+    ///   3. 循环直到 Future 完成
     #[track_caller]
     pub(crate) fn block_on<F: Future>(&self, handle: &scheduler::Handle, future: F) -> F::Output {
         pin!(future);
@@ -316,22 +348,30 @@ impl fmt::Debug for CurrentThread {
 // ===== impl Core =====
 
 impl Core {
-    /// Get and increment the current tick
+    /// 递增 tick 计数器（回绕安全）
     fn tick(&mut self) {
         self.tick = self.tick.wrapping_add(1);
     }
 
+    /// 获取下一个待执行的任务。
+    ///
+    /// 策略：每隔 global_queue_interval 个 tick 优先检查全局注入队列，
+    /// 防止全局队列中的任务长时间得不到执行（饥饿）。
+    /// 其他时候优先从本地队列取（FIFO 顺序）。
     fn next_task(&mut self, handle: &Handle) -> Option<Notified> {
         if self.tick % self.global_queue_interval == 0 {
+            // 定期优先检查全局队列（防止饥饿）
             handle
                 .next_remote_task()
                 .or_else(|| self.next_local_task(handle))
         } else {
+            // 优先本地队列，本地为空时检查全局队列
             self.next_local_task(handle)
                 .or_else(|| handle.next_remote_task())
         }
     }
 
+    /// 从本地队列头部弹出一个任务（FIFO 顺序）
     fn next_local_task(&mut self, handle: &Handle) -> Option<Notified> {
         let ret = self.tasks.pop_front();
         handle
@@ -341,6 +381,7 @@ impl Core {
         ret
     }
 
+    /// 将任务推入本地队列尾部
     fn push_task(&mut self, handle: &Handle, task: Notified) {
         self.tasks.push_back(task);
         self.metrics.inc_local_schedule_count();
@@ -350,6 +391,7 @@ impl Core {
             .set_queue_depth(self.tasks.len());
     }
 
+    /// 提交本批次的运行时指标
     fn submit_metrics(&mut self, handle: &Handle) {
         self.metrics.submit(&handle.shared.worker_metrics, 0);
     }
@@ -366,8 +408,11 @@ fn wake_deferred_tasks_and_free(context: &Context) {
 // ===== impl Context =====
 
 impl Context {
-    /// Execute the closure with the given scheduler core stored in the
-    /// thread-local context.
+    /// 在线程局部上下文中执行任务（将 core 存入上下文，执行 f，取回 core）。
+    ///
+    /// 任务执行期间 core 存储在 RefCell 中，允许任务内部访问调度器
+    /// （如 spawn 新任务、yield_now 等）。
+    /// 执行完成后取回 core，继续调度循环。
     fn run_task<R>(&self, mut core: Box<Core>, f: impl FnOnce() -> R) -> (Box<Core>, R) {
         core.metrics.start_poll();
         let mut ret = self.enter(core, || crate::task::coop::budget(f));
@@ -375,8 +420,14 @@ impl Context {
         ret
     }
 
-    /// Blocks the current thread until an event is received by the driver,
-    /// including I/O events, timer events, ...
+    /// 休眠当前线程，等待 I/O 事件、定时器事件或新任务通知。
+    ///
+    /// 步骤：
+    ///   1. 从 core 取出 driver（park 期间 driver 不在 core 中）
+    ///   2. 执行 before_park hook（若已配置）
+    ///   3. 若无待处理工作，真正休眠（park_internal）
+    ///   4. 执行 after_unpark hook（若已配置）
+    ///   5. 将 driver 放回 core
     fn park(&self, mut core: Box<Core>, handle: &Handle) -> Box<Core> {
         let mut driver = core.driver.take().expect("driver missing");
 
@@ -407,7 +458,7 @@ impl Context {
         core
     }
 
-    /// Checks the driver for new events without blocking the thread.
+    /// 零超时 park：让 I/O 驱动器运行一次但不真正休眠（用于维护 tick）
     fn park_yield(&self, mut core: Box<Core>, handle: &Handle) -> Box<Core> {
         let mut driver = core.driver.take().expect("driver missing");
 
@@ -419,10 +470,12 @@ impl Context {
         core
     }
 
+    /// 检查是否有待处理的工作（本地队列、延迟队列、或已被唤醒）
     fn has_pending_work(&self, core: &Core) -> bool {
         !core.tasks.is_empty() || !self.defer.is_empty() || self.handle.shared.woken.load(Acquire)
     }
 
+    /// park 的内部实现：将 core 存入上下文，调用驱动器 park，唤醒延迟任务。
     fn park_internal(
         &self,
         core: Box<Core>,
@@ -441,20 +494,25 @@ impl Context {
         core
     }
 
+    /// 将 core 存入线程局部上下文，执行 f，取回 core。
+    ///
+    /// 这是单线程调度器的核心原语：
+    ///   - 任务执行期间 core 存储在 RefCell 中
+    ///   - 任务内部可以通过上下文访问调度器（spawn、yield_now 等）
+    ///   - f 执行完成后取回 core，继续调度循环
     fn enter<R>(&self, core: Box<Core>, f: impl FnOnce() -> R) -> (Box<Core>, R) {
-        // Store the scheduler core in the thread-local context
-        //
-        // A drop-guard is employed at a higher level.
+        // 将 core 存入线程局部上下文（更高层有 drop-guard 保证取回）
         *self.core.borrow_mut() = Some(core);
 
-        // Execute the closure while tracking the execution budget
+        // 执行闭包（任务 poll、park 等操作）
         let ret = f();
 
-        // Take the scheduler core back
+        // 取回 core（若 core 为 None，说明有 bug）
         let core = self.core.borrow_mut().take().expect("core missing");
         (core, ret)
     }
 
+    /// 将 Waker 加入延迟队列（yield_now 使用）
     pub(crate) fn defer(&self, waker: &Waker) {
         self.defer.defer(waker);
     }
@@ -463,7 +521,12 @@ impl Context {
 // ===== impl Handle =====
 
 impl Handle {
-    /// Spawns a future onto the `CurrentThread` scheduler
+    /// 将 Send Future 作为新任务 spawn 到单线程调度器。
+    ///
+    /// 流程与多线程调度器相同：
+    ///   1. OwnedTasks::bind 分配任务内存，绑定到 OwnedTasks
+    ///   2. task_hooks.spawn 触发 spawn hook
+    ///   3. schedule(notified) 将任务提交到运行队列
     #[track_caller]
     pub(crate) fn spawn<F>(
         me: &Arc<Self>,
@@ -578,18 +641,21 @@ impl Handle {
         dump::Dump::new(traces)
     }
 
+    /// 从全局注入队列取一个任务
     fn next_remote_task(&self) -> Option<Notified> {
         self.shared.inject.pop()
     }
 
+    /// 创建 block_on 用的 Waker（基于 Arc<Handle> 的 Wake 实现）。
+    ///
+    /// 进入 block_on 时先将 woken 设为 true，确保外层 Future 在首次循环时被 poll。
     fn waker_ref(me: &Arc<Self>) -> WakerRef<'_> {
-        // Set woken to true when enter block_on, ensure outer future
-        // be polled for the first time when enter loop
+        // 进入 block_on 时设置 woken=true，确保外层 Future 首次被 poll
         me.shared.woken.store(true, Release);
         waker_ref(me)
     }
 
-    // reset woken to false and return original value
+    /// 重置 woken 标志并返回原值（用于判断是否需要 poll 外层 Future）
     pub(crate) fn reset_woken(&self) -> bool {
         self.shared.woken.swap(false, AcqRel)
     }
@@ -656,13 +722,25 @@ impl fmt::Debug for Handle {
     }
 }
 
-// ===== impl Shared =====
-
+/// 实现 task::Schedule trait，使 Arc<Handle> 可以作为任务的调度器。
+///
+/// 与多线程调度器的区别：
+///   - schedule 时先检查是否在当前调度器的上下文中
+///   - 若在上下文中：直接推入本地队列（无锁，高效）
+///   - 若不在上下文中：推入全局注入队列并唤醒驱动器
 impl Schedule for Arc<Handle> {
+    /// 任务完成后从 OwnedTasks 中移除
     fn release(&self, task: &Task<Self>) -> Option<Task<Self>> {
         self.shared.owned.remove(task)
     }
 
+    /// 将任务提交到运行队列（Waker::wake 的最终目标）。
+    ///
+    /// 调度策略：
+    ///   - 若当前线程在此调度器的上下文中（持有 Core）：
+    ///     直接推入本地队列（push_task），无需锁
+    ///   - 否则（从其他线程或 block_in_place 中调度）：
+    ///     推入全局注入队列（inject.push），并通过 driver.unpark 唤醒驱动器
     fn schedule(&self, task: task::Notified<Self>) {
         use scheduler::Context::CurrentThread;
 
@@ -670,18 +748,18 @@ impl Schedule for Arc<Handle> {
             Some(CurrentThread(cx)) if Arc::ptr_eq(self, &cx.handle) => {
                 let mut core = cx.core.borrow_mut();
 
-                // If `None`, the runtime is shutting down, so there is no need
-                // to schedule the task.
+                // 若 core 为 None，说明运行时正在关闭，无需调度
                 if let Some(core) = core.as_mut() {
                     core.push_task(self, task);
                 }
             }
             _ => {
-                // Track that a task was scheduled from **outside** of the runtime.
+                // 从运行时外部调度（跨线程或 block_in_place）
                 self.shared.scheduler_metrics.inc_remote_schedule_count();
 
-                // Schedule the task
+                // 推入全局注入队列
                 self.shared.inject.push(task);
+                // 唤醒驱动器（使 park 中的线程返回并处理新任务）
                 self.driver.unpark();
             }
         });
@@ -726,23 +804,31 @@ impl Schedule for Arc<Handle> {
     }
 }
 
+/// 实现 Wake trait，使 Arc<Handle> 可以作为 block_on 外层 Future 的 Waker。
+///
+/// 当外层 Future 的依赖（如 I/O、定时器）就绪时，通过此 Waker 唤醒 block_on 循环。
+/// 唤醒机制：设置 woken=true，若不在当前调度器上下文中则通过 driver.unpark 唤醒线程。
 impl Wake for Handle {
     fn wake(arc_self: Arc<Self>) {
         Wake::wake_by_ref(&arc_self);
     }
 
-    /// Wake by reference
+    /// 借用型唤醒：设置 woken 标志，若需要则唤醒驱动器。
+    ///
+    /// 若已经在当前调度器的上下文中（block_on 循环正在运行），
+    /// 无需额外唤醒（循环会在下次迭代时检查 woken 标志）。
+    /// 否则通过 driver.unpark 唤醒正在 park 的线程。
     fn wake_by_ref(arc_self: &Arc<Self>) {
         let already_woken = arc_self.shared.woken.swap(true, Release);
 
         if !already_woken {
             use scheduler::Context::CurrentThread;
 
-            // If we are already running on the runtime, then it's not required to wake up the
-            // runtime.
+            // 若已在当前调度器上下文中，无需唤醒（循环会自然检测到 woken=true）
             context::with_scheduler(|maybe_cx| match maybe_cx {
                 Some(CurrentThread(cx)) if Arc::ptr_eq(arc_self, &cx.handle) => {}
                 _ => {
+                    // 不在当前上下文中，通过 driver.unpark 唤醒线程
                     arc_self.driver.unpark();
                 }
             });
@@ -752,14 +838,31 @@ impl Wake for Handle {
 
 // ===== CoreGuard =====
 
-/// Used to ensure we always place the `Core` value back into its slot in
-/// `CurrentThread`, even if the future panics.
+/// Core 守卫：确保 Core 始终被放回 CurrentThread，即使 Future panic 也不例外。
+///
+/// 通过 RAII 模式管理 Core 的生命周期：
+///   - 创建时从 CurrentThread 取出 Core
+///   - drop 时将 Core 放回 CurrentThread（通过 notify 通知其他等待线程）
 struct CoreGuard<'a> {
+    /// 调度器上下文（包含 Handle 和 Core 的 RefCell）
     context: scheduler::Context,
+    /// 对 CurrentThread 的引用（drop 时放回 Core）
     scheduler: &'a CurrentThread,
 }
 
 impl CoreGuard<'_> {
+    /// 单线程调度器的主循环（block_on 的核心实现）。
+    ///
+    /// 循环逻辑：
+    ///   1. 若外层 Future 被唤醒（woken=true），poll 外层 Future
+    ///      - 若完成（Ready），返回结果
+    ///   2. 在 event_interval 内循环执行本地任务：
+    ///      - 若有未处理 panic（unhandled_panic=true），退出
+    ///      - 取下一个任务并执行（run_task）
+    ///      - 若无任务：
+    ///        - 有延迟工作（defer 队列）：零超时 park（park_yield）
+    ///        - 无任务：真正休眠（park）
+    ///   3. 循环直到外层 Future 完成或 panic
     #[track_caller]
     fn block_on<F: Future>(self, future: F) -> F::Output {
         let ret = self.enter(|mut core, context| {
