@@ -285,8 +285,7 @@ sequenceDiagram
     Q->>TB: 终于被某个 worker pop
     TB->>TB: 处理 msg
 
-    note["A.send → B 进队列 → 排队等 → 被 pop 走完整个调度路径"]
-    Q -.-> note
+    Note over Q,TB: A.send → B 进队列 → 排队等 → 被 pop 走完整个调度路径
 ```
 
 实际 99% 的 channel 场景是 A 发完一个消息后**立刻**让 B 跑：B 的输入数据还在 A 的 cache 里、A 也不一定继续做事——直接接力是最优的。但全局 FIFO 必须经过完整的 enqueue/dequeue 循环。
