@@ -294,11 +294,23 @@ pub(super) fn create(
     timer_flavor: TimerFlavor,
     name: Option<String>,
 ) -> (Arc<Handle>, Launch) {
+    // `cores`
+    // - 先暂存每个 worker 对应的 `Core`
+    // - 等共享 `Handle` 创建好之后，再把这些 core 逐个装进 `Worker`
+    //
+    // 之所以分两阶段，是因为 `Core` 和 `Worker` 最终都要引用共享 `Handle`，
+    // 但 `Handle` 自己又依赖 remotes / metrics / config 等全局状态先构造完成。
     let mut cores = Vec::with_capacity(size);
+    // `remotes`
+    // - 每个 worker 一份远程通信入口
+    // - 供其他线程窃取该 worker 的本地队列，并唤醒该 worker
     let mut remotes = Vec::with_capacity(size);
+    // `worker_metrics`
+    // - 每个 worker 对应一组指标对象
+    // - 先建好，稍后统一放进 `Shared`
     let mut worker_metrics = Vec::with_capacity(size);
 
-    // Create the local queues
+    // 步骤 1：先为每个 worker 创建“本地 core + 远程句柄 + 指标”。
     for _ in 0..size {
         let (steal, run_queue) = queue::local();
 
@@ -329,9 +341,20 @@ pub(super) fn create(
         worker_metrics.push(metrics);
     }
 
+    // 步骤 2：创建“全局共享”的 idle 协调器与注入队列。
     let (idle, idle_synced) = Idle::new(size);
     let (inject, inject_synced) = inject::Shared::new();
 
+    // `handle`
+    // - 是多线程调度器真正的共享中心
+    // - worker、runtime、task 系统、remote schedule 路径都会引用它
+    //
+    // 它内部的 `Shared` 则承载了：
+    // - remotes
+    // - inject 全局注入队列
+    // - idle 协调器
+    // - owned 任务所有权集合
+    // - metrics / config / shutdown 状态等
     let remotes_len = remotes.len();
     let handle = Arc::new(Handle {
         name,
@@ -362,6 +385,12 @@ pub(super) fn create(
         is_shutdown: AtomicBool::new(false),
     });
 
+    // 步骤 3：基于前面暂存的 core，创建真正的 `Worker` 对象。
+    //
+    // 此时共享 `Handle` 已经存在，所以每个 Worker 都能安全持有：
+    // - `handle: Arc<Handle>`
+    // - `index`
+    // - `core: AtomicCell<Option<Box<Core>>>`
     let mut launch = Launch(vec![]);
 
     for (index, core) in cores.drain(..).enumerate() {
@@ -380,7 +409,18 @@ pub(crate) fn block_in_place<F, R>(f: F) -> R
 where
     F: FnOnce() -> R,
 {
-    // Try to steal the worker core back
+    // `block_in_place` 的本质不是“让当前 worker 线程直接阻塞”；
+    // 而是：
+    //
+    // 1. 先把当前 worker 的 `core` 交出去
+    // 2. 让另一个线程继续持有这个 core 跑调度循环
+    // 3. 当前线程再安全地进入真正的阻塞区
+    //
+    // 这样才能保证：
+    // - 调用方所在的逻辑可以阻塞
+    // - 但整个多线程调度器不会因为某个 worker 卡住而少一个执行核心
+
+    // 退出阻塞区后，尝试把 worker core 偷回当前线程。
     struct Reset {
         take_core: bool,
         budget: coop::Budget,
@@ -414,6 +454,9 @@ where
     let mut had_entered = false;
     let mut take_core = false;
 
+    // `setup_result`
+    // - 负责判断当前所处上下文是否允许 block_in_place
+    // - 若允许，则完成“转移 core -> 拉起替身线程”的准备
     let setup_result = with_current(|maybe_cx| {
         match (
             crate::runtime::context::current_enter_context(),
@@ -458,19 +501,21 @@ where
 
         let cx = maybe_cx.expect("no .is_some() == false cases above should lead here");
 
-        // Since deferred tasks don't stay on `core`, make sure to wake them
-        // before blocking.
+        // `defer` 里的延迟任务不跟着 `core` 存活，因此在转移 core 之前
+        // 先把它们唤醒，避免当前线程阻塞后这些延迟任务被遗忘。
         cx.defer.wake();
 
-        // Get the worker core. If none is set, then blocking is fine!
+        // 拿走当前线程持有的 core。
+        // 若这里已经没有 core，说明当前线程本就没掌握调度核心，此时直接阻塞即可。
         let mut core = match cx.core.borrow_mut().take() {
             Some(core) => core,
             None => return Ok(()),
         };
 
-        // If we heavily call `spawn_blocking`, there might be no available thread to
-        // run this core. Except for the task in the lifo_slot, all tasks can be
-        // stolen, so we move the task out of the lifo_slot to the run_queue.
+        // `lifo_slot` 里的任务不能像 run_queue 那样被其他 worker 窃取。
+        // 因此在移交 core 之前，要先把它挪回可窃取的 run_queue。
+        //
+        // 否则当阻塞线程很多、替身线程暂时起不来时，这个任务会被不必要地“卡”在 lifo_slot 里。
         if let Some(task) = core.lifo_slot.take() {
             core.run_queue
                 .push_back_or_overflow(task, &*cx.worker.handle, &mut core.stats);
@@ -483,17 +528,18 @@ where
         // The parker should be set here
         assert!(core.park.is_some());
 
-        // In order to block, the core must be sent to another thread for
-        // execution.
+        // 为了允许当前线程阻塞，必须把 core 交给其他线程继续执行。
         //
-        // First, move the core back into the worker's shared core slot.
+        // 第一步：先把 core 放回 `worker.core` 这个共享槽位。
         cx.worker.core.set(core);
 
-        // Next, clone the worker handle and send it to a new thread for
-        // processing.
+        // 第二步：拉起一个 blocking 线程，让它接管这个 worker。
         //
-        // Once the blocking task is done executing, we will attempt to
-        // steal the core back.
+        // 新线程会调用 `run(worker)`：
+        // - 从 `worker.core` 取出刚才放进去的 core
+        // - 继续跑 worker 主循环
+        //
+        // 当前阻塞区结束后，`Reset` 再尝试把 core 拿回。
         let worker = cx.worker.clone();
         runtime::spawn_blocking(move || run(worker));
         Ok(())
@@ -519,6 +565,8 @@ where
 
 impl Launch {
     pub(crate) fn launch(mut self) {
+        // `Launch` 持有的是“尚未真正启动”的全部 worker。
+        // 这里逐个把它们交给 blocking pool，以独立线程运行 `run(worker)`。
         for worker in self.0.drain(..) {
             runtime::spawn_blocking(move || run(worker));
         }
@@ -542,7 +590,13 @@ fn run(worker: Arc<Worker>) {
     #[cfg(debug_assertions)]
     let _abort_on_panic = AbortOnPanic;
 
-    // 尝试获取 core。若失败，说明另一个线程已在运行此 worker（block_in_place 场景），无需操作。
+    // 尝试获取该 worker 当前对应的 core。
+    //
+    // 若失败，说明：
+    // - 另一个线程已经拿到了这个 worker 的 core
+    // - 当前这次 `run(worker)` 只是多余唤起
+    //
+    // 这在 `block_in_place` 抢占/接管场景下是正常的。
     let core = match worker.core.take() {
         Some(core) => core,
         None => return,
@@ -553,9 +607,19 @@ fn run(worker: Arc<Worker>) {
 
     let handle = scheduler::Handle::MultiThread(worker.handle.clone());
 
-    // 进入运行时上下文（设置线程局部变量）
+    // 把当前线程接入运行时上下文。
+    //
+    // 这样后续：
+    // - 调度器线程局部上下文可见
+    // - `tokio::spawn` / runtime 相关 API 可找到当前运行时
+    // - 当前线程可以合法执行 worker 主循环
     crate::runtime::context::enter_runtime(&handle, true, |_| {
-        // 设置 worker 上下文（线程局部变量）
+        // 在 TLS 里挂上当前 worker 的 `Context`。
+        //
+        // `Context` 是 worker 主循环运行期间的线程局部视图，里面包含：
+        // - `worker`: 指向共享 Worker 的 Arc
+        // - `core`: 当前线程正在持有的 Core
+        // - `defer`: 本线程上暂存的延迟唤醒列表
         let cx = scheduler::Context::MultiThread(Context {
             worker,
             core: RefCell::new(None),
@@ -565,10 +629,15 @@ fn run(worker: Arc<Worker>) {
         context::set_scheduler(&cx, || {
             let cx = cx.expect_multi_thread();
 
-            // 运行 worker 主循环（正常情况下永远返回 Err(())）
+            // 真正执行 worker 主循环。
+            //
+            // 正常运行到关闭时会返回 `Err(())`；
+            // 若某次任务执行过程中发生 `block_in_place`，则中途也可能通过
+            // “core 被拿走”这条路径结束当前线程处理。
             assert!(cx.run(core).is_err());
 
-            // 检查是否有延迟任务需要唤醒（block_in_place 导致 core 丢失时可能产生）
+            // 最后再把 defer 中残留的延迟任务唤醒一次。
+            // 这主要是兜底处理 block_in_place 等路径里可能遗留的延迟任务。
             cx.defer.wake();
         });
     });
@@ -654,14 +723,25 @@ impl Context {
         Err(())
     }
 
-    /// 执行一个任务，返回执行后的 core（若 core 未被 block_in_place 转移）。
+    /// 执行一个任务，并在任务返回后继续推进 worker 状态。
     ///
-    /// 执行流程：
-    ///   1. 验证任务属于当前调度器
-    ///   2. 若 worker 处于搜索状态，退出搜索（通知其他 worker 可能有任务）
-    ///   3. 若启用了 eager driver handoff，通知其他 worker 接管驱动器
-    ///   4. 在 coop budget 内执行任务
-    ///   5. 执行完后，检查 lifo_slot 并继续执行（最多 MAX_LIFO_POLLS_PER_TICK 次）
+    /// 返回值类型是 `RunResult = Result<Box<Core>, ()>`：
+    ///
+    /// - `Ok(core)`
+    ///   - 当前线程仍然持有 worker core
+    ///   - 可以继续下一轮调度
+    /// - `Err(())`
+    ///   - core 已在任务执行期间被 `block_in_place` 等路径转移走
+    ///   - 当前线程应停止继续推进该 worker
+    ///
+    /// 主流程：
+    ///
+    /// 1. 验证任务确实属于当前调度器
+    /// 2. 若 worker 处于 searching 状态，则退出该状态
+    /// 3. 必要时执行 eager driver handoff
+    /// 4. 在 coop budget 内执行该任务
+    /// 5. 任务返回后，若 lifo_slot 中还有任务，则继续以内联方式执行它们
+    /// 6. 当 LIFO 连续次数过多或 budget 耗尽时，把任务放回 run_queue
     fn run_task(&self, task: Notified, mut core: Box<Core>) -> RunResult {
         #[cfg(tokio_unstable)]
         let task_meta = task.task_meta();
@@ -1339,7 +1419,11 @@ impl Handle {
             if let Some(cx) = maybe_cx {
                 // 确认任务属于当前调度器
                 if self.ptr_eq(&cx.worker.handle) {
-                    // 当前线程持有 core，使用本地调度（更高效）
+                    // 只有“当前线程就是这个调度器的 worker，且手里真的持有 core”
+                    // 时，才能走本地调度快路径。
+                    //
+                    // 若 core 已在 `block_in_place` 等路径中被转移走，
+                    // 即使当前线程还是那个 worker 线程，也必须退回远程调度。
                     if let Some(core) = cx.core.borrow_mut().as_mut() {
                         self.schedule_local(core, task, is_yield);
                         return;
@@ -1347,7 +1431,8 @@ impl Handle {
                 }
             }
 
-            // 不在 worker 线程上（或 core 已被转移），使用远程调度
+            // 不在本调度器 worker 上，或者当前线程虽是 worker 但已不持有 core，
+            // 此时统一走远程调度路径。
             self.push_remote_task(task);
             self.notify_parked_remote();
         });
@@ -1370,13 +1455,21 @@ impl Handle {
     fn schedule_local(&self, core: &mut Core, task: Notified, is_yield: bool) {
         core.stats.inc_local_schedule_count();
 
+        // `should_notify`
+        // - 表示这次本地调度后，是否值得额外唤醒别的空闲 worker
+        // - 并不是“只要有任务就一定通知”，因为某些任务只放进了本线程私有的 lifo_slot
         let should_notify = if is_yield || !core.lifo_enabled {
             // yield 或 LIFO 禁用：直接放入队列尾部
             core.run_queue
                 .push_back_or_overflow(task, self, &mut core.stats);
             true
         } else {
-            // LIFO 优化：新任务放入 lifo_slot，原任务移入队列
+            // LIFO 优化：
+            // - 新任务进入 `lifo_slot`
+            // - 原来占据 `lifo_slot` 的任务回落到 run_queue
+            //
+            // 这么做的目标是优先执行“刚刚被唤醒的最新任务”，
+            // 以提升消息传递型 workload 的局部性与尾延迟。
             let prev = core.lifo_slot.take();
             let ret = prev.is_some(); // 若有原任务被移出，需要通知其他 worker
 
@@ -1390,13 +1483,16 @@ impl Handle {
             ret
         };
 
-        // 若 park 为 None，说明正在驱动器 park 期间，通知会延迟到 park 完成后批量发送
+        // `core.park.is_none()` 表示当前正处于某些 park/driver 协作阶段，
+        // 此时不能立即使用 parker 状态，通知会推迟到后续合适时机。
         if should_notify && core.park.is_some() {
             self.notify_parked_local();
         }
     }
 
-    /// 从全局注入队列取一个任务（若队列非空）
+    /// 从全局注入队列取一个任务。
+    ///
+    /// 这是 worker 从“共享入口”领取远程任务的最基础操作。
     fn next_remote_task(&self) -> Option<Notified> {
         if self.shared.inject.is_empty() {
             return None;
@@ -1407,7 +1503,13 @@ impl Handle {
         unsafe { self.shared.inject.pop(&mut synced.inject) }
     }
 
-    /// 将任务推入全局注入队列（远程调度）
+    /// 将任务推入全局注入队列。
+    ///
+    /// 这是远程调度路径的核心动作，适用于：
+    ///
+    /// - 非 worker 线程提交任务
+    /// - worker 当前拿不到本地 core
+    /// - 本地队列溢出后回退到全局入口
     fn push_remote_task(&self, task: Notified) {
         self.shared.scheduler_metrics.inc_remote_schedule_count();
 
@@ -1440,7 +1542,10 @@ impl Handle {
         }
     }
 
-    /// 关闭调度器：关闭注入队列并唤醒所有 worker
+    /// 关闭调度器的共享入口。
+    ///
+    /// 这里真正关闭的是全局注入队列；
+    /// 关闭成功后，再广播唤醒所有 worker，让它们尽快观察到 shutdown 状态。
     pub(super) fn close(&self) {
         if self
             .shared
@@ -1451,9 +1556,12 @@ impl Handle {
         }
     }
 
-    /// 从本地线程通知一个休眠的 worker（有新任务时调用）。
+    /// 从本地线程通知一个休眠的 worker。
     ///
-    /// 返回 true 表示成功唤醒了一个 worker。
+    /// 这里的“本地”是指：当前调用者正运行在某个 worker 上，
+    /// 因此它通常拥有更准确的局部视角，知道“我这里刚产生了可并行处理的工作”。
+    ///
+    /// 返回 `true` 表示确实找到了并唤醒了一个空闲 worker。
     fn notify_parked_local(&self) -> bool {
         super::counters::inc_num_inc_notify_local();
 
@@ -1466,7 +1574,12 @@ impl Handle {
         }
     }
 
-    /// 从远程线程通知一个休眠的 worker（跨线程调度时调用）
+    /// 从远程线程通知一个休眠的 worker。
+    ///
+    /// 典型场景：
+    ///
+    /// - 外部线程通过 `tokio::spawn` 提交了任务
+    /// - 非本调度器 worker 的线程把任务注入了全局队列
     fn notify_parked_remote(&self) {
         if let Some(index) = self.shared.idle.worker_to_notify(&self.shared) {
             self.shared.remotes[index].unpark.unpark(&self.driver);
@@ -1480,9 +1593,10 @@ impl Handle {
         }
     }
 
-    /// 若有待处理的任务，通知一个 worker（最后一个搜索者退出时调用）。
+    /// 若系统里还存在待处理任务，则通知一个 worker。
     ///
-    /// 检查所有 worker 的本地队列和全局注入队列，若有任务则唤醒一个 worker。
+    /// 这个方法常用于“最后一个 searching worker 刚退出搜索状态”之类场景，
+    /// 用于避免系统中明明还有任务，但所有 worker 都睡着了。
     fn notify_if_work_pending(&self) {
         for remote in &self.shared.remotes[..] {
             if !remote.steal.is_empty() {
@@ -1496,10 +1610,12 @@ impl Handle {
         }
     }
 
-    /// worker 退出搜索状态时调用。
+    /// worker 退出 searching 状态时调用。
     ///
-    /// 若这是最后一个搜索中的 worker（找到了任务），需要通知另一个 worker 来帮忙。
-    /// 返回 true 表示成功通知了一个休眠的 worker。
+    /// 若当前 worker 是“最后一个仍在 searching 的 worker”，
+    /// 那么它一旦找到任务，就应该尽快把系统重新扩张开来，通知别的休眠 worker 一起工作。
+    ///
+    /// 返回 `true` 表示成功唤醒了一个休眠 worker。
     fn transition_worker_from_searching(&self) -> bool {
         if self.shared.idle.transition_worker_from_searching() {
             // 最后一个搜索者找到了任务，通知另一个 worker
@@ -1509,11 +1625,17 @@ impl Handle {
         }
     }
 
-    /// worker 完成关闭后调用（将 core 提交到 shutdown_cores）。
+    /// worker 完成关闭后调用，把自己的 `core` 提交到 `shutdown_cores`。
+    ///
+    /// 之所以要等所有 worker 都把 core 交上来，是因为：
+    ///
+    /// - 本地 run_queue / lifo_slot 都藏在各自的 core 里
+    /// - 只有拿到全部 core，才能保证最终清理不漏任务
     ///
     /// 最后一个提交 core 的 worker 负责执行最终清理：
-    ///   - 清空所有 core 的本地队列
-    ///   - 清空全局注入队列
+    ///
+    /// - 清空所有 core 的本地队列
+    /// - 清空全局注入队列
     fn shutdown_core(&self, core: Box<Core>) {
         let mut cores = self.shared.shutdown_cores.lock();
         cores.push(core);

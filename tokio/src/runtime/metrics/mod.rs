@@ -1,9 +1,29 @@
-//! This module contains information need to view information about how the
-//! runtime is performing.
+//! 运行时指标模块。
 //!
-//! **Note**: This is an [unstable API][unstable]. The public API of types in
-//! this module may break in 1.x releases. See [the documentation on unstable
-//! features][unstable] for details.
+//! 这个模块提供的是“如何观察运行时当前表现”的相关类型。
+//! 它关注的问题包括：
+//!
+//! - worker 数量
+//! - 任务数量
+//! - 全局/本地队列深度
+//! - park / unpark / busy duration
+//! - poll 时间分布
+//!
+//! 从分层上看：
+//!
+//! - `RuntimeMetrics`
+//!   - 面向用户的统一读取入口
+//! - `MetricsBatch`
+//!   - worker 热路径上的批量统计缓存
+//! - `WorkerMetrics`
+//!   - 每个 worker 维度的底层原子指标
+//! - `SchedulerMetrics`
+//!   - 调度器级别的共享指标
+//! - `Histogram*`
+//!   - poll 时间等分布型指标的桶结构与配置
+//!
+//! **注意**：这是一个 [unstable API][unstable]。
+//! 此模块中的公开 API 在 1.x 版本中仍可能发生变化。
 //!
 //! [unstable]: crate#unstable-features
 #![allow(clippy::module_inception)]

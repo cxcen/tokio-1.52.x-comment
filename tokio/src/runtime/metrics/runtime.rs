@@ -10,10 +10,12 @@ cfg_unstable_metrics! {
     use std::thread::ThreadId;
 }
 
-/// Handle to the runtime's metrics.
+/// 运行时指标句柄。
 ///
-/// This handle is internally reference-counted and can be freely cloned. A
-/// `RuntimeMetrics` handle is obtained using the [`Runtime::metrics`] method.
+/// 这是用户读取运行时指标时最常接触到的入口类型。
+///
+/// 它内部是引用计数的，因此可以自由克隆；
+/// 通常通过 [`Runtime::metrics`] 获取。
 ///
 /// [`Runtime::metrics`]: crate::runtime::Runtime::metrics()
 #[derive(Clone, Debug)]
@@ -26,13 +28,15 @@ impl RuntimeMetrics {
         RuntimeMetrics { handle }
     }
 
-    /// Returns the number of worker threads used by the runtime.
+    /// 返回运行时使用的 worker 线程数量。
     ///
-    /// The number of workers is set by configuring `worker_threads` on
-    /// `runtime::Builder`. When using the `current_thread` runtime, the return
-    /// value is always `1`.
+    /// 对多线程运行时来说，这个值通常对应 `runtime::Builder::worker_threads`
+    /// 的最终配置结果；对 `current_thread` 运行时来说，这个值永远是 `1`。
     ///
-    /// # Examples
+    /// 这个指标回答的是“调度器当前理论上有多少执行 worker”，
+    /// 不是“当前总共创建了多少线程”，因此不包含 blocking pool。
+    ///
+    /// # 示例
     ///
     /// ```
     /// use tokio::runtime::Handle;
@@ -49,16 +53,23 @@ impl RuntimeMetrics {
         self.handle.inner.num_workers()
     }
 
-    /// Returns the current number of alive tasks in the runtime.
+    /// 返回当前运行时中“仍然存活”的任务数量。
     ///
-    /// This counter increases when a task is spawned and decreases when a
-    /// task exits.
+    /// 这个计数在以下时机变化：
     ///
-    /// Note: When using the multi-threaded runtime this number may not
-    /// not have strong consistency i.e. no tasks may be running but the metric
-    /// reports otherwise.
+    /// - 任务 spawn 时增加
+    /// - 任务退出时减少
     ///
-    /// # Examples
+    /// 需要注意，这不是一个强一致快照。
+    /// 尤其在多线程运行时里，由于不同线程上的任务创建、退出和指标读取之间存在并发，
+    /// 你可能会观察到：
+    ///
+    /// - 实际上任务都跑完了，但指标还没来得及反映
+    /// - 或者指标刚更新，而你观察到的任务状态仍在变化
+    ///
+    /// 因此它更适合作为趋势观察值，而不是严格同步语义。
+    ///
+    /// # 示例
     ///
     /// ```
     /// use tokio::runtime::Handle;
@@ -75,16 +86,17 @@ impl RuntimeMetrics {
         self.handle.inner.num_alive_tasks()
     }
 
-    /// Returns the number of tasks currently scheduled in the runtime's
-    /// global queue.
+    /// 返回当前位于运行时全局队列中的任务数量。
     ///
-    /// Tasks that are spawned or notified from a non-runtime thread are
-    /// scheduled using the runtime's global queue. This metric returns the
-    /// **current** number of tasks pending in the global queue. As such, the
-    /// returned value may increase or decrease as new tasks are scheduled and
-    /// processed.
+    /// 进入全局队列的典型任务包括：
     ///
-    /// # Examples
+    /// - 从非运行时线程 spawn 或 wake 的任务
+    /// - 本地队列 overflow 后被转移出来的任务
+    ///
+    /// 这个值表示的是“此刻尚未被某个 worker 领取走的全局任务数”，
+    /// 因此会随着任务注入与 worker 领取不断上下波动。
+    ///
+    /// # 示例
     ///
     /// ```
     /// use tokio::runtime::Handle;
@@ -102,30 +114,28 @@ impl RuntimeMetrics {
     }
 
     cfg_64bit_metrics! {
-        /// Returns the amount of time the given worker thread has been busy.
+        /// 返回指定 worker 累计“忙碌执行工作”的总时长。
         ///
-        /// The worker busy duration starts at zero when the runtime is created and
-        /// increases whenever the worker is spending time processing work. Using
-        /// this value can indicate the load of the given worker. If a lot of time
-        /// is spent busy, then the worker is under load and will check for inbound
-        /// events less often.
+        /// 这个计时器在运行时创建时从零开始，只增不减。
         ///
-        /// The timer is monotonically increasing. It is never decremented or reset
-        /// to zero.
+        /// 它反映的是：
         ///
-        /// # Arguments
+        /// - 该 worker 有多少时间在真正处理任务
+        /// - 而不是处于 park / idle / 等待状态
         ///
-        /// `worker` is the index of the worker being queried. The given value must
-        /// be between 0 and `num_workers()`. The index uniquely identifies a single
-        /// worker and will continue to identify the worker throughout the lifetime
-        /// of the runtime instance.
+        /// 如果某个 worker 的 busy duration 增长很快，通常说明它负载较高；
+        /// 这也意味着它回到 driver 检查外部事件的频率可能更低。
         ///
-        /// # Panics
+        /// # 参数
         ///
-        /// The method panics when `worker` represents an invalid worker, i.e. is
-        /// greater than or equal to `num_workers()`.
+        /// `worker` 是 worker 索引，范围必须在 `0..num_workers()` 内。
+        /// 在同一个 runtime 生命周期里，这个索引会稳定对应同一个 worker。
         ///
-        /// # Examples
+        /// # Panic 条件
+        ///
+        /// 若 `worker >= num_workers()`，则 panic。
+        ///
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime::Handle;
@@ -148,29 +158,27 @@ impl RuntimeMetrics {
             Duration::from_nanos(nanos)
         }
 
-        /// Returns the total number of times the given worker thread has parked.
+        /// 返回指定 worker 累计进入 park 的次数。
         ///
-        /// The worker park count starts at zero when the runtime is created and
-        /// increases by one each time the worker parks the thread waiting for new
-        /// inbound events to process. This usually means the worker has processed
-        /// all pending work and is currently idle.
+        /// 每次 worker 线程在没有更多可立即执行的工作后进入休眠等待，
+        /// 这个计数都会加一。
         ///
-        /// The counter is monotonically increasing. It is never decremented or
-        /// reset to zero.
+        /// 这通常意味着：
         ///
-        /// # Arguments
+        /// - 当前 worker 已经把手头可执行工作处理完
+        /// - 正转入 idle / 等待外部事件阶段
         ///
-        /// `worker` is the index of the worker being queried. The given value must
-        /// be between 0 and `num_workers()`. The index uniquely identifies a single
-        /// worker and will continue to identify the worker throughout the lifetime
-        /// of the runtime instance.
+        /// 该计数也是单调递增的，不会减少或重置。
         ///
-        /// # Panics
+        /// # 参数
         ///
-        /// The method panics when `worker` represents an invalid worker, i.e. is
-        /// greater than or equal to `num_workers()`.
+        /// `worker` 是要查询的 worker 索引，必须在 `0..num_workers()` 内。
         ///
-        /// # Examples
+        /// # Panic 条件
+        ///
+        /// 若 `worker` 非法，则 panic。
+        ///
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime::Handle;
@@ -191,34 +199,29 @@ impl RuntimeMetrics {
                 .load(Relaxed)
         }
 
-        /// Returns the total number of times the given worker thread has parked
-        /// and unparked.
+        /// 返回指定 worker 的 park/unpark 总计次数。
         ///
-        /// The worker park/unpark count starts at zero when the runtime is created
-        /// and increases by one each time the worker parks the thread waiting for
-        /// new inbound events to process. This usually means the worker has processed
-        /// all pending work and is currently idle. When new work becomes available,
-        /// the worker is unparked and the park/unpark count is again increased by one.
+        /// 语义是：
         ///
-        /// An odd count means that the worker is currently parked.
-        /// An even count means that the worker is currently active.
+        /// - park 一次，加一
+        /// - 之后被 unpark，再加一
         ///
-        /// The counter is monotonically increasing. It is never decremented or
-        /// reset to zero.
+        /// 因此这个计数的奇偶性本身就携带状态信息：
         ///
-        /// # Arguments
+        /// - 奇数：当前 worker 处于 parked 状态
+        /// - 偶数：当前 worker 处于 active 状态
         ///
-        /// `worker` is the index of the worker being queried. The given value must
-        /// be between 0 and `num_workers()`. The index uniquely identifies a single
-        /// worker and will continue to identify the worker throughout the lifetime
-        /// of the runtime instance.
+        /// 它同样只增不减。
         ///
-        /// # Panics
+        /// # 参数
         ///
-        /// The method panics when `worker` represents an invalid worker, i.e. is
-        /// greater than or equal to `num_workers()`.
+        /// `worker` 是要查询的 worker 索引，必须合法。
         ///
-        /// # Examples
+        /// # Panic 条件
+        ///
+        /// 若 `worker` 非法，则 panic。
+        ///
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime::Handle;

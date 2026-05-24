@@ -1,3 +1,33 @@
+//! Tokio 运行时调度器总入口。
+//!
+//! 这一层的作用不是实现具体调度算法，而是把不同 flavor 的调度器
+//! 统一抽象到一套接口下面。
+//!
+//! 当前主要有两种调度 flavor：
+//!
+//! - `CurrentThread`
+//!   - 单线程执行器
+//!   - 调用 `Runtime::block_on` 的线程自己驱动事件循环
+//! - `MultiThread`
+//!   - 多线程工作窃取调度器
+//!   - 真正的 worker 线程池在后台持续运行
+//!
+//! 因此本模块最重要的几个角色是：
+//!
+//! - `Handle`
+//!   - 对外统一暴露“调度器句柄”
+//!   - 屏蔽 current-thread 与 multi-thread 的具体实现差异
+//! - `Context`
+//!   - 线程局部调度上下文的统一枚举
+//! - `match_flavor!`
+//!   - 在公共入口处做静态分发，避免上层到处手写 match
+//!
+//! 从调用链上看：
+//!
+//! - `runtime::Handle` 内部会持有这里的 `scheduler::Handle`
+//! - `tokio::spawn` / `Runtime::spawn` 最终会经由这里分派到具体 flavor
+//! - `context::with_current` 读出的“当前调度器句柄”也是这里的 `Handle`
+
 cfg_rt! {
     pub(crate) mod current_thread;
     pub(crate) use current_thread::CurrentThread;
@@ -30,9 +60,15 @@ use crate::runtime::driver;
 
 #[derive(Debug, Clone)]
 pub(crate) enum Handle {
+    /// 当前线程调度器句柄。
+    ///
+    /// 内部实际持有 `Arc<current_thread::Handle>`。
     #[cfg(feature = "rt")]
     CurrentThread(Arc<current_thread::Handle>),
 
+    /// 多线程调度器句柄。
+    ///
+    /// 内部实际持有 `Arc<multi_thread::Handle>`。
     #[cfg(feature = "rt-multi-thread")]
     MultiThread(Arc<multi_thread::Handle>),
 
@@ -45,15 +81,21 @@ pub(crate) enum Handle {
 
 #[cfg(feature = "rt")]
 pub(super) enum Context {
+    /// 当前线程调度上下文。
     CurrentThread(current_thread::Context),
 
     #[cfg(feature = "rt-multi-thread")]
+    /// 多线程调度上下文。
     MultiThread(multi_thread::Context),
 }
 
 impl Handle {
     #[cfg_attr(not(feature = "full"), allow(dead_code))]
     pub(crate) fn driver(&self) -> &driver::Handle {
+        // 统一返回底层 driver handle。
+        //
+        // 这样上层不需要关心自己当前拿到的是哪一种 runtime flavor，
+        // 只需要通过统一入口访问与 driver 相关的功能。
         match *self {
             #[cfg(feature = "rt")]
             Handle::CurrentThread(ref h) => &h.driver,
@@ -90,6 +132,8 @@ cfg_rt! {
     impl Handle {
         #[track_caller]
         pub(crate) fn current() -> Handle {
+            // 从线程局部上下文中读取“当前调度器句柄”。
+            // 若当前线程并未进入 Tokio 运行时，则这里会 panic。
             match context::with_current(Clone::clone) {
                 Ok(handle) => handle,
                 Err(e) => panic!("{}", e),
@@ -97,10 +141,12 @@ cfg_rt! {
         }
 
         pub(crate) fn blocking_spawner(&self) -> &blocking::Spawner {
+            // 两种 flavor 都持有 blocking spawner，因此这里可以统一分派。
             match_flavor!(self, Handle(h) => &h.blocking_spawner)
         }
 
         pub(crate) fn is_local(&self) -> bool {
+            // 只有 current-thread / LocalRuntime 才可能是“本地运行时”。
             match self {
                 Handle::CurrentThread(h) => h.local_tid.is_some(),
 
@@ -111,6 +157,8 @@ cfg_rt! {
 
         #[cfg(feature = "time")]
         pub(crate) fn timer_flavor(&self) -> crate::runtime::TimerFlavor {
+            // current-thread 目前固定使用传统 timer。
+            // multi-thread 则可以根据 Builder 配置切换 flavor。
             match self {
                 Handle::CurrentThread(_) => crate::runtime::TimerFlavor::Traditional,
 
@@ -120,7 +168,7 @@ cfg_rt! {
         }
 
         #[cfg(all(tokio_unstable, feature = "rt-multi-thread", feature = "time"))]
-        /// Returns true if both handles belong to the same runtime instance.
+        /// 判断两个调度器句柄是否属于同一个 runtime 实例。
         pub(crate) fn is_same_runtime(&self, other: &Handle) -> bool {
             match (self, other) {
                 (Handle::CurrentThread(a), Handle::CurrentThread(b)) => Arc::ptr_eq(a, b),
@@ -132,7 +180,7 @@ cfg_rt! {
         }
 
         #[cfg(all(tokio_unstable, feature = "rt-multi-thread", feature = "time"))]
-        /// Returns true if the runtime is shutting down.
+        /// 判断 runtime 是否正在关闭。
         pub(crate) fn is_shutdown(&self) -> bool {
             match self {
                 Handle::CurrentThread(_) => panic!("the alternative timer implementation is not supported on CurrentThread runtime"),
@@ -141,9 +189,9 @@ cfg_rt! {
         }
 
         #[cfg(all(tokio_unstable, feature = "rt-multi-thread", feature = "time"))]
-        /// Push a timer entry that was created outside of this runtime
-        /// into the runtime-global queue. The pushed timer will be
-        /// processed by a random worker thread.
+        /// 将一个“在运行时外部创建的定时器条目”推入 runtime 全局队列。
+        ///
+        /// 之后它会由某个 worker 线程接手处理。
         pub(crate) fn push_remote_timer(&self, entry_hdl: crate::runtime::time_alt::EntryHandle) {
             match self {
                 Handle::CurrentThread(_) => panic!("the alternative timer implementation is not supported on CurrentThread runtime"),
@@ -151,7 +199,9 @@ cfg_rt! {
             }
         }
 
-        /// Returns true if this is a local runtime and the runtime is owned by the current thread.
+        /// 判断当前句柄是否允许在“当前线程”上执行本地任务 spawn。
+        ///
+        /// 只有当它本身是本地 runtime，且确实归当前线程所有时，才返回 true。
         pub(crate) fn can_spawn_local_on_local_runtime(&self) -> bool {
             match self {
                 Handle::CurrentThread(h) => h.local_tid.map(|x| std::thread::current().id() == x).unwrap_or(false),
@@ -166,6 +216,9 @@ cfg_rt! {
             F: Future + Send + 'static,
             F::Output: Send + 'static,
         {
+            // 统一的 spawn 分发入口：
+            // - current-thread 走 current_thread::Handle::spawn
+            // - multi-thread 走 multi_thread::Handle::spawn
             match self {
                 Handle::CurrentThread(h) => current_thread::Handle::spawn(h, future, id, spawned_at),
 
@@ -174,12 +227,11 @@ cfg_rt! {
             }
         }
 
-        /// Spawn a local task
+        /// spawn 一个本地任务。
         ///
         /// # Safety
         ///
-        /// This should only be called in `LocalRuntime` if the runtime has been verified to be owned
-        /// by the current thread.
+        /// 只能在已经确认“该 `LocalRuntime` 确实归当前线程所有”时调用。
         #[allow(irrefutable_let_patterns)]
         #[track_caller]
         pub(crate) unsafe fn spawn_local<F>(&self, future: F, id: Id, spawned_at: SpawnLocation) -> JoinHandle<F::Output>
@@ -196,6 +248,8 @@ cfg_rt! {
         }
 
         pub(crate) fn shutdown(&self) {
+            // current-thread runtime 的 shutdown 主要发生在更高层 `Runtime::drop`
+            // 驱动的那条路径里；这里的显式 shutdown 主要对 multi-thread 有意义。
             match *self {
                 Handle::CurrentThread(_) => {},
 
@@ -205,6 +259,7 @@ cfg_rt! {
         }
 
         pub(crate) fn seed_generator(&self) -> &RngSeedGenerator {
+            // 把 flavor 内部的随机种子入口统一暴露出来。
             match_flavor!(self, Handle(h) => &h.seed_generator)
         }
 
@@ -217,6 +272,7 @@ cfg_rt! {
         }
 
         pub(crate) fn hooks(&self) -> &TaskHooks {
+            // 任务 hooks 是 flavor 无关的上层统一能力。
             match self {
                 Handle::CurrentThread(h) => &h.task_hooks,
                 #[cfg(feature = "rt-multi-thread")]

@@ -16,6 +16,12 @@
 //! 若有 worker 正在搜索任务（num_searching > 0），则不需要唤醒新的 worker，
 //! 因为搜索中的 worker 最终会找到任务并通知其他 worker。
 //! 只有当没有 worker 在搜索，且有 worker 处于休眠时，才需要唤醒一个 worker。
+//!
+//! 这背后的思想是：
+//!
+//! - “搜索中的 worker”本身就是活跃找活干的执行资源
+//! - 如果系统里已经有人在搜索，再盲目唤醒更多线程，往往只是增加竞争和空转
+//! - 因此 Tokio 会尽量让“搜索任务”和“唤醒新线程”两件事保持节制
 
 use crate::loom::sync::atomic::AtomicUsize;
 use crate::runtime::scheduler::multi_thread::Shared;
@@ -30,13 +36,22 @@ pub(super) struct Idle {
     /// 使用单个原子整数避免在快速路径上获取锁。
     state: AtomicUsize,
 
-    /// worker 总数（不变量，用于判断是否所有 worker 都已休眠）
+    /// worker 总数。
+    ///
+    /// 这是一个不变量，主要用于：
+    ///
+    /// - 判断当前还有多少 worker 是“已唤醒”状态
+    /// - 控制 searching worker 的比例
+    /// - 推导是否仍有休眠 worker 可被唤醒
     num_workers: usize,
 }
 
 /// 由调度器互斥锁保护的同步状态
 pub(super) struct Synced {
-    /// 当前处于休眠状态的 worker 索引列表
+    /// 当前处于休眠状态的 worker 索引列表。
+    ///
+    /// 注意这个列表只保存“具体是谁睡着了”；
+    /// “睡着的数量/仍醒着的数量/有多少人在搜索”则主要编码在 `Idle::state` 中。
     sleepers: Vec<usize>,
 }
 
@@ -52,7 +67,13 @@ const SEARCH_MASK: usize = (1 << UNPARK_SHIFT) - 1; // 低位掩码（num_search
 struct State(usize);
 
 impl Idle {
-    /// 创建 Idle 协调器，初始时所有 worker 都处于 unparked 状态
+    /// 创建 `Idle` 协调器。
+    ///
+    /// 初始语义是：
+    ///
+    /// - 没有 worker 在搜索
+    /// - 所有 worker 都视为“已唤醒”状态
+    /// - `sleepers` 列表为空
     pub(super) fn new(num_workers: usize) -> (Idle, Synced) {
         let init = State::new(num_workers);
 
@@ -68,11 +89,21 @@ impl Idle {
         (idle, synced)
     }
 
-    /// 确定是否需要唤醒一个休眠的 worker，若需要则返回其索引。
+    /// 判断是否应该唤醒一个休眠 worker；若需要，则返回其索引。
     ///
-    /// 若有 worker 正在搜索任务，则无需唤醒（搜索中的 worker 会找到任务并通知其他人）。
-    /// 使用 SeqCst 顺序，确保此加载发生在 num_searching 减为零之前，
-    /// 防止遗漏任务通知。
+    /// 这条路径的核心判断是：
+    ///
+    /// - 若已经有 worker 在 searching，则先不唤醒新的线程
+    /// - 若没有 searching worker，且确实有人睡着了，才选一个唤醒
+    ///
+    /// 这里要先做一次**无锁快速检查**，再在持锁状态下**重复检查**。
+    /// 这是典型的“双重检查”模式：
+    ///
+    /// - 第一次快速过滤大多数不需要唤醒的情况
+    /// - 第二次在锁内兜住竞态，避免 TOCTOU 问题
+    ///
+    /// 使用 `SeqCst` 的关键原因，是要和 searching 计数减为零的路径建立足够强的顺序关系，
+    /// 避免“明明已经没人搜索了，但这里还没看见”的漏唤醒。
     pub(super) fn worker_to_notify(&self, shared: &Shared) -> Option<usize> {
         // 快速路径：若有 worker 正在搜索，无需唤醒
         // 此加载必须使用 SeqCst，与 transition_worker_from_searching 中的
@@ -88,7 +119,9 @@ impl Idle {
             return None;
         }
 
-        // 需要唤醒一个 worker：原子地增加 num_searching 和 num_unparked
+        // 需要唤醒一个 worker：
+        // - `num_unparked += 1`，表示系统里又多了一个活跃线程
+        // - `num_searching += 1`，表示这个刚唤醒的 worker 初始会带着“搜索工作”的职责
         State::unpark_one(&self.state, 1);
 
         // 从休眠列表中取出一个 worker
@@ -98,10 +131,19 @@ impl Idle {
         ret
     }
 
-    /// 将 worker 转换为休眠状态（park）。
+    /// 将某个 worker 标记为进入休眠状态。
     ///
-    /// 减少 num_unparked 计数，将 worker 索引加入休眠列表。
-    /// 返回 true 表示这是最后一个搜索中的 worker（调用者需要做最终的任务检查）。
+    /// 这一步做两件事：
+    ///
+    /// - 从原子计数里扣掉 `num_unparked`
+    /// - 把具体的 worker ID 放进 `sleepers` 列表
+    ///
+    /// 如果该 worker 此前还处于 searching 状态，那么这里还会同步扣掉 `num_searching`。
+    ///
+    /// 返回 `true` 表示：
+    ///
+    /// - 当前这个 worker 恰好是“最后一个仍在搜索中的 worker”
+    /// - 调用方接下来需要额外做一次最终任务检查，避免系统里还有工作但所有搜索者都消失了
     pub(super) fn transition_worker_to_parked(
         &self,
         shared: &Shared,
@@ -120,10 +162,19 @@ impl Idle {
         ret
     }
 
-    /// 尝试将 worker 转换为搜索状态（searching）。
+    /// 尝试把一个 worker 转换为 searching 状态。
     ///
-    /// 若已有超过一半的 worker 在搜索，则拒绝（避免过多竞争）。
-    /// 返回 true 表示成功进入搜索状态。
+    /// Tokio 不希望“太多线程同时出去偷任务”，因为那会导致：
+    ///
+    /// - 大量无效扫描
+    /// - 更高的缓存与同步开销
+    /// - 受害者队列被过度争抢
+    ///
+    /// 因此这里用了一个简单上限：
+    ///
+    /// - 如果已经有至少一半 worker 在搜索，则拒绝再新增搜索者
+    ///
+    /// 这个约束不是绝对硬性的正确性条件，更像是调度层面的性能启发式。
     pub(super) fn transition_worker_to_searching(&self) -> bool {
         let state = State::load(&self.state, SeqCst);
         if 2 * state.num_searching() >= self.num_workers {
@@ -135,17 +186,27 @@ impl Idle {
         true
     }
 
-    /// 将 worker 从搜索状态转换为运行状态（找到任务后调用）。
+    /// 将 worker 从 searching 状态切回普通运行状态。
     ///
-    /// 返回 true 表示这是最后一个搜索中的 worker。
-    /// 调用者**必须**在返回 true 时通知另一个 worker（因为找到了任务）。
+    /// 一般发生在：
+    ///
+    /// - 当前 worker 终于找到了任务
+    /// - 不再需要继续扮演“搜索者”
+    ///
+    /// 返回 `true` 表示它是最后一个搜索者。
+    /// 这种情况下，调用者通常要负责重新扩张并发度，比如通知另一个休眠 worker。
     pub(super) fn transition_worker_from_searching(&self) -> bool {
         State::dec_num_searching(&self.state)
     }
 
-    /// 通过 worker ID 唤醒特定的休眠 worker（用于 park 例程内部提交任务的情况）。
+    /// 按 worker ID 唤醒一个特定的休眠 worker。
     ///
-    /// 返回 true 表示该 worker 之前处于休眠状态（成功唤醒）。
+    /// 这不是常规“任意挑一个人叫醒”的路径，而是：
+    ///
+    /// - 某些场景已经知道要叫醒哪一个 worker
+    /// - 例如 park/driver 协作中，需要定向唤回某个线程
+    ///
+    /// 返回 `true` 表示该 worker 确实原本在睡眠列表中，并被成功移出。
     pub(super) fn unpark_worker_by_id(&self, shared: &Shared, worker_id: usize) -> bool {
         let mut lock = shared.synced.lock();
         let sleepers = &mut lock.idle.sleepers;
@@ -154,7 +215,8 @@ impl Idle {
             if sleepers[index] == worker_id {
                 sleepers.swap_remove(index);
 
-                // 持锁更新状态（增加 num_unparked，不增加 num_searching）
+                // 这里只增加 `num_unparked`，不增加 `num_searching`。
+                // 说明这个被定向唤醒的 worker 不一定是以“搜索者”角色醒来的。
                 State::unpark_one(&self.state, 0);
 
                 return true;
@@ -170,9 +232,12 @@ impl Idle {
         lock.idle.sleepers.contains(&worker_id)
     }
 
-    /// 判断是否应该唤醒一个 worker（快速路径检查，无锁）
+    /// 无锁快速判断“当前是否值得唤醒一个 worker”。
     ///
-    /// 条件：没有 worker 在搜索，且有 worker 处于休眠（num_unparked < num_workers）
+    /// 唯一条件是：
+    ///
+    /// - 当前没有 worker 在 searching
+    /// - 且系统里至少有一个 worker 是睡着的（`num_unparked < num_workers`）
     fn notify_should_wakeup(&self) -> bool {
         let state = State(self.state.fetch_add(0, SeqCst));
         state.num_searching() == 0 && state.num_unparked() < self.num_workers
@@ -180,7 +245,12 @@ impl Idle {
 }
 
 impl State {
-    /// 创建初始状态：所有 worker 都处于 unparked 状态，没有 worker 在搜索
+    /// 创建初始状态。
+    ///
+    /// 初始时：
+    ///
+    /// - `num_unparked = num_workers`
+    /// - `num_searching = 0`
     fn new(num_workers: usize) -> State {
         // num_unparked = num_workers，num_searching = 0
         let ret = State(num_workers << UNPARK_SHIFT);
@@ -193,30 +263,38 @@ impl State {
         State(cell.load(ordering))
     }
 
-    /// 唤醒一个 worker：增加 num_unparked，可选地增加 num_searching
+    /// 记录“唤醒了一个 worker”。
     ///
-    /// num_searching 参数：1 表示被唤醒的 worker 进入搜索状态，0 表示不搜索
+    /// `num_searching` 参数表示这个被唤醒的 worker 是否立刻承担 searching 角色：
+    ///
+    /// - `1`：唤醒后立即算作 searching
+    /// - `0`：只是恢复成活跃线程，但不计入 searching
     fn unpark_one(cell: &AtomicUsize, num_searching: usize) {
         cell.fetch_add(num_searching | (1 << UNPARK_SHIFT), SeqCst);
     }
 
-    /// 增加 num_searching（worker 开始搜索任务）
+    /// `num_searching += 1`。
     fn inc_num_searching(cell: &AtomicUsize, ordering: Ordering) {
         cell.fetch_add(1, ordering);
     }
 
-    /// 减少 num_searching（worker 找到任务或放弃搜索）。
+    /// `num_searching -= 1`。
     ///
-    /// 返回 true 表示这是最后一个搜索中的 worker（num_searching 从 1 变为 0）。
+    /// 返回 `true` 表示这次操作把 searching 数从 `1` 减到了 `0`，
+    /// 即“最后一个搜索者刚刚退出”。
     fn dec_num_searching(cell: &AtomicUsize) -> bool {
         let state = State(cell.fetch_sub(1, SeqCst));
         state.num_searching() == 1
     }
 
-    /// 减少 num_unparked（worker 进入休眠）。
+    /// 记录“一个 worker 进入休眠”。
     ///
-    /// 若 worker 正在搜索，同时减少 num_searching。
-    /// 返回 true 表示这是最后一个搜索中的 worker（需要做最终任务检查）。
+    /// 若该 worker 此前还处于 searching，则这里会同时做：
+    ///
+    /// - `num_unparked -= 1`
+    /// - `num_searching -= 1`
+    ///
+    /// 返回 `true` 表示它刚好是最后一个搜索者。
     fn dec_num_unparked(cell: &AtomicUsize, is_searching: bool) -> bool {
         let mut dec = 1 << UNPARK_SHIFT; // 减少 num_unparked
 
@@ -228,12 +306,14 @@ impl State {
         is_searching && prev.num_searching() == 1
     }
 
-    /// 读取正在搜索任务的 worker 数量（低位）
+    /// 读取正在 searching 的 worker 数量（低位）。
     fn num_searching(self) -> usize {
         self.0 & SEARCH_MASK
     }
 
-    /// 读取已被唤醒的 worker 数量（高位）
+    /// 读取当前仍处于“已唤醒”状态的 worker 数量（高位）。
+    ///
+    /// 它不是“历史上被唤醒过多少次”，而是当前快照值。
     fn num_unparked(self) -> usize {
         (self.0 & UNPARK_MASK) >> UNPARK_SHIFT
     }

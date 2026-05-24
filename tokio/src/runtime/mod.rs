@@ -1,21 +1,30 @@
-//! The Tokio runtime.
+//! Tokio 运行时总览。
 //!
-//! Unlike other Rust programs, asynchronous applications require runtime
-//! support. In particular, the following runtime services are necessary:
+//! 与普通同步 Rust 程序不同，异步程序不能只靠语言本身就运行起来；
+//! 它还需要一个运行时来提供若干基础设施。至少包括：
 //!
-//! * An **I/O event loop**, called the driver, which drives I/O resources and
-//!   dispatches I/O events to tasks that depend on them.
-//! * A **scheduler** to execute [tasks] that use these I/O resources.
-//! * A **timer** for scheduling work to run after a set period of time.
+//! - **I/O 事件循环**
+//!   - Tokio 内部通常称它为 driver
+//!   - 负责驱动 I/O 资源，并把 I/O 事件分发给依赖这些资源的任务
+//! - **调度器**
+//!   - 负责执行使用这些 I/O 资源的 [tasks]
+//! - **定时器**
+//!   - 负责在指定时间之后调度任务继续运行
 //!
-//! Tokio's [`Runtime`] bundles all of these services as a single type, allowing
-//! them to be started, shut down, and configured together. However, often it is
-//! not required to configure a [`Runtime`] manually, and a user may just use the
-//! [`tokio::main`] attribute macro, which creates a [`Runtime`] under the hood.
+//! Tokio 的 [`Runtime`] 把这些能力打包成一个统一类型，
+//! 使它们能够一起被：
 //!
-//! # Choose your runtime
+//! - 创建
+//! - 配置
+//! - 启动
+//! - 关闭
 //!
-//! Here is the rules of thumb to choose the right runtime for your application.
+//! 不过，很多时候用户并不需要手工配置 [`Runtime`]；
+//! 直接使用 [`tokio::main`] 属性宏就够了，因为它会在背后自动创建运行时。
+//!
+//! # 如何选择运行时
+//!
+//! 下面这张决策图给出的是经验性选择规则，而不是严格穷尽的唯一答案。
 //!
 //! ```plaintext
 //!    +------------------------------------------------------+
@@ -46,23 +55,21 @@
 //!                                      +------------------------+
 //! ```
 //!
-//! The above decision tree is not exhaustive. there are other factors that
-//! may influence your decision.
+//! 上面的决策树并不穷尽所有情况；实际选择时，还可能受到其他因素影响。
 //!
-//! ## Bridging with sync code
+//! ## 与同步代码桥接
 //!
-//! See <https://tokio.rs/tokio/topics/bridging> for details.
+//! 详见 <https://tokio.rs/tokio/topics/bridging>。
 //!
-//! ## NUMA awareness
+//! ## NUMA 感知
 //!
-//! The tokio runtime is not NUMA (Non-Uniform Memory Access) aware.
-//! You may want to start multiple runtimes instead of a single runtime
-//! for better performance on NUMA systems.
+//! Tokio 运行时本身并不具备 NUMA（Non-Uniform Memory Access）感知能力。
+//! 在 NUMA 系统上，为了获得更好的性能，你可能会考虑启动多个运行时，
+//! 而不是只启动一个全局运行时。
 //!
-//! # Usage
+//! # 用法
 //!
-//! When no fine tuning is required, the [`tokio::main`] attribute macro can be
-//! used.
+//! 当不需要精细调参时，最常见做法是直接使用 [`tokio::main`] 属性宏。
 //!
 //! ```no_run
 //! # #[cfg(not(target_family = "wasm"))]
@@ -104,11 +111,11 @@
 //! # }
 //! ```
 //!
-//! From within the context of the runtime, additional tasks are spawned using
-//! the [`tokio::spawn`] function. Futures spawned using this function will be
-//! executed on the same thread pool used by the [`Runtime`].
+//! 一旦代码运行在某个运行时上下文中，就可以通过 [`tokio::spawn`]
+//! 继续派生额外任务。通过这个函数派生出来的 Future，
+//! 会在该 [`Runtime`] 所使用的同一调度器/线程池上执行。
 //!
-//! A [`Runtime`] instance can also be used directly.
+//! 当然，你也可以直接显式持有并使用一个 [`Runtime`] 实例。
 //!
 //! ```no_run
 //! # #[cfg(not(target_family = "wasm"))]
@@ -156,19 +163,18 @@
 //! # }
 //! ```
 //!
-//! ## Runtime Configurations
+//! ## 运行时配置
 //!
-//! Tokio provides multiple task scheduling strategies, suitable for different
-//! applications. The [runtime builder] or `#[tokio::main]` attribute may be
-//! used to select which scheduler to use.
+//! Tokio 提供了多种任务调度策略，适用于不同类型的应用。
+//! 你可以通过 [runtime builder] 或 `#[tokio::main]` 属性来选择具体使用哪种调度器。
 //!
-//! #### Multi-Thread Scheduler
+//! #### 多线程调度器
 //!
-//! The multi-thread scheduler executes futures on a _thread pool_, using a
-//! work-stealing strategy. By default, it will start a worker thread for each
-//! CPU core available on the system. This tends to be the ideal configuration
-//! for most applications. The multi-thread scheduler requires the `rt-multi-thread`
-//! feature flag, and is selected by default:
+//! 多线程调度器会在线程池上执行 Future，并采用工作窃取（work-stealing）策略。
+//! 默认情况下，它会为系统上每个可用 CPU 核心启动一个 worker 线程。
+//! 对绝大多数应用来说，这通常都是最合适的默认配置。
+//!
+//! 多线程调度器需要启用 `rt-multi-thread` feature，并且它也是默认选中的 flavor：
 //! ```
 //! # #[cfg(not(target_family = "wasm"))]
 //! # {
@@ -180,14 +186,13 @@
 //! # }
 //! ```
 //!
-//! Most applications should use the multi-thread scheduler, except in some
-//! niche use-cases, such as when running only a single thread is required.
+//! 除了一些确实要求只能单线程执行的特殊场景之外，
+//! 大多数应用都应优先考虑多线程调度器。
 //!
-//! #### Current-Thread Scheduler
+//! #### 当前线程调度器
 //!
-//! The current-thread scheduler provides a _single-threaded_ future executor.
-//! All tasks will be created and executed on the current thread. This requires
-//! the `rt` feature flag.
+//! current-thread 调度器提供的是一个**单线程** Future 执行器。
+//! 所有任务都在当前线程上创建并执行。它要求启用 `rt` feature。
 //! ```
 //! use tokio::runtime;
 //!
@@ -197,44 +202,50 @@
 //! # Ok(()) }
 //! ```
 //!
-//! #### Resource drivers
+//! #### 资源驱动器
 //!
-//! When configuring a runtime by hand, no resource drivers are enabled by
-//! default. In this case, attempting to use networking types or time types will
-//! fail. In order to enable these types, the resource drivers must be enabled.
-//! This is done with [`Builder::enable_io`] and [`Builder::enable_time`]. As a
-//! shorthand, [`Builder::enable_all`] enables both resource drivers.
+//! 当你手工配置一个运行时时，默认并不会自动启用任何资源驱动器。
+//! 在这种情况下，如果直接使用网络类型或时间类型，通常会失败。
 //!
-//! ## Driving the runtime
+//! 想启用这些能力，就必须显式开启对应资源驱动器：
 //!
-//! A Tokio runtime can only execute tasks if the runtime is running. Normally
-//! this is not an issue as the default configuration of a runtime is always running,
-//! but alternate configurations such as the current-thread runtime require that
-//! [`Runtime::block_on`] is called.
+//! - [`Builder::enable_io`]
+//! - [`Builder::enable_time`]
 //!
-//! - A multi-threaded runtime is always running because it spawns its own worker
-//!   threads.
-//! - A current-thread runtime does not spawn any worker threads, so it can only
-//!   execute tasks when you provide a thread by calling [`Runtime::block_on`].
-//! - A [`LocalSet`](crate::task::LocalSet) only executes local tasks spawned on
-//!   it when the `LocalSet` is `.awaited` or otherwise driven using one of its
-//!   methods for this purpose.
+//! 作为快捷方式，[`Builder::enable_all`] 会同时启用这两类资源驱动器。
 //!
-//! Please be aware that [`Handle::block_on`] does not drive the runtime.
-//! There must be at least one call to [`Runtime::block_on`] when using the current
-//! thread runtime. [`Handle::block_on`] is not enough.
+//! ## 驱动运行时
 //!
-//! ## Lifetime of spawned threads
+//! Tokio 运行时只有在“真正运行中”时，才能执行任务。
+//! 对默认配置来说，这通常不是问题；但像 current-thread 这种配置，
+//! 就必须显式调用 [`Runtime::block_on`] 才能真正开始驱动任务。
 //!
-//! The runtime may spawn threads depending on its configuration and usage. The
-//! multi-thread scheduler spawns threads to schedule tasks and for `spawn_blocking`
-//! calls.
+//! 可以这样理解：
 //!
-//! While the `Runtime` is active, threads may shut down after periods of being
-//! idle. Once `Runtime` is dropped, all runtime threads have usually been
-//! terminated, but in the presence of unstoppable spawned work are not
-//! guaranteed to have been terminated. See the
-//! [struct level documentation](Runtime#shutdown) for more details.
+//! - 多线程运行时总是处于运行状态
+//!   - 因为它会自己启动 worker 线程池
+//! - current-thread 运行时不会额外创建 worker 线程
+//!   - 因此只有你调用 [`Runtime::block_on`]，把当前线程交给它，它才能执行任务
+//! - [`LocalSet`](crate::task::LocalSet) 上的本地任务也一样
+//!   - 只有在 `LocalSet` 被 `.await`，或通过其他驱动方法推进时，它上面的本地任务才会执行
+//!
+//! 需要特别注意：
+//!
+//! - [`Handle::block_on`] **不会**驱动整个运行时
+//! - 使用 current-thread 运行时时，至少必须有一次 [`Runtime::block_on`]
+//! - 仅靠 [`Handle::block_on`] 是不够的
+//!
+//! ## 运行时派生线程的生命周期
+//!
+//! 运行时是否会派生线程，取决于它的配置和实际用法。
+//!
+//! - 多线程调度器会为了执行异步任务而派生 worker 线程
+//! - `spawn_blocking` 还会额外使用阻塞线程池中的线程
+//!
+//! 当 [`Runtime`] 仍然活着时，这些线程在长时间空闲后可能自行退出。
+//! 而当 [`Runtime`] 被 drop 之后，大多数运行时线程通常都会终止；
+//! 但若存在无法停止的后台工作，则不能 100% 保证所有线程都已经结束。
+//! 更详细的关闭语义见 [`Runtime`] 类型自身的 shutdown 文档。
 //!
 //! [tasks]: crate::task
 //! [`Runtime`]: Runtime
@@ -246,139 +257,157 @@
 //! [`Builder::enable_time`]: crate::runtime::Builder::enable_time
 //! [`Builder::enable_all`]: crate::runtime::Builder::enable_all
 //!
-//! # Detailed runtime behavior
+//! # 更细的运行时行为说明
 //!
-//! This section gives more details into how the Tokio runtime will schedule
-//! tasks for execution.
+//! 这一节更细致地解释 Tokio 运行时是如何调度任务的。
 //!
-//! At its most basic level, a runtime has a collection of tasks that need to be
-//! scheduled. It will repeatedly remove a task from that collection and
-//! schedule it (by calling [`poll`]). When the collection is empty, the thread
-//! will go to sleep until a task is added to the collection.
+//! 从最基本的层面看，运行时内部会维护一组“等待被调度”的任务。
+//! 它会不断从这组任务里取出一个，调用 [`poll`] 去推进它。
+//! 当这组任务为空时，线程就会进入休眠，直到又有新任务被加入。
 //!
-//! However, the above is not sufficient to guarantee a well-behaved runtime.
-//! For example, the runtime might have a single task that is always ready to be
-//! scheduled, and schedule that task every time. This is a problem because it
-//! starves other tasks by not scheduling them. To solve this, Tokio provides
-//! the following fairness guarantee:
+//! 但如果只做到这一步，运行时并不一定是“行为良好”的。
+//! 比如说，若系统里有一个任务始终 ready，运行时可能每次都只调度它，
+//! 从而让其他任务长期得不到执行机会，也就是发生饥饿。
 //!
-//! > If the total number of tasks does not grow without bound, and no task is
-//! > [blocking the thread], then it is guaranteed that tasks are scheduled
-//! > fairly.
+//! 为了避免这种情况，Tokio 提供了如下公平性保证：
 //!
-//! Or, more formally:
+//! > 只要任务总数不会无限增长，并且没有任务在[阻塞线程]，
+//! > Tokio 就保证任务会被公平地调度。
 //!
-//! > Under the following two assumptions:
+//! 更形式化一点的说法是：
+//!
+//! > 在满足以下两个前提时：
 //! >
-//! > * There is some number `MAX_TASKS` such that the total number of tasks on
-//! >   the runtime at any specific point in time never exceeds `MAX_TASKS`.
-//! > * There is some number `MAX_SCHEDULE` such that calling [`poll`] on any
-//! >   task spawned on the runtime returns within `MAX_SCHEDULE` time units.
+//! > * 存在某个 `MAX_TASKS`，使得运行时任意时刻的任务总数都不会超过它。
+//! > * 存在某个 `MAX_SCHEDULE`，使得运行时中任意任务的一次 [`poll`] 都会在
+//! >   `MAX_SCHEDULE` 时间单位内返回。
 //! >
-//! > Then, there is some number `MAX_DELAY` such that when a task is woken, it
-//! > will be scheduled by the runtime within `MAX_DELAY` time units.
+//! > 那么一定存在某个 `MAX_DELAY`，使得当一个任务被唤醒后，
+//! > 它会在 `MAX_DELAY` 时间单位内被运行时再次调度。
 //!
-//! (Here, `MAX_TASKS` and `MAX_SCHEDULE` can be any number and the user of
-//! the runtime may choose them. The `MAX_DELAY` number is controlled by the
-//! runtime, and depends on the value of `MAX_TASKS` and `MAX_SCHEDULE`.)
+//! 这里需要注意：
 //!
-//! Other than the above fairness guarantee, there is no guarantee about the
-//! order in which tasks are scheduled. There is also no guarantee that the
-//! runtime is equally fair to all tasks. For example, if the runtime has two
-//! tasks A and B that are both ready, then the runtime may schedule A five
-//! times before it schedules B. This is the case even if A yields using
-//! [`yield_now`]. All that is guaranteed is that it will schedule B eventually.
+//! - `MAX_TASKS` 和 `MAX_SCHEDULE` 是由运行时使用者与任务行为共同决定的
+//! - `MAX_DELAY` 则由运行时内部策略控制，并依赖前两者
 //!
-//! Normally, tasks are scheduled only if they have been woken by calling
-//! [`wake`] on their waker. However, this is not guaranteed, and Tokio may
-//! schedule tasks that have not been woken under some circumstances. This is
-//! called a spurious wakeup.
+//! 除了上面的公平性保证之外，Tokio **并不保证**任务调度顺序。
+//! 它也不保证“对所有任务完全平均公平”。
 //!
-//! ## IO and timers
+//! 例如，若两个任务 `A` 和 `B` 都处于 ready 状态，
+//! Tokio 可能连续调度 `A` 五次后才调度一次 `B`。
+//! 即使 `A` 会调用 [`yield_now`]，这也仍然可能发生。
+//! 唯一保证的是：在满足上述前提时，`B` 最终不会被永久饿死。
 //!
-//! Beyond just scheduling tasks, the runtime must also manage IO resources and
-//! timers. It does this by periodically checking whether there are any IO
-//! resources or timers that are ready, and waking the relevant task so that
-//! it will be scheduled.
+//! 通常来说，任务只有在其 waker 被调用 [`wake`] 之后才会被重新调度。
+//! 但这也不是绝对的：在某些情况下，Tokio 可能调度一个“并没有真正被唤醒”的任务。
+//! 这种现象称为 **spurious wakeup**（伪唤醒）。
 //!
-//! These checks are performed periodically between scheduling tasks. Under the
-//! same assumptions as the previous fairness guarantee, Tokio guarantees that
-//! it will wake tasks with an IO or timer event within some maximum number of
-//! time units.
+//! ## I/O 与定时器
 //!
-//! ## Current thread runtime (behavior at the time of writing)
+//! 运行时除了调度任务外，还必须管理 I/O 资源与定时器。
+//! 它通过周期性检查：
 //!
-//! This section describes how the [current thread runtime] behaves today. This
-//! behavior may change in future versions of Tokio.
+//! - 是否有 I/O 资源就绪
+//! - 是否有定时器到期
 //!
-//! The current thread runtime maintains two FIFO queues of tasks that are ready
-//! to be scheduled: the global queue and the local queue. The runtime will prefer
-//! to choose the next task to schedule from the local queue, and will only pick a
-//! task from the global queue if the local queue is empty, or if it has picked
-//! a task from the local queue 31 times in a row. The number 31 can be
-//! changed using the [`global_queue_interval`] setting.
+//! 然后唤醒相应任务，使这些任务重新进入调度。
 //!
-//! The runtime will check for new IO or timer events whenever there are no
-//! tasks ready to be scheduled, or when it has scheduled 61 tasks in a row. The
-//! number 61 may be changed using the [`event_interval`] setting.
+//! 这些检查并不是只在“完全没任务时”才做，而是会穿插在任务调度之间定期执行。
+//! 在与前述公平性保证相同的前提下，Tokio 也保证：
 //!
-//! When a task is woken from within a task running on the runtime, then the
-//! woken task is added directly to the local queue. Otherwise, the task is
-//! added to the global queue. The current thread runtime does not use [the lifo
-//! slot optimization].
+//! - 带有 I/O 或 timer 事件的任务
+//! - 会在某个有上界的时间内被唤醒
 //!
-//! ## Multi threaded runtime (behavior at the time of writing)
+//! ## 当前线程运行时（以当前版本实现为准）
 //!
-//! This section describes how the [multi thread runtime] behaves today. This
-//! behavior may change in future versions of Tokio.
+//! 这一节描述的是 **当前实现版本下** 的 [current thread runtime] 行为，
+//! 后续 Tokio 版本中可能发生变化。
 //!
-//! A multi thread runtime has a fixed number of worker threads, which are all
-//! created on startup. The multi thread runtime maintains one global queue, and
-//! a local queue for each worker thread. The local queue of a worker thread can
-//! fit at most 256 tasks. If more than 256 tasks are added to the local queue,
-//! then half of them are moved to the global queue to make space.
+//! current-thread 运行时维护两个 FIFO 就绪队列：
 //!
-//! The runtime will prefer to choose the next task to schedule from the local
-//! queue, and will only pick a task from the global queue if the local queue is
-//! empty, or if it has picked a task from the local queue
-//! [`global_queue_interval`] times in a row. If the value of
-//! [`global_queue_interval`] is not explicitly set using the runtime builder,
-//! then the runtime will dynamically compute it using a heuristic that targets
-//! 10ms intervals between each check of the global queue (based on the
-//! [`worker_mean_poll_time`] metric).
+//! - 全局队列
+//! - 本地队列
 //!
-//! If both the local queue and global queue is empty, then the worker thread
-//! will attempt to steal tasks from the local queue of another worker thread.
-//! Stealing is done by moving half of the tasks in one local queue to another
-//! local queue.
+//! 它通常优先从本地队列取任务；只有在以下情况才会转去全局队列：
 //!
-//! The runtime will check for new IO or timer events whenever there are no
-//! tasks ready to be scheduled, or when it has scheduled 61 tasks in a row. The
-//! number 61 may be changed using the [`event_interval`] setting.
+//! - 本地队列为空
+//! - 或者已经连续 31 次都从本地队列取任务
 //!
-//! The multi thread runtime uses [the lifo slot optimization]: Whenever a task
-//! wakes up another task, the other task is added to the worker thread's lifo
-//! slot instead of being added to a queue. If there was already a task in the
-//! lifo slot when this happened, then the lifo slot is replaced, and the task
-//! that used to be in the lifo slot is placed in the thread's local queue.
-//! When the runtime finishes scheduling a task, it will schedule the task in
-//! the lifo slot immediately, if any. When the lifo slot is used, the [coop
-//! budget] is not reset. Furthermore, if a worker thread uses the lifo slot
-//! three times in a row, it is temporarily disabled until the worker thread has
-//! scheduled a task that didn't come from the lifo slot. The lifo slot can be
-//! disabled using the [`disable_lifo_slot`] setting. The lifo slot is separate
-//! from the local queue, so other worker threads cannot steal the task in the
-//! lifo slot.
+//! 这个 `31` 可以通过 [`global_queue_interval`] 配置修改。
 //!
-//! When a task is woken from a thread that is not a worker thread, then the
-//! task is placed in the global queue.
+//! 对 I/O / timer 的检查则会发生在：
 //!
-//! # Performance tuning
+//! - 当前没有 ready 任务时
+//! - 或者已经连续调度了 61 个任务时
 //!
-//! ## File descriptor table pre-warming
+//! 这个 `61` 可以通过 [`event_interval`] 修改。
 //!
-//! On Linux, file descriptor table growth can stall worker threads. See the
-//! [`prewarm-fd-table`] example.
+//! 当一个任务是在运行时内部、由另一个正在执行的任务唤醒时，
+//! 新唤醒任务会直接进入本地队列。
+//! 若唤醒发生在运行时外部，则该任务进入全局队列。
+//!
+//! current-thread 运行时**不使用** [LIFO 槽优化][the lifo slot optimization]。
+//!
+//! ## 多线程运行时（以当前版本实现为准）
+//!
+//! 这一节描述的是当前 [multi thread runtime] 的实际行为，同样可能在未来版本变化。
+//!
+//! 多线程运行时会在启动时创建固定数量的 worker 线程。
+//! 它维护：
+//!
+//! - 一个全局队列
+//! - 每个 worker 各自一个本地队列
+//!
+//! 每个 worker 的本地队列最多容纳 256 个任务。
+//! 若超过 256 个，则会把其中一半任务搬到全局队列腾出空间。
+//!
+//! 任务选择策略大致是：
+//!
+//! - 优先从本地队列取任务
+//! - 仅在本地队列为空，或已经连续从本地队列取了
+//!   [`global_queue_interval`] 次任务后，才检查全局队列
+//!
+//! 若 [`global_queue_interval`] 未显式配置，
+//! Tokio 会基于启发式动态计算它，目标是让“每次检查全局队列”的时间间隔
+//! 大致稳定在某个目标窗口附近，这一调优依赖 [`worker_mean_poll_time`] 指标。
+//!
+//! 如果本地队列和全局队列都为空，worker 会尝试从别的 worker 的本地队列窃取任务。
+//! 窃取时会把对方本地队列里大约一半任务搬到自己这边。
+//!
+//! I/O / timer 的检查条件与 current-thread 类似：
+//!
+//! - 没有 ready 任务时
+//! - 或连续调度了 61 个任务时
+//!
+//! 这个 `61` 同样可以通过 [`event_interval`] 调整。
+//!
+//! 多线程运行时还使用了 [LIFO 槽优化][the lifo slot optimization]：
+//!
+//! - 当一个任务唤醒另一个任务时，被唤醒任务优先放进当前 worker 的 `lifo_slot`
+//! - 若 `lifo_slot` 里原本已有任务，则原任务被挪回本地队列
+//! - 当前任务运行结束后，运行时会优先继续执行 `lifo_slot` 里的任务
+//!
+//! 这种优化能提升消息传递型工作负载的局部性和延迟表现。
+//! 但它也有两个重要限制：
+//!
+//! - 使用 `lifo_slot` 时，[coop budget] 不会被重置
+//! - 若某个 worker 连续三次都走 `lifo_slot`，则会暂时禁用它，直到该 worker
+//!   运行了一个不来自 `lifo_slot` 的任务
+//!
+//! 这样做是为了避免两个任务互相唤醒形成 ping-pong，进而饿死其他任务。
+//! 你也可以通过 [`disable_lifo_slot`] 显式关闭这一优化。
+//!
+//! 另外，`lifo_slot` 不属于本地队列的一部分，因此其他 worker 无法窃取它里的任务。
+//!
+//! 如果某个任务是在**非 worker 线程**上被唤醒的，
+//! 那么它会被放入全局队列，而不是某个 worker 的本地队列。
+//!
+//! # 性能调优
+//!
+//! ## 预热文件描述符表
+//!
+//! 在 Linux 上，文件描述符表扩容可能会阻塞 worker 线程。
+//! 相关示例可参考 [`prewarm-fd-table`]。
 //!
 //! [`poll`]: std::future::Future::poll
 //! [`wake`]: std::task::Waker::wake

@@ -1,3 +1,27 @@
+//! `runtime::Builder` 负责把“运行时配置”转换成真正可运行的 `Runtime`。
+//!
+//! 这个文件的阅读重点不是某个单独函数，而是整条构建链：
+//!
+//! 1. 先选定 runtime flavor
+//!    - `new_current_thread()`
+//!    - `new_multi_thread()`
+//! 2. 再在 `Builder` 上逐步写入配置
+//!    - 是否启用 I/O / time driver
+//!    - worker 数量、blocking pool 上限、线程名、线程栈
+//!    - 调度器 tick 参数
+//!    - 各类 hook / metrics / unstable 开关
+//! 3. 最后调用 `build()` / `build_local()`
+//!    - 先创建 driver
+//!    - 再创建 blocking pool
+//!    - 再创建具体调度器
+//!    - 最终组装成 `Runtime` 或 `LocalRuntime`
+//!
+//! 从职责划分上看：
+//!
+//! - `Builder` 只负责“记录配置 + 按配置拼装对象”
+//! - 真正的运行逻辑仍在 `driver`、`scheduler`、`blocking` 等模块
+//! - 因此理解 Builder 的关键，是看清“配置项最终流向哪里”
+
 #![cfg_attr(loom, allow(unused_imports))]
 
 use crate::runtime::handle::Handle;
@@ -17,16 +41,22 @@ use std::io;
 use std::thread::ThreadId;
 use std::time::Duration;
 
-/// Builds Tokio Runtime with custom configuration values.
+/// 用自定义配置构建 Tokio `Runtime`。
 ///
-/// Methods can be chained in order to set the configuration values. The
-/// Runtime is constructed by calling [`build`].
+/// `Builder` 是一个“可链式配置对象”：
 ///
-/// New instances of `Builder` are obtained via [`Builder::new_multi_thread`]
-/// or [`Builder::new_current_thread`].
+/// - 先通过 [`Builder::new_multi_thread`] 或 [`Builder::new_current_thread`]
+///   选择运行时 flavor
+/// - 再不断调用链式方法修改字段
+/// - 最后通过 [`build`] 真正构造出 `Runtime`
 ///
-/// See function level documentation for details on the various configuration
-/// settings.
+/// 它本身并不执行任务，只是把配置收集起来，最终传递给：
+///
+/// - `driver::Driver::new`
+/// - `blocking::create_blocking_pool`
+/// - `CurrentThread::new` / `MultiThread::new`
+///
+/// 具体每个配置项的行为差异，见各方法的函数级文档。
 ///
 /// [`build`]: method@Self::build
 /// [`Builder::new_multi_thread`]: method@Self::new_multi_thread
@@ -53,119 +83,167 @@ use std::time::Duration;
 /// # }
 /// ```
 pub struct Builder {
-    /// Runtime type
+    /// 运行时 flavor。
+    ///
+    /// 决定最终走哪条 build 路径：
+    ///
+    /// - `Kind::CurrentThread`
+    /// - `Kind::MultiThread`
+    ///
+    /// 后续很多配置项是否生效，也取决于这里。
     kind: Kind,
 
-    /// Name of the runtime.
+    /// 运行时逻辑名称。
+    ///
+    /// 这是 runtime 级别的标识，不等同于 worker 线程名。
+    /// 它主要用于：
+    ///
+    /// - 可观测性
+    /// - 调试
+    /// - 对外标识该 runtime 实例
     name: Option<String>,
 
-    /// Whether or not to enable the I/O driver
+    /// 是否启用 I/O driver。
+    ///
+    /// 为 `false` 时，像 net/process/signal 这类依赖底层 reactor 的能力
+    /// 即使编译 feature 打开，也无法在该 runtime 上正常工作。
     enable_io: bool,
+
+    /// 每次 driver tick 最多处理多少个 I/O 事件。
+    ///
+    /// 这个值最终传给 `driver::Cfg::nevents`，影响单次从底层 poller
+    /// 批量取出事件的上限。
     nevents: usize,
 
-    /// Whether or not to enable the time driver
+    /// 是否启用 time driver。
+    ///
+    /// 为 `false` 时，`tokio::time` 相关能力不可用。
     enable_time: bool,
 
-    /// Whether or not the clock should start paused.
+    /// 时间驱动器是否以“暂停时间”模式启动。
+    ///
+    /// 这个选项主要用于测试场景；正常生产运行时通常保持 `false`。
     start_paused: bool,
 
-    /// The number of worker threads, used by Runtime.
+    /// worker 线程数。
     ///
-    /// Only used when not using the current-thread executor.
+    /// 只对多线程运行时生效。
+    ///
+    /// - `None`：延迟到构建时自动决定，通常等于 CPU 核心数
+    /// - `Some(n)`：显式指定 worker 数量
     worker_threads: Option<usize>,
 
-    /// Cap on thread usage.
+    /// 阻塞线程池允许创建的额外线程上限。
+    ///
+    /// 注意它统计的是 blocking pool，而不是 async worker。
     max_blocking_threads: usize,
 
-    /// Name fn used for threads spawned by the runtime.
+    /// 生成 worker 线程名的函数。
+    ///
+    /// 之所以存成闭包而不是固定字符串，是为了支持：
+    ///
+    /// - 所有线程同名
+    /// - 基于计数器动态生成不同名称
     pub(super) thread_name: ThreadNameFn,
 
-    /// Stack size used for threads spawned by the runtime.
+    /// worker 线程栈大小配置。
+    ///
+    /// `None` 表示交给线程库默认值。
     pub(super) thread_stack_size: Option<usize>,
 
-    /// Callback to run after each thread starts.
+    /// worker 线程启动后执行的回调。
     pub(super) after_start: Option<Callback>,
 
-    /// To run before each worker thread stops
+    /// worker 线程退出前执行的回调。
     pub(super) before_stop: Option<Callback>,
 
-    /// To run before each worker thread is parked.
+    /// worker 线程即将 park（进入空闲）前的回调。
     pub(super) before_park: Option<Callback>,
 
-    /// To run after each thread is unparked.
+    /// worker 线程 unpark（恢复工作）后的回调。
     pub(super) after_unpark: Option<Callback>,
 
-    /// To run before each task is spawned.
+    /// 任务即将 spawn 前的 hook。
     pub(super) before_spawn: Option<TaskCallback>,
 
-    /// To run before each poll
+    /// 任务即将 poll 前的 hook。
     #[cfg(tokio_unstable)]
     pub(super) before_poll: Option<TaskCallback>,
 
-    /// To run after each poll
+    /// 任务 poll 完成后的 hook。
     #[cfg(tokio_unstable)]
     pub(super) after_poll: Option<TaskCallback>,
 
-    /// To run after each task is terminated.
+    /// 任务终止后的 hook。
     pub(super) after_termination: Option<TaskCallback>,
 
-    /// Customizable keep alive timeout for `BlockingPool`
+    /// blocking pool 空闲线程的 keep-alive 时长。
     pub(super) keep_alive: Option<Duration>,
 
-    /// How many ticks before pulling a task from the global/remote queue?
+    /// 多久从全局/远端队列拉一次任务。
     ///
-    /// When `None`, the value is unspecified and behavior details are left to
-    /// the scheduler. Each scheduler flavor could choose to either pick its own
-    /// default value or use some other strategy to decide when to poll from the
-    /// global queue. For example, the multi-threaded scheduler uses a
-    /// self-tuning strategy based on mean task poll times.
+    /// 单位不是时间，而是“调度 tick 次数”。
+    ///
+    /// - `None`：交给具体调度器决定默认策略
+    /// - `Some(v)`：强制使用指定间隔
     pub(super) global_queue_interval: Option<u32>,
 
-    /// How many ticks before yielding to the driver for timer and I/O events?
+    /// 多久回到 driver 处理一次外部事件。
+    ///
+    /// 同样以“调度 tick 次数”为单位，影响任务执行与 I/O/timer 处理的平衡。
     pub(super) event_interval: u32,
 
-    /// When true, the multi-threade scheduler LIFO slot should not be used.
-    ///
-    /// This option should only be exposed as unstable.
+    /// 是否禁用多线程调度器的 LIFO slot 启发式。
     pub(super) disable_lifo_slot: bool,
 
-    /// Specify a random number generator seed to provide deterministic results
+    /// runtime 级随机种子生成器。
+    ///
+    /// 不是直接给单个 worker 用，而是在构建阶段继续派生出子生成器，
+    /// 再分发给 scheduler / runtime 子系统。
     pub(super) seed_generator: RngSeedGenerator,
 
-    /// When true, enables task poll count histogram instrumentation.
+    /// 是否启用 poll 时间直方图统计。
     pub(super) metrics_poll_count_histogram_enable: bool,
 
-    /// Configures the task poll count histogram
+    /// poll 时间直方图构建配置。
     pub(super) metrics_poll_count_histogram: HistogramBuilder,
 
     #[cfg(tokio_unstable)]
     pub(super) unhandled_panic: UnhandledPanic,
 
+    /// 定时器实现 flavor。
+    ///
+    /// 允许在传统实现与实验性实现之间切换。
     timer_flavor: TimerFlavor,
 
-    /// Whether or not to enable eager hand-off for the I/O and time drivers (in
-    /// `tokio_unstable`).
+    /// 是否启用 I/O/time driver 的 eager hand-off。
+    ///
+    /// 仅对多线程运行时有意义。
     enable_eager_driver_handoff: bool,
 }
 
 cfg_unstable! {
-    /// How the runtime should respond to unhandled panics.
+    /// 配置运行时如何响应“未处理的任务 panic”。
     ///
-    /// Instances of `UnhandledPanic` are passed to `Builder::unhandled_panic`
-    /// to configure the runtime behavior when a spawned task panics.
+    /// 这里的“未处理”是指：任务内部发生 panic，且没有被
+    /// [`std::panic::catch_unwind`] 之类的机制截获。
     ///
-    /// See [`Builder::unhandled_panic`] for more details.
+    /// 该枚举会作为 [`Builder::unhandled_panic`] 的参数，
+    /// 决定某个已 spawn 任务 panic 后，运行时整体是继续运行还是立即关闭。
     #[derive(Debug, Clone)]
     #[non_exhaustive]
     pub enum UnhandledPanic {
-        /// The runtime should ignore panics on spawned tasks.
+        /// 忽略任务 panic 对运行时整体的影响。
         ///
-        /// The panic is forwarded to the task's [`JoinHandle`] and all spawned
-        /// tasks continue running normally.
+        /// 具体表现为：
         ///
-        /// This is the default behavior.
+        /// - panic 会通过该任务的 [`JoinHandle`] 暴露给调用方
+        /// - 其他已 spawn 的任务继续正常运行
+        /// - 运行时不会因为某个任务 panic 而整体停机
         ///
-        /// # Examples
+        /// 这是默认行为。
+        ///
+        /// # 示例
         ///
         /// ```
         /// # #[cfg(not(target_family = "wasm"))]
@@ -198,13 +276,17 @@ cfg_unstable! {
         /// [`JoinHandle`]: struct@crate::task::JoinHandle
         Ignore,
 
-        /// The runtime should immediately shutdown if a spawned task panics.
+        /// 某个已 spawn 任务 panic 时，立刻关闭整个运行时。
         ///
-        /// The runtime will immediately shutdown even if the panicked task's
-        /// [`JoinHandle`] is still available. All further spawned tasks will be
-        /// immediately dropped and call to [`Runtime::block_on`] will panic.
+        /// 触发这一策略后：
         ///
-        /// # Examples
+        /// - 即使对应任务的 [`JoinHandle`] 还活着，运行时也会立刻开始关闭
+        /// - 后续再 spawn 的任务会被直接丢弃
+        /// - 对 [`Runtime::block_on`] 的调用也会 panic
+        ///
+        /// 它适合把“任务 panic”视为运行时级致命错误的场景。
+        ///
+        /// # 示例
         ///
         /// ```should_panic
         /// use tokio::runtime::{self, UnhandledPanic};
@@ -236,18 +318,26 @@ pub(crate) type ThreadNameFn = std::sync::Arc<dyn Fn() -> String + Send + Sync +
 
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
+    /// 单线程运行时。
+    ///
+    /// 不会启动 worker 线程池，执行入口主要由调用 `block_on` 的线程承担。
     CurrentThread,
     #[cfg(feature = "rt-multi-thread")]
+    /// 多线程运行时。
+    ///
+    /// 会启动 worker 线程池，并允许任务在 worker 之间迁移或被窃取。
     MultiThread,
 }
 
 impl Builder {
-    /// Returns a new builder with the current thread scheduler selected.
+    /// 返回一个默认配置的 current-thread `Builder`。
     ///
-    /// Configuration methods can be chained on the return value.
+    /// 这里仅仅是“选择 flavor + 写入默认值”，并不会立刻创建运行时。
     ///
-    /// To spawn non-`Send` tasks on the resulting runtime, combine it with a
-    /// [`LocalSet`], or call [`build_local`] to create a [`LocalRuntime`].
+    /// 如果最终要在这个运行时上执行 `!Send` 任务，有两种典型方式：
+    ///
+    /// - 和 [`LocalSet`] 组合使用
+    /// - 直接调用 [`build_local`] 构造 [`LocalRuntime`]
     ///
     /// [`LocalSet`]: crate::task::LocalSet
     /// [`LocalRuntime`]: crate::runtime::LocalRuntime
@@ -255,27 +345,28 @@ impl Builder {
     pub fn new_current_thread() -> Builder {
         #[cfg(loom)]
         const EVENT_INTERVAL: u32 = 4;
-        // The number `61` is fairly arbitrary. I believe this value was copied from golang.
+        // `61` 是 Tokio 当前采用的经验默认值。
+        // 它不是严格推导出来的常数，而是“在调度成本与事件响应之间”的折中。
         #[cfg(not(loom))]
         const EVENT_INTERVAL: u32 = 61;
 
         Builder::new(Kind::CurrentThread, EVENT_INTERVAL)
     }
 
-    /// Returns a new builder with the multi thread scheduler selected.
+    /// 返回一个默认配置的 multi-thread `Builder`。
     ///
-    /// Configuration methods can be chained on the return value.
+    /// 与 `new_current_thread()` 的区别不只是 flavor 不同；
+    /// 后续某些配置项是否有效、某些默认值如何解释，也都随之变化。
     #[cfg(feature = "rt-multi-thread")]
     #[cfg_attr(docsrs, doc(cfg(feature = "rt-multi-thread")))]
     pub fn new_multi_thread() -> Builder {
-        // The number `61` is fairly arbitrary. I believe this value was copied from golang.
+        // 与 current-thread 一样，默认事件间隔使用经验值 61。
         Builder::new(Kind::MultiThread, 61)
     }
 
-    /// Returns a new runtime builder initialized with default configuration
-    /// values.
+    /// 按指定 flavor 和默认参数初始化一个 `Builder`。
     ///
-    /// Configuration methods can be chained on the return value.
+    /// 这是 `new_current_thread()` / `new_multi_thread()` 共用的底层入口。
     pub(crate) fn new(kind: Kind, event_interval: u32) -> Builder {
         Builder {
             kind,
@@ -321,8 +412,7 @@ impl Builder {
 
             keep_alive: None,
 
-            // Defaults for these values depend on the scheduler kind, so we get them
-            // as parameters.
+            // 这几个默认值与 flavor 有关，因此从上层参数传入。
             global_queue_interval: None,
             event_interval,
 
@@ -339,18 +429,25 @@ impl Builder {
 
             timer_flavor: TimerFlavor::Traditional,
 
-            // Eager driver handoff is disabled by default.
+            // eager handoff 默认关闭，避免额外同步开销。
             enable_eager_driver_handoff: false,
         }
     }
 
-    /// Enables both I/O and time drivers.
+    /// 同时启用 I/O 与 time driver。
     ///
-    /// Doing this is a shorthand for calling `enable_io` and `enable_time`
-    /// individually. If additional components are added to Tokio in the future,
-    /// `enable_all` will include these future components.
+    /// 这是一个“面向大多数用户”的快捷方法，本质上相当于把若干 driver 开关一起打开。
     ///
-    /// # Examples
+    /// 当前它等价于按 feature 情况组合调用：
+    ///
+    /// - `enable_io()`
+    /// - `enable_io_uring()`（满足特定 feature/平台条件时）
+    /// - `enable_time()`
+    ///
+    /// 如果 Tokio 未来继续往 runtime 里加入新的资源驱动器，
+    /// `enable_all()` 也会把它们纳入。
+    ///
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -364,6 +461,8 @@ impl Builder {
     /// # }
     /// ```
     pub fn enable_all(&mut self) -> &mut Self {
+        // 注意这里带 `cfg`，也就是说“enable_all”最终真正启用什么，
+        // 仍取决于当前编译 feature 和目标平台。
         #[cfg(any(
             feature = "net",
             all(unix, feature = "process"),
@@ -455,22 +554,34 @@ impl Builder {
         self
     }
 
-    /// Sets the number of worker threads the `Runtime` will use.
+    /// 设置 `Runtime` 使用的 worker 线程数。
     ///
-    /// This can be any number above 0 though it is advised to keep this value
-    /// on the smaller side.
+    /// 对多线程运行时来说，这个值决定“真正负责 poll 异步任务”的 worker 数量；
+    /// 对 `current_thread` 运行时来说，这个设置没有效果。
     ///
-    /// This will override the value read from environment variable `TOKIO_WORKER_THREADS`.
+    /// 取值必须大于 `0`。
     ///
-    /// # Default
+    /// 如果显式调用本方法，它会覆盖环境变量 `TOKIO_WORKER_THREADS`
+    /// 所提供的值。
     ///
-    /// The default value is the number of cores available to the system.
+    /// # 默认值
     ///
-    /// When using the `current_thread` runtime this method has no effect.
+    /// 默认情况下，Tokio 会按系统可用 CPU 核心数决定 worker 数量。
     ///
-    /// # Examples
+    /// # 为什么这个参数重要
     ///
-    /// ## Multi threaded runtime with 4 threads
+    /// 它会影响：
+    ///
+    /// - 能并发执行多少异步任务
+    /// - 本地队列与工作窃取的整体调度形态
+    /// - 线程同步、缓存失效、上下文切换等成本
+    ///
+    /// 线程数并不是越多越好；如果任务粒度很小或同步很频繁，过多 worker
+    /// 反而可能拉低整体吞吐。
+    ///
+    /// # 示例
+    ///
+    /// ## 4 个 worker 的多线程运行时
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -487,7 +598,7 @@ impl Builder {
     /// # }
     /// ```
     ///
-    /// ## Current thread runtime (will only run on the current thread via `Runtime::block_on`)
+    /// ## current-thread 运行时（只会通过 `Runtime::block_on` 在当前线程运行）
     ///
     /// ```
     /// use tokio::runtime;
@@ -512,40 +623,46 @@ impl Builder {
         self
     }
 
-    /// Specifies the limit for additional threads spawned by the Runtime.
+    /// 设置运行时可额外创建的阻塞线程上限。
     ///
-    /// These threads are used for blocking operations like tasks spawned
-    /// through [`spawn_blocking`], this includes but is not limited to:
-    /// - [`fs`] operations
-    /// - dns resolution through [`ToSocketAddrs`]
-    /// - writing to [`Stdout`] or [`Stderr`]
-    /// - reading from [`Stdin`]
+    /// 这些线程主要用于承接无法安全放在异步 worker 上执行的阻塞工作，包括但不限于：
     ///
-    /// Unlike the [`worker_threads`], they are not always active and will exit
-    /// if left idle for too long. You can change this timeout duration with [`thread_keep_alive`].
+    /// - [`spawn_blocking`] 派生的阻塞任务
+    /// - [`fs`] 操作
+    /// - [`ToSocketAddrs`] 触发的 DNS 解析
+    /// - 对 [`Stdout`] / [`Stderr`] 的写入
+    /// - 对 [`Stdin`] 的读取
     ///
-    /// It's recommended to not set this limit too low in order to avoid hanging on operations
-    /// requiring [`spawn_blocking`].
+    /// 它和 [`worker_threads`] 有本质区别：
     ///
-    /// The default value is 512.
+    /// - worker 线程负责异步任务调度，通常长期常驻
+    /// - blocking 线程负责隔离阻塞工作，空闲一段时间后会退出
+    /// - 该空闲回收时长可通过 [`thread_keep_alive`] 调整
     ///
-    /// # Queue Behavior
+    /// 如果把这个值设得太低，依赖 [`spawn_blocking`] 的路径可能长时间排队，
+    /// 表现得像“卡住”。
     ///
-    /// When a blocking task is submitted, it will be inserted into a queue. If available, one of
-    /// the idle threads will be notified to run the task. Otherwise, if the threshold set by this
-    /// method has not been reached, a new thread will be spawned. If no idle thread is available
-    /// and no more threads are allowed to be spawned, the task will remain in the queue until one
-    /// of the busy threads pick it up. Note that since the queue does not apply any backpressure,
-    /// it could potentially grow unbounded.
+    /// 默认值是 `512`。
     ///
-    /// # Panics
+    /// # 队列行为
     ///
-    /// This will panic if `val` is not larger than `0`.
+    /// 当一个阻塞任务提交进来时，大致流程如下：
     ///
-    /// # Upgrading from 0.x
+    /// 1. 任务先进入 blocking queue
+    /// 2. 若存在空闲 blocking 线程，则唤醒其中一个
+    /// 3. 若没有空闲线程但还未达到上限，则创建新线程
+    /// 4. 若既没有空闲线程又达到上限，任务只能继续排队
     ///
-    /// In old versions `max_threads` limited both blocking and worker threads, but the
-    /// current `max_blocking_threads` does not include async worker threads in the count.
+    /// 需要注意，这个队列本身不提供背压，因此理论上可以无限增长。
+    ///
+    /// # Panic 条件
+    ///
+    /// 当 `val == 0` 时会 panic。
+    ///
+    /// # 与 0.x 的差异
+    ///
+    /// 旧版本中的 `max_threads` 同时限制 worker 和 blocking 线程；
+    /// 现在的 `max_blocking_threads` 只统计 blocking 线程，不包含 async worker。
     ///
     /// [`spawn_blocking`]: fn@crate::task::spawn_blocking
     /// [`fs`]: mod@crate::fs
@@ -563,11 +680,13 @@ impl Builder {
         self
     }
 
-    /// Sets name of threads spawned by the `Runtime`'s thread pool.
+    /// 设置运行时线程池中线程的名字。
     ///
-    /// The default name is "tokio-rt-worker".
+    /// 默认名称是 `"tokio-rt-worker"`。
     ///
-    /// # Examples
+    /// 这个名字主要用于调试、监控与 profiling，帮助区分线程职责。
+    ///
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -587,9 +706,11 @@ impl Builder {
         self
     }
 
-    /// Sets the name of the runtime.
+    /// 设置运行时本身的名称。
     ///
-    /// # Examples
+    /// 这不是线程名，而是 runtime 实例级别的逻辑名称。
+    ///
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -603,10 +724,9 @@ impl Builder {
     /// # }
     /// # }
     /// ```
-    /// # Panics
+    /// # Panic 条件
     ///
-    /// This function will panic if an empty value is passed as an argument.
-    ///
+    /// 传入空字符串或全空白字符串时会 panic。
     #[track_caller]
     pub fn name(&mut self, val: impl Into<String>) -> &mut Self {
         let val = val.into();
@@ -615,11 +735,16 @@ impl Builder {
         self
     }
 
-    /// Sets a function used to generate the name of threads spawned by the `Runtime`'s thread pool.
+    /// 设置一个函数，用于动态生成线程池线程名。
     ///
-    /// The default name fn is `|| "tokio-rt-worker".into()`.
+    /// 默认生成函数等价于 `|| "tokio-rt-worker".into()`。
     ///
-    /// # Examples
+    /// 与 [`thread_name`] 的区别在于：
+    ///
+    /// - `thread_name("x")` 适合所有线程同名
+    /// - `thread_name_fn(...)` 适合把编号、角色等信息编码进线程名
+    ///
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -645,15 +770,15 @@ impl Builder {
         self
     }
 
-    /// Sets the stack size (in bytes) for worker threads.
+    /// 设置 worker 线程的栈大小，单位为字节。
     ///
-    /// The actual stack size may be greater than this value if the platform
-    /// specifies minimal stack size.
+    /// 平台可能有自己的最小栈限制，因此实际分配的栈大小可能大于这里设置的值。
     ///
-    /// The default stack size for spawned threads is 2 MiB, though this
-    /// particular stack size is subject to change in the future.
+    /// Tokio 当前默认的线程栈大小大约是 2 MiB，但这是实现细节，未来可能变化。
     ///
-    /// # Examples
+    /// 只有在明确知道线程栈使用模式时，才建议手动调整这个值。
+    ///
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -1041,9 +1166,16 @@ impl Builder {
         self
     }
 
-    /// Creates the configured `Runtime`.
+    /// 按当前配置真正构造一个 `Runtime`。
     ///
-    /// The returned `Runtime` instance is ready to spawn tasks.
+    /// 这一步之后，Builder 里记录的配置才会被转换为真实组件。
+    ///
+    /// 主流程很简单：
+    ///
+    /// - current-thread -> `build_current_thread_runtime()`
+    /// - multi-thread -> `build_threaded_runtime()`
+    ///
+    /// 返回的 `Runtime` 已经具备 spawn 任务的能力。
     ///
     /// # Examples
     ///
@@ -1060,6 +1192,7 @@ impl Builder {
     /// # }
     /// ```
     pub fn build(&mut self) -> io::Result<Runtime> {
+        // `kind` 是 build 阶段的总分流开关。
         match &self.kind {
             Kind::CurrentThread => self.build_current_thread_runtime(),
             #[cfg(feature = "rt-multi-thread")]
@@ -1067,17 +1200,24 @@ impl Builder {
         }
     }
 
-    /// Creates the configured [`LocalRuntime`].
+    /// 按当前配置构造一个 [`LocalRuntime`]。
     ///
-    /// The returned [`LocalRuntime`] instance is ready to spawn tasks.
+    /// `LocalRuntime` 的核心目标是：
     ///
-    /// # Panics
+    /// - 允许运行 `!Send` 任务
+    /// - 保证这些任务始终绑定在当前线程
     ///
-    /// This will panic if the runtime is configured with [`new_multi_thread()`].
+    /// 因此它只能建立在 current-thread flavor 之上。
+    ///
+    /// 返回的 [`LocalRuntime`] 已经可以立即用于 `spawn_local`。
+    ///
+    /// # Panic 条件
+    ///
+    /// 如果当前 Builder 来自 [`new_multi_thread()`]，这里会 panic。
     ///
     /// [`new_multi_thread()`]: Builder::new_multi_thread
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::runtime::{Builder, LocalOptions};
@@ -1092,6 +1232,7 @@ impl Builder {
     /// ```
     #[allow(unused_variables, unreachable_patterns)]
     pub fn build_local(&mut self, options: LocalOptions) -> io::Result<LocalRuntime> {
+        let _ = options;
         match &self.kind {
             Kind::CurrentThread => self.build_current_thread_local_runtime(),
             #[cfg(feature = "rt-multi-thread")]
@@ -1100,7 +1241,13 @@ impl Builder {
     }
 
     fn get_cfg(&self) -> driver::Cfg {
+        // 这里做的是“Builder 配置 -> driver::Cfg”的投影。
+        //
+        // 只有与底层 driver 直接相关的字段才会进入这里；
+        // 线程名、hook、blocking pool 等配置不会出现在 `driver::Cfg` 中。
         driver::Cfg {
+            // 暂停时间只支持 current-thread runtime；
+            // 多线程 runtime 当前不支持这种测试语义。
             enable_pause_time: match self.kind {
                 Kind::CurrentThread => true,
                 #[cfg(feature = "rt-multi-thread")]
@@ -1114,12 +1261,27 @@ impl Builder {
         }
     }
 
-    /// Sets a custom timeout for a thread in the blocking pool.
+    /// 设置 blocking pool 中线程的空闲超时时间。
     ///
-    /// By default, the timeout for a thread is set to 10 seconds. This can
-    /// be overridden using `.thread_keep_alive()`.
+    /// 默认情况下，blocking 线程空闲 10 秒后会退出；
+    /// 这里可以显式覆盖这个默认值。
     ///
-    /// # Example
+    /// 这个参数影响的是：
+    ///
+    /// - 阻塞线程在低负载时多久被回收
+    /// - 负载波动场景下线程的复用程度
+    ///
+    /// 超时更短：
+    ///
+    /// - 空闲时更省线程资源
+    /// - 但负载再次升高时更容易重新建线程
+    ///
+    /// 超时更长：
+    ///
+    /// - 线程更容易复用
+    /// - 但空闲时会保留更多线程
+    ///
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -1138,30 +1300,38 @@ impl Builder {
         self
     }
 
-    /// Sets the number of scheduler ticks after which the scheduler will poll the global
-    /// task queue.
+    /// 设置调度器每隔多少个 tick 去检查一次全局任务队列。
     ///
-    /// A scheduler "tick" roughly corresponds to one `poll` invocation on a task.
+    /// 一个 scheduler tick，大致可以理解为“对某个任务执行一次 poll”。
     ///
-    /// By default the global queue interval is 31 for the current-thread scheduler. Please see
-    /// [the module documentation] for the default behavior of the multi-thread scheduler.
+    /// Tokio 调度器通常同时维护两类队列：
     ///
-    /// Schedulers have a local queue of already-claimed tasks, and a global queue of incoming
-    /// tasks. Setting the interval to a smaller value increases the fairness of the scheduler,
-    /// at the cost of more synchronization overhead. That can be beneficial for prioritizing
-    /// getting started on new work, especially if tasks frequently yield rather than complete
-    /// or await on further I/O. Setting the interval to `1` will prioritize the global queue and
-    /// tasks from the local queue will be executed only if the global queue is empty.
-    /// Conversely, a higher value prioritizes existing work, and is a good choice when most
-    /// tasks quickly complete polling.
+    /// - **本地队列**：当前 worker 已经拿到手的任务
+    /// - **全局/远端队列**：新注入、跨线程提交或等待被领取的任务
+    ///
+    /// 该参数控制的是：
+    ///
+    /// - 调度器是更偏向先把本地现有工作做下去
+    /// - 还是更频繁地回头检查有没有新的外部任务
+    ///
+    /// 调整方向通常是：
+    ///
+    /// - 值更小：公平性更好，新任务启动更快，但同步成本更高
+    /// - 值更大：更偏向当前已在执行路径上的任务，吞吐可能更好，但新任务响应更慢
+    ///
+    /// 当值为 `1` 时，几乎意味着优先检查全局队列；只有全局队列为空时，
+    /// 本地队列里的任务才会继续执行。
+    ///
+    /// current-thread 调度器默认使用 `31`。多线程调度器的默认行为更复杂，
+    /// 见 [模块文档]。
     ///
     /// [the module documentation]: crate::runtime#multi-threaded-runtime-behavior-at-the-time-of-writing
     ///
-    /// # Panics
+    /// # Panic 条件
     ///
-    /// This function will panic if 0 is passed as an argument.
+    /// 传入 `0` 会 panic。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -1181,28 +1351,35 @@ impl Builder {
         self
     }
 
-    /// Sets the number of scheduler ticks after which the scheduler will poll for
-    /// external events (timers, I/O, and so on).
+    /// 设置调度器每隔多少个 tick 去处理一次外部事件。
     ///
-    /// A scheduler "tick" roughly corresponds to one `poll` invocation on a task.
+    /// 这里的外部事件包括：
     ///
-    /// By default, the event interval is `61` for all scheduler types.
+    /// - timer
+    /// - I/O
+    /// - 其他依赖 driver 的唤醒源
     ///
-    /// Setting the event interval determines the effective "priority" of delivering
-    /// these external events (which may wake up additional tasks), compared to
-    /// executing tasks that are currently ready to run. A smaller value is useful
-    /// when tasks frequently spend a long time in polling, or infrequently yield,
-    /// which can result in overly long delays picking up I/O events. Conversely,
-    /// picking up new events requires extra synchronization and syscall overhead,
-    /// so if tasks generally complete their polling quickly, a higher event interval
-    /// will minimize that overhead while still keeping the scheduler responsive to
-    /// events.
+    /// 一个 tick 大致对应一次任务 poll。
     ///
-    /// # Panics
+    /// 该参数决定：
     ///
-    /// This function will panic if 0 is passed as an argument.
+    /// - 当前 ready 的任务可以连续跑多久
+    /// - 调度器多久主动回到 driver 处理一次新事件
     ///
-    /// # Examples
+    /// 默认值对所有调度器都是 `61`。
+    ///
+    /// 调整方向通常是：
+    ///
+    /// - 值更小：I/O/timer 响应更积极，但同步与 syscall 开销更高
+    /// - 值更大：更偏向先跑完现有 ready 任务，但外部事件可能更晚才被拾取
+    ///
+    /// 如果任务 poll 经常很长、而且不常主动 yield，适当减小它通常更有帮助。
+    ///
+    /// # Panic 条件
+    ///
+    /// 传入 `0` 会 panic。
+    ///
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -1636,6 +1813,10 @@ impl Builder {
     fn build_current_thread_runtime(&mut self) -> io::Result<Runtime> {
         use crate::runtime::runtime::Scheduler;
 
+        // current-thread runtime 的构造被拆成两层：
+        // 1. `build_current_thread_runtime_components`
+        //    负责把子系统分别建好
+        // 2. 这里负责把它们封装成最终的 `Runtime`
         let (scheduler, handle, blocking_pool) =
             self.build_current_thread_runtime_components(None)?;
 
@@ -1649,11 +1830,15 @@ impl Builder {
     fn build_current_thread_local_runtime(&mut self) -> io::Result<LocalRuntime> {
         use crate::runtime::local_runtime::LocalRuntimeScheduler;
 
+        // `LocalRuntime` 必须明确知道“自己绑定的是哪条线程”，
+        // 因为后续要保证 `!Send` 任务不会跨线程执行。
         let tid = std::thread::current().id();
 
         let (scheduler, handle, blocking_pool) =
             self.build_current_thread_runtime_components(Some(tid))?;
 
+        // 与普通 `Runtime` 的差别，主要体现在这里封装的是
+        // `LocalRuntimeScheduler`，而不是 `runtime::Scheduler`。
         Ok(LocalRuntime::from_parts(
             LocalRuntimeScheduler::CurrentThread(scheduler),
             handle,
@@ -1668,22 +1853,33 @@ impl Builder {
         use crate::runtime::scheduler;
         use crate::runtime::Config;
 
+        // `local_tid: Option<ThreadId>`
+        // - `None`：构造普通 current-thread runtime
+        // - `Some(tid)`：构造 `LocalRuntime`，并把本地任务所有权绑定到该线程
+        //
+        // 步骤 1：先生成 driver 配置。
         let mut cfg = self.get_cfg();
+        // current-thread 路径当前固定使用传统 timer 实现。
         cfg.timer_flavor = TimerFlavor::Traditional;
+
+        // 步骤 2：创建底层 driver 与其 handle。
         let (driver, driver_handle) = driver::Driver::new(cfg)?;
 
-        // Blocking pool
+        // 步骤 3：创建 blocking pool。
         let blocking_pool = blocking::create_blocking_pool(self, self.max_blocking_threads);
         let blocking_spawner = blocking_pool.spawner().clone();
 
-        // Generate a rng seed for this runtime.
+        // 步骤 4：从 Builder 的种子生成器中再拆出两个子生成器。
+        //
+        // 之所以拆两个，是因为 scheduler/runtime 内部不同子系统要各自持有独立序列，
+        // 这样既保持可复现性，也避免所有随机决策共享同一个状态机。
         let seed_generator_1 = self.seed_generator.next_generator();
         let seed_generator_2 = self.seed_generator.next_generator();
 
-        // And now put a single-threaded scheduler on top of the timer. When
-        // there are no futures ready to do something, it'll let the timer or
-        // the reactor to generate some new stimuli for the futures to continue
-        // in their life.
+        // 步骤 5：创建 current-thread 调度器。
+        //
+        // 当没有任务 ready 时，这个调度器会回到底层 driver，
+        // 等待 I/O / timer 产生新的唤醒事件。
         let (scheduler, handle) = CurrentThread::new(
             driver,
             driver_handle,
@@ -1703,9 +1899,8 @@ impl Builder {
                 #[cfg(tokio_unstable)]
                 unhandled_panic: self.unhandled_panic.clone(),
                 disable_lifo_slot: self.disable_lifo_slot,
-                // This setting never makes sense for a current thread runtime,
-                // as it only configures how the I/O driver is stolen across
-                // workers.
+                // eager handoff 只描述“多个 worker 如何转移 driver 所有权”。
+                // current-thread 根本不存在多个 worker，因此这里强制关闭。
                 enable_eager_driver_handoff: false,
                 seed_generator: seed_generator_1,
                 metrics_poll_count_histogram: self.metrics_poll_count_histogram_builder(),
@@ -1714,6 +1909,8 @@ impl Builder {
             self.name.clone(),
         );
 
+        // 步骤 6：把 scheduler 返回的内部 handle 再包装成
+        // 对外公开的 `runtime::Handle`。
         let handle = Handle {
             inner: scheduler::Handle::CurrentThread(handle),
         };
@@ -1722,6 +1919,8 @@ impl Builder {
     }
 
     fn metrics_poll_count_histogram_builder(&self) -> Option<HistogramBuilder> {
+        // 只有显式开启 metrics 时，才把 histogram 配置真正传下去；
+        // 否则直接返回 None，避免无谓的统计开销。
         if self.metrics_poll_count_histogram_enable {
             Some(self.metrics_poll_count_histogram.clone())
         } else {
@@ -1856,19 +2055,30 @@ cfg_rt_multi_thread! {
             use crate::runtime::{Config, runtime::Scheduler};
             use crate::runtime::scheduler::{self, MultiThread};
 
+            // `worker_threads` 是最终真正用于创建 worker 池的数量。
+            // 若用户未手动指定，则退回到“按 CPU 核心数决定”的默认策略。
             let worker_threads = self.worker_threads.unwrap_or_else(num_cpus);
 
+            // 步骤 1：创建多线程运行时共用的底层 driver。
             let (driver, driver_handle) = driver::Driver::new(self.get_cfg())?;
 
-            // Create the blocking pool
+            // 步骤 2：创建 blocking pool。
+            //
+            // 这里上限使用：
+            //   max_blocking_threads + worker_threads
+            // 是因为 builder 语义里“blocking 线程预算”与 async worker 数量是分开理解的。
             let blocking_pool =
                 blocking::create_blocking_pool(self, self.max_blocking_threads + worker_threads);
             let blocking_spawner = blocking_pool.spawner().clone();
 
-            // Generate a rng seed for this runtime.
+            // 步骤 3：为不同子系统派生独立 RNG。
+            //
+            // 这样既能保证在固定 seed 下具备可重复性，
+            // 又不会让多个子系统共享同一个随机序列状态。
             let seed_generator_1 = self.seed_generator.next_generator();
             let seed_generator_2 = self.seed_generator.next_generator();
 
+            // 步骤 4：构造多线程调度器。
             let (scheduler, handle, launch) = MultiThread::new(
                 worker_threads,
                 driver,
@@ -1897,9 +2107,13 @@ cfg_rt_multi_thread! {
                 self.name.clone(),
             );
 
+            // 步骤 5：包装成对外公开的 Handle。
             let handle = Handle { inner: scheduler::Handle::MultiThread(handle) };
 
-            // Spawn the thread pool workers
+            // 步骤 6：先 enter，再真正拉起 worker 线程池。
+            //
+            // 这样 worker 在启动和初始化时需要访问“当前 runtime 上下文”时，
+            // 可以拿到正确的 handle。
             let _enter = handle.enter();
             launch.launch();
 

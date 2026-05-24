@@ -1,56 +1,66 @@
-//! Timer state structures.
+//! 定时器条目的状态结构。
 //!
-//! This module contains the heart of the intrusive timer implementation, and as
-//! such the structures inside are full of tricky concurrency and unsafe code.
+//! 这个模块是 Tokio intrusive timer 实现的核心。它同时面向两侧：
 //!
-//! # Ground rules
+//! - future/调用者一侧：通过 [`TimerEntry`] 持有并操作一个定时器。
+//! - driver 一侧：通过原始句柄把定时器挂入时间轮、摘下、触发完成。
 //!
-//! The heart of the timer implementation here is the [`TimerShared`] structure,
-//! shared between the [`TimerEntry`] and the driver. Generally, we permit access
-//! to [`TimerShared`] ONLY via either 1) a mutable reference to [`TimerEntry`] or
-//! 2) a held driver lock.
+//! 正因为同一块内存会被这两侧共同操作，这里包含大量并发约束、原子状态机和少量
+//! `unsafe` 代码。
 //!
-//! It follows from this that any changes made while holding BOTH 1 and 2 will
-//! be reliably visible, regardless of ordering. This is because of the `acq/rel`
-//! fences on the driver lock ensuring ordering with 2, and rust mutable
-//! reference rules for 1 (a mutable reference to an object can't be passed
-//! between threads without an `acq/rel` barrier, and same-thread we have local
-//! happens-before ordering).
+//! # 基本约束
 //!
-//! # State field
+//! 最核心的共享对象是 [`TimerShared`]。它理论上只能在两种上下文中被访问：
 //!
-//! Each timer has a state field associated with it. This field contains either
-//! the current scheduled time, or a special flag value indicating its state.
-//! This state can either indicate that the timer is on the 'pending' queue (and
-//! thus will be fired with an `Ok(())` result soon) or that it has already been
-//! fired/deregistered.
+//! 1. 持有 [`TimerEntry`] 的可变引用。
+//! 2. 持有时间驱动的锁。
 //!
-//! This single state field allows for code that is firing the timer to
-//! synchronize with any racing `reset` calls reliably.
+//! 这条约束非常重要，因为它决定了可见性模型：
 //!
-//! # Registered vs true timeouts
+//! - 只要拿着 driver 锁，driver 侧就能安全地读写内部链表和状态。
+//! - 只要拿着 `&mut TimerEntry`，调用者侧就拥有对该条目的独占逻辑控制权。
+//! - 同时满足两者时，调用者就可以安全地把“所有权”在前端和 driver 之间转移。
 //!
-//! To allow for the use case of a timeout that is periodically reset before
-//! expiration to be as lightweight as possible, we support optimistically
-//! lock-free timer resets, in the case where a timer is rescheduled to a later
-//! point than it was originally scheduled for.
+//! 换句话说，这里的“所有权”不是靠 Rust 类型系统完整编码出来的，而是靠
+//! `&mut TimerEntry`、driver 锁、原子状态三者共同维持。
 //!
-//! This is accomplished by lazily rescheduling timers. That is, we update the
-//! state field with the true expiration of the timer from the holder of
-//! the [`TimerEntry`]. When the driver services timers (ie, whenever it's
-//! walking lists of timers), it checks this "true when" value, and reschedules
-//! based on it.
+//! # 单一状态字段
 //!
-//! We do, however, also need to track what the expiration time was when we
-//! originally registered the timer; this is used to locate the right linked
-//! list when the timer is being cancelled.
-//! This is referred to as the `registered_when` internally.
+//! 每个定时器都带有一个 `state` 字段。它既可以存“真正的过期 tick”，也可以存若干
+//! 特殊值，表示：
 //!
-//! There is of course a race condition between timer reset and timer
-//! expiration. If the driver fails to observe the updated expiration time, it
-//! could trigger expiration of the timer too early. However, because
-//! [`mark_pending`][mark_pending] performs a compare-and-swap, it will identify this race and
-//! refuse to mark the timer as pending.
+//! - 已进入待触发队列；
+//! - 已经完成/注销。
+//!
+//! 把这些状态都压缩进同一个原子字段，有两个直接好处：
+//!
+//! - `reset` 与 `fire` 可以通过 CAS 在同一个位置同步，避免多字段协议失配。
+//! - 调用者可以在“仅修改过期时间”的轻量路径上尝试无锁延后定时器。
+//!
+//! # registered_when 与 true_when
+//!
+//! 这个实现里要区分两个“到期时间”：
+//!
+//! - `true_when`：当前逻辑上真正生效的截止时间，保存在 `state` 中。
+//! - `registered_when`：这个条目最近一次被挂进时间轮时使用的时间。
+//!
+//! 之所以要分离，是为了优化“不断把超时向后延”的场景。调用者可以先仅更新
+//! `true_when`，暂时不立刻重排时间轮；等 driver 之后真正扫描到这个条目时，再根据
+//! 最新 `true_when` 懒惰地修正位置。
+//!
+//! `registered_when` 仍然必不可少，因为取消或摘链时，driver 需要知道这个条目目前
+//! 处在时间轮的哪一层、哪个槽位上。
+//!
+//! # reset 与触发竞争
+//!
+//! `reset` 与过期触发天然存在竞争：调用者可能刚把 deadline 向后延，driver 就恰好
+//! 扫描到了旧位置。这里的关键保护点是 [`mark_pending`][mark_pending]：
+//!
+//! - driver 在真正把条目标成“待触发”之前，会对 `state` 做 CAS。
+//! - 如果调用者已经把 `true_when` 改成了更晚的时间，CAS 会失败。
+//! - driver 随后会看到新的截止时间，并把条目重新安排到合适位置，而不是错误地提前触发。
+//!
+//! 也就是说，Tokio 允许“旧槽位里仍残留旧注册”，但不允许“旧注册把新 deadline 误触发”。
 //!
 //! [mark_pending]: TimerHandle::mark_pending
 
@@ -72,32 +82,37 @@ type TimerResult = Result<(), crate::time::error::Error>;
 pub(in crate::runtime::time) const STATE_DEREGISTERED: u64 = u64::MAX;
 const STATE_PENDING_FIRE: u64 = STATE_DEREGISTERED - 1;
 const STATE_MIN_VALUE: u64 = STATE_PENDING_FIRE;
-/// The largest safe integer to use for ticks.
+/// 可安全作为普通 tick 使用的最大整数值。
 ///
-/// This value should be updated if any other signal values are added above.
+/// 再往上的值会被保留给状态哨兵，例如“待触发”“已注销”等特殊状态。
 pub(super) const MAX_SAFE_MILLIS_DURATION: u64 = STATE_MIN_VALUE - 1;
 
-/// This structure holds the current shared state of the timer - its scheduled
-/// time (if registered), or otherwise the result of the timer completing, as
-/// well as the registered waker.
+/// 定时器最核心的共享状态单元。
 ///
-/// Generally, the `StateCell` is only permitted to be accessed from two contexts:
-/// Either a thread holding the corresponding `&mut TimerEntry`, or a thread
-/// holding the timer driver lock. The write actions on the `StateCell` amount to
-/// passing "ownership" of the `StateCell` between these contexts; moving a timer
-/// from the `TimerEntry` to the driver requires _both_ holding the `&mut
-/// TimerEntry` and the driver lock, while moving it back (firing the timer)
-/// requires only the driver lock.
+/// 它同时承载三类信息：
+///
+/// - 定时器当前真正的过期时间；
+/// - 若已完成，poll 应返回的结果；
+/// - 当前注册的 waker。
+///
+/// 对它的访问必须满足前面提到的两类上下文之一：
+///
+/// - 持有 `&mut TimerEntry`
+/// - 持有 driver 锁
+///
+/// 从语义上看，`StateCell` 就是定时器“前端逻辑所有权”和“driver 调度所有权”的交界处。
 pub(super) struct StateCell {
-    /// Holds either the scheduled expiration time for this timer, or (if the
-    /// timer has been fired and is unregistered), `u64::MAX`.
+    /// 存放当前状态：
+    ///
+    /// - 普通值：真正的过期 tick
+    /// - `STATE_PENDING_FIRE`：已从时间轮摘下，等待真正触发
+    /// - `STATE_DEREGISTERED`：已完成或已注销
     state: AtomicU64,
-    /// If the timer is fired (an Acquire order read on state shows
-    /// `u64::MAX`), holds the result that should be returned from
-    /// polling the timer. Otherwise, the contents are unspecified and reading
-    /// without holding the driver lock is undefined behavior.
+    /// 当 `state` 已进入终态时，这里保存 `poll` 应返回的结果。
+    ///
+    /// 若定时器尚未完成，这里的内容对无锁读者没有定义，不能脱离协议随意读取。
     result: UnsafeCell<TimerResult>,
-    /// The currently-registered waker
+    /// 最近一次 `poll` 注册的 waker。
     waker: AtomicWaker,
 }
 
@@ -126,7 +141,7 @@ impl StateCell {
         self.state.load(Ordering::Relaxed) == STATE_PENDING_FIRE
     }
 
-    /// Returns the current expiration time, or None if not currently scheduled.
+    /// 读取当前真正的过期时间；如果已经注销则返回 `None`。
     fn when(&self) -> Option<u64> {
         let cur_state = self.state.load(Ordering::Relaxed);
 
@@ -137,12 +152,16 @@ impl StateCell {
         }
     }
 
-    /// If the timer is completed, returns the result of the timer. Otherwise,
-    /// returns None and registers the waker.
+    /// 轮询定时器状态。
+    ///
+    /// 流程分成两步：
+    ///
+    /// 1. 先注册当前 waker。
+    /// 2. 再读取状态，判断是否已经完成。
+    ///
+    /// 先注册再读取可以保证：要么 `fire` 看见最新 waker，要么当前线程看见已完成状态，
+    /// 要么两者都发生，但不会遗漏唤醒。
     fn poll(&self, waker: &Waker) -> Poll<TimerResult> {
-        // We must register first. This ensures that either `fire` will
-        // observe the new waker, or we will observe a racing fire to have set
-        // the state, or both.
         self.waker.register_by_ref(waker);
 
         self.read_state()
@@ -152,32 +171,27 @@ impl StateCell {
         let cur_state = self.state.load(Ordering::Acquire);
 
         if cur_state == STATE_DEREGISTERED {
-            // SAFETY: The driver has fired this timer; this involves writing
-            // the result, and then writing (with release ordering) the state
-            // field.
+            // SAFETY:
+            // driver 在触发时会先写 `result`，再以 Release 顺序写入终态；
+            // 这里用 Acquire 读取终态后，可以安全看见对应结果。
             Poll::Ready(unsafe { self.result.with(|p| *p) })
         } else {
             Poll::Pending
         }
     }
 
-    /// Marks this timer as being moved to the pending list, if its scheduled
-    /// time is not after `not_after`.
+    /// 尝试把条目标记为“待触发”。
     ///
-    /// If the timer is scheduled for a time after `not_after`, returns an Err
-    /// containing the current scheduled time.
+    /// 只有当当前真正的过期时间不晚于 `not_after` 时，这个状态切换才允许成功。
+    /// 如果发现条目已经被延后到更晚时间，就返回当前时间，让上层重新安排行为。
     ///
     /// SAFETY: Must hold the driver lock.
     unsafe fn mark_pending(&self, not_after: u64) -> Result<(), u64> {
-        // Quick initial debug check to see if the timer is already fired. Since
-        // firing the timer can only happen with the driver lock held, we know
-        // we shouldn't be able to "miss" a transition to a fired state, even
-        // with relaxed ordering.
+        // 先做一次轻量读取。由于触发只能在持有 driver 锁时发生，而这里同样要求持锁，
+        // 因此不会错过“已经终态”的转换。
         let mut cur_state = self.state.load(Ordering::Relaxed);
 
         loop {
-            // improve the error message for things like
-            // https://github.com/tokio-rs/tokio/issues/3675
             assert!(
                 cur_state < STATE_MIN_VALUE,
                 "mark_pending called when the timer entry is in an invalid state"
@@ -199,30 +213,24 @@ impl StateCell {
         }
     }
 
-    /// Fires the timer, setting the result to the provided result.
+    /// 触发定时器并写入完成结果。
     ///
-    /// Returns:
-    /// * `Some(waker)` - if fired and a waker needs to be invoked once the
-    ///   driver lock is released
-    /// * `None` - if fired and a waker does not need to be invoked, or if
-    ///   already fired
+    /// 返回值含义：
+    ///
+    /// - `Some(waker)`：状态成功进入终态，且需要在释放 driver 锁后唤醒该 waker。
+    /// - `None`：要么没有 waker，要么条目先前已经进入终态。
     ///
     /// SAFETY: The driver lock must be held.
     unsafe fn fire(&self, result: TimerResult) -> Option<Waker> {
-        // Quick initial check to see if the timer is already fired. Since
-        // firing the timer can only happen with the driver lock held, we know
-        // we shouldn't be able to "miss" a transition to a fired state, even
-        // with relaxed ordering.
+        // 同样先做一次快速检查；在持锁前提下，这里不会与另一个真正的 `fire` 并发。
         let cur_state = self.state.load(Ordering::Relaxed);
         if cur_state == STATE_DEREGISTERED {
             return None;
         }
 
-        // SAFETY: We assume the driver lock is held and the timer is not
-        // fired, so only the driver is accessing this field.
-        //
-        // We perform a release-ordered store to state below, to ensure this
-        // write is visible before the state update is visible.
+        // SAFETY:
+        // 当前持有 driver 锁，且条目尚未终态，所以这里对 `result` 的写入只会由
+        // driver 独占执行。随后会以 Release 顺序写 `state`，保证结果先于终态可见。
         unsafe { self.result.with_mut(|p| *p = result) };
 
         self.state.store(STATE_DEREGISTERED, Ordering::Release);
@@ -230,25 +238,26 @@ impl StateCell {
         self.waker.take_waker()
     }
 
-    /// Marks the timer as registered (poll will return None) and sets the
-    /// expiration time.
+    /// 把状态设置为“已注册且截止时间为 `timestamp`”。
     ///
-    /// While this function is memory-safe, it should only be called from a
-    /// context holding both `&mut TimerEntry` and the driver lock.
+    /// 它本身不操作时间轮，只负责更新状态字段，因此通常用于“已经决定好要注册/
+    /// 重注册，只差把共享状态切换过去”的时刻。
     fn set_expiration(&self, timestamp: u64) {
         debug_assert!(timestamp < STATE_MIN_VALUE);
 
-        // We can use relaxed ordering because we hold the driver lock and will
-        // fence when we release the lock.
+        // 当前持有 driver 锁，释放锁时会形成同步边界，因此这里用 Relaxed 足够。
         self.state.store(timestamp, Ordering::Relaxed);
     }
 
-    /// Attempts to adjust the timer to a new timestamp.
+    /// 尝试把定时器延后到新的过期时间。
     ///
-    /// If the timer has already been fired, is pending firing, or the new
-    /// timestamp is earlier than the old timestamp, (or occasionally
-    /// spuriously) returns Err without changing the timer's state. In this
-    /// case, the timer must be deregistered and re-registered.
+    /// 这里只支持“向后延”，不支持“提前”：
+    ///
+    /// - 若新时间早于旧时间，返回 `Err`；
+    /// - 若条目已待触发或已终态，也返回 `Err`；
+    /// - CAS 失败时也可能保守返回 `Err`，交给上层走更重的摘链+重注册路径。
+    ///
+    /// 这样设计的目的是让最常见的“超时被不断续期”场景尽量走无锁快路径。
     fn extend_expiration(&self, new_timestamp: u64) -> Result<(), ()> {
         let mut prior = self.state.load(Ordering::Relaxed);
         loop {
@@ -268,37 +277,33 @@ impl StateCell {
         }
     }
 
-    /// Returns true if the state of this timer indicates that the timer might
-    /// be registered with the driver. This check is performed with relaxed
-    /// ordering, but is conservative - if it returns false, the timer is
-    /// definitely _not_ registered.
+    /// 保守判断这个条目是否“可能仍注册在 driver 中”。
+    ///
+    /// 返回 `false` 时可以确定未注册；返回 `true` 时只表示“仍可能注册”，调用方若要
+    /// 做释放或摘链，仍需要进入 driver 锁下做最终确认。
     pub(super) fn might_be_registered(&self) -> bool {
         self.state.load(Ordering::Relaxed) != STATE_DEREGISTERED
     }
 }
 
 pin_project! {
-    // A timer entry.
+    // 单个定时器在调用者侧持有的入口对象。
     //
-    // This is the handle to a timer that is controlled by the requester of the
-    // timer. As this participates in intrusive data structures, it must be pinned
-    // before polling.
+    // 由于内部会把 `TimerShared` 挂进 intrusive 链表，内存地址必须稳定，因此在
+    // 第一次真正注册并参与轮询之前必须先 pin。
     #[derive(Debug)]
     pub(crate) struct TimerEntry {
-        // Arc reference to the runtime handle. We can only free the driver after
-        // deregistering everything from their respective timer wheels.
+        // 指向 runtime 调度句柄。定时器 drop 时需要回到对应 driver 把自己摘掉，
+        // 因此这里必须持有对 runtime 的引用。
         driver: scheduler::Handle,
-        // Shared inner structure; this is part of an intrusive linked list, and
-        // therefore other references can exist to it while mutable references to
-        // Entry exist.
-        //
-        // This is manipulated only under the inner mutex.
+        // 与 driver 共享的核心状态。它会被时间轮以 intrusive 方式持有，因此即便
+        // `TimerEntry` 本身拿着可变引用，也可能仍有来自 driver 的原始指针指向它。
         #[pin]
         inner: Option<TimerShared>,
-        // Deadline for the timer. This is used to register on the first
-        // poll, as we can't register prior to being pinned.
+        // 逻辑 deadline。之所以先单独存这里，是因为对象在被 pin 之前不能安全地
+        // 注册进时间轮，所以第一次 poll 时才会真正落到 driver 里。
         deadline: Instant,
-        // Whether the deadline has been registered.
+        // 记录这个 `TimerEntry` 是否已经尝试注册到时间轮。
         registered: bool,
     }
 
@@ -312,16 +317,13 @@ pin_project! {
 unsafe impl Send for TimerEntry {}
 unsafe impl Sync for TimerEntry {}
 
-/// An `TimerHandle` is the (non-enforced) "unique" pointer from the driver to the
-/// timer entry. Generally, at most one `TimerHandle` exists for a timer at a time
-/// (enforced by the timer state machine).
+/// driver 一侧持有的定时器原始句柄。
 ///
-/// SAFETY: An `TimerHandle` is essentially a raw pointer, and the usual caveats
-/// of pointer safety apply. In particular, `TimerHandle` does not itself enforce
-/// that the timer does still exist; however, normally an `TimerHandle` is created
-/// immediately before registering the timer, and is consumed when firing the
-/// timer, to help minimize mistakes. Still, because `TimerHandle` cannot enforce
-/// memory safety, all operations are unsafe.
+/// 它本质上只是指向 [`TimerShared`] 的非空裸指针，类型层面并不真正保证唯一性，
+/// “通常只有一个活跃句柄”这件事是靠状态机和调用协议维持的。
+///
+/// 之所以仍然单独包一层类型，是为了把所有“只有 driver 持锁时才能做的事情”集中到
+/// 这里，减少裸指针操作在代码中的扩散范围。
 #[derive(Debug)]
 pub(crate) struct TimerHandle {
     inner: NonNull<TimerShared>,
@@ -329,31 +331,26 @@ pub(crate) struct TimerHandle {
 
 pub(super) type EntryList = crate::util::linked_list::LinkedList<TimerShared, TimerShared>;
 
-/// The shared state structure of a timer. This structure is shared between the
-/// frontend (`Entry`) and driver backend.
+/// 定时器的共享内部状态。
 ///
-/// Note that this structure is located inside the `TimerEntry` structure.
+/// 它物理上存放在 [`TimerEntry`] 内部，但逻辑上同时被调用者侧和 driver 侧访问，因此
+/// 是整个 timer 实现里最需要小心维护生命周期和并发协议的部分。
 pub(crate) struct TimerShared {
-    /// A link within the doubly-linked list of timers on a particular level and
-    /// slot. Valid only if state is equal to Registered.
+    /// intrusive 双向链表指针。
     ///
-    /// Only accessed under the entry lock.
+    /// 当条目被挂入时间轮某一层某一槽位时，driver 就靠它把条目串进对应链表。
     pointers: linked_list::Pointers<TimerShared>,
 
-    /// The time when the [`TimerEntry`] was registered into the Wheel,
-    /// [`STATE_DEREGISTERED`] means it is not registered.
+    /// 条目最近一次被注册进时间轮时使用的 tick。
     ///
-    /// Generally owned by the driver, but is accessed by the entry when not
-    /// registered.
+    /// 如果等于 [`STATE_DEREGISTERED`]，表示当前不在任何时间轮链表中。
     ///
-    /// We use relaxed ordering for both loading and storing since this value
-    /// is only accessed either when holding the driver lock or through mutable
-    /// references to [`TimerEntry`].
+    /// 它与 `state` 中的“真正过期时间”不同，这里记录的是“当前链表定位所依据的旧值”。
     registered_when: AtomicU64,
 
-    /// Current state. This records whether the timer entry is currently under
-    /// the ownership of the driver, and if not, its current state (not
-    /// complete, fired, error, etc).
+    /// 真正的定时器状态机。
+    ///
+    /// 它决定条目当前是否仍由 driver 管理，以及完成后 `poll` 应看到什么结果。
     state: StateCell,
 
     _p: PhantomPinned,
@@ -392,17 +389,17 @@ impl TimerShared {
         }
     }
 
-    /// Gets the cached time-of-expiration value.
+    /// 读取缓存的注册时间。
+    ///
+    /// 这个值表示“当前时间轮是按哪个 tick 把它挂进去的”，不一定等于真正 deadline。
     pub(super) fn registered_when(&self) -> u64 {
-        // Cached-when is only accessed under the driver lock, so we can use relaxed
+        // 这里只会在持有 driver 锁时访问，因此 Relaxed 足够。
         self.registered_when.load(Ordering::Relaxed)
     }
 
-    /// Gets the true time-of-expiration value, and copies it into the cached
-    /// time-of-expiration value.
+    /// 读取真正 deadline，并把它同步回 `registered_when`。
     ///
-    /// SAFETY: Must be called with the driver lock held, and when this entry is
-    /// not in any timer wheel lists.
+    /// 这通常发生在条目已脱离链表、driver 准备依据最新 deadline 重新安排行为时。
     pub(super) unsafe fn sync_when(&self) -> u64 {
         let true_when = self.true_when();
 
@@ -411,45 +408,39 @@ impl TimerShared {
         true_when
     }
 
-    /// Sets the cached time-of-expiration value.
+    /// 直接写入缓存的注册时间。
     ///
-    /// SAFETY: Must be called with the driver lock held, and when this entry is
-    /// not in any timer wheel lists.
+    /// 调用方通常已经知道条目当前不在任何时间轮链表中，只需要修正 driver 侧缓存。
     unsafe fn set_registered_when(&self, when: u64) {
         self.registered_when.store(when, Ordering::Relaxed);
     }
 
-    /// Returns the true time-of-expiration value, with relaxed memory ordering.
+    /// 返回真正生效的 deadline tick。
     pub(super) fn true_when(&self) -> u64 {
         self.state.when().expect("Timer already fired")
     }
 
-    /// Sets the true time-of-expiration value, even if it is less than the
-    /// current expiration or the timer is deregistered.
+    /// 强制覆盖真正 deadline，即便它比当前值更早也照样生效。
     ///
-    /// SAFETY: Must only be called with the driver lock held and the entry not
-    /// in the timer wheel.
+    /// 这是重注册等慢路径用的底层接口，不做“只能延后”的语义限制。
     pub(super) unsafe fn set_expiration(&self, t: u64) {
         self.state.set_expiration(t);
         self.registered_when.store(t, Ordering::Relaxed);
     }
 
-    /// Sets the true time-of-expiration only if it is after the current.
+    /// 仅在新 tick 晚于旧 tick 时尝试延后真正 deadline。
     pub(super) fn extend_expiration(&self, t: u64) -> Result<(), ()> {
         self.state.extend_expiration(t)
     }
 
-    /// Returns a `TimerHandle` for this timer.
+    /// 为当前条目创建一个供 driver 侧使用的原始句柄。
     pub(super) fn handle(&self) -> TimerHandle {
         TimerHandle {
             inner: NonNull::from(self),
         }
     }
 
-    /// Returns true if the state of this timer indicates that the timer might
-    /// be registered with the driver. This check is performed with relaxed
-    /// ordering, but is conservative - if it returns false, the timer is
-    /// definitely _not_ registered.
+    /// 保守判断这个条目是否可能仍被 driver 持有。
     pub(super) fn might_be_registered(&self) -> bool {
         self.state.might_be_registered()
     }
@@ -480,7 +471,8 @@ unsafe impl linked_list::Link for TimerShared {
 impl TimerEntry {
     #[track_caller]
     pub(crate) fn new(handle: scheduler::Handle, deadline: Instant) -> Self {
-        // Panic if the time driver is not enabled
+        // 若当前 runtime 没有启用时间驱动，这里直接 panic，避免创建一个永远不会
+        // 被推进的定时器对象。
         let _ = handle.driver().time();
 
         Self {
@@ -511,60 +503,36 @@ impl TimerEntry {
             return false;
         };
 
-        // Is this timer still in the timer wheel?
+        // 当前是否已经不在时间轮里。
         let deregistered = !inner.might_be_registered();
 
-        // Once the timer has expired,
-        // it will be taken out of the wheel and be fired.
+        // 只有“至少注册过一次，且现在已不在轮中”才说明它真的已经过期完成。
         //
-        // So if we have already registered the timer into the wheel,
-        // but now it is not in the wheel, it means that it has been
-        // fired.
-        //
-        // +--------------+-----------------+----------+
-        // | deregistered | self.registered |  output  |
-        // +--------------+-----------------+----------+
-        // |     true     |      false      |  false   | <- never been registered
-        // +--------------+-----------------+----------+
-        // |     false    |      false      |  false   | <- never been registered
-        // +--------------+-----------------+----------+
-        // |     true     |      true       |  true    | <- registered into the wheel,
-        // |              |                 |          |    and then taken out of the wheel.
-        // +--------------+-----------------+----------+
-        // |     false    |      true       |  false   | <- still registered in the wheel
-        // +--------------+-----------------+----------+
+        // 若从未注册过，即便状态上看似未注册，也只是还没进入 driver。
         deregistered && self.registered
     }
 
-    /// Cancels and deregisters the timer. This operation is irreversible.
+    /// 取消并注销定时器。
+    ///
+    /// 这是不可逆操作；一旦执行，当前 `TimerEntry` 就不会再参与时间轮调度。
     pub(crate) fn cancel(self: Pin<&mut Self>) {
-        // Avoid calling the `clear_entry` method, because it has not been initialized yet.
+        // 尚未初始化 inner，说明它还从未真正注册过，无需进入 driver 清理。
         let Some(inner) = self.inner() else {
             return;
         };
 
-        // We need to perform an acq/rel fence with the driver thread, and the
-        // simplest way to do so is to grab the driver lock.
+        // 这里必须与 driver 建立一次双向的 acquire/release 同步。
         //
-        // Why is this necessary? We're about to release this timer's memory for
-        // some other non-timer use. However, we've been doing a bunch of
-        // relaxed (or even non-atomic) writes from the driver thread, and we'll
-        // be doing more from _this thread_ (as this memory is interpreted as
-        // something else).
+        // 原因在于：这块内存马上就要释放，之后甚至可能被复用成完全不同的对象。
+        // 如果不先与 driver 持锁同步，就可能出现：
         //
-        // It is critical to ensure that, from the point of view of the driver,
-        // those future non-timer writes happen-after the timer is fully fired,
-        // and from the purpose of this thread, the driver's writes all
-        // happen-before we drop the timer. This in turn requires us to perform
-        // an acquire-release barrier in _both_ directions between the driver
-        // and dropping thread.
+        // - driver 仍在用旧视角读写这块内存；
+        // - 当前线程已经把这块内存视为别的对象在使用。
         //
-        // The lock acquisition in clear_entry serves this purpose. All of the
-        // driver manipulations happen with the lock held, so we can just take
-        // the lock and be sure that this drop happens-after everything the
-        // driver did so far and happens-before everything the driver does in
-        // the future. While we have the lock held, we also go ahead and
-        // deregister the entry if necessary.
+        // 通过进入 `clear_entry` 持有 driver 锁，可以同时完成两件事：
+        //
+        // - 保证 drop 发生在 driver 先前所有操作之后；
+        // - 保证 driver 未来的操作不会再访问这个已释放的定时器。
         unsafe { self.driver().clear_entry(NonNull::from(inner)) };
     }
 
@@ -583,11 +551,14 @@ impl TimerEntry {
             }
         };
 
+        // 快路径：仅当 deadline 被向后延，且条目仍处于可延展状态时，直接 CAS 更新
+        // 真正过期时间即可，不必立刻摘链重排时间轮。
         if inner.extend_expiration(tick).is_ok() {
             return;
         }
 
         if reregister {
+            // 慢路径：需要显式从旧位置摘下，再按新 tick 重新插入时间轮。
             unsafe {
                 self.driver()
                     .reregister(&self.driver.driver().io, tick, inner.into());
@@ -606,6 +577,8 @@ impl TimerEntry {
         );
 
         if !self.registered {
+            // 第一次 poll 时才真正注册进 driver；这是因为在 pin 之前对象地址不稳定，
+            // 不能安全地参与 intrusive 链表。
             let deadline = self.deadline;
             self.as_mut().reset(deadline, true);
         }
@@ -639,21 +612,22 @@ impl TimerHandle {
         unsafe { self.inner.as_ref().state.is_pending() }
     }
 
-    /// Forcibly sets the true and cached expiration times to the given tick.
+    /// 强制同时更新真正过期时间与已注册时间。
     ///
-    /// SAFETY: The caller must ensure that the handle remains valid, the driver
-    /// lock is held, and that the timer is not in any wheel linked lists.
+    /// 这个操作通常发生在条目已经脱离任何时间轮链表、准备以新 tick 重新插入之前。
     pub(super) unsafe fn set_expiration(&self, tick: u64) {
         unsafe {
             self.inner.as_ref().set_expiration(tick);
         }
     }
 
-    /// Attempts to mark this entry as pending. If the expiration time is after
-    /// `not_after`, however, returns an Err with the current expiration time.
+    /// 尝试把条目标记为“待触发”。
     ///
-    /// If an `Err` is returned, the `registered_when` value will be updated to this
-    /// new expiration time.
+    /// 若发现真正截止时间已经晚于 `not_after`，说明旧槽位扫描到了一个已经被延后的
+    /// 条目；此时不会触发，而是把新的截止时间返回给上层，让它重新登记。
+    ///
+    /// 无论成功还是失败，这里都会同步修正 `registered_when`，让时间轮侧缓存与当前
+    /// 驱动认知保持一致。
     ///
     /// SAFETY: The caller must ensure that the handle remains valid, the driver
     /// lock is held, and that the timer is not in any wheel linked lists.
@@ -676,14 +650,12 @@ impl TimerHandle {
         }
     }
 
-    /// Attempts to transition to a terminal state. If the state is already a
-    /// terminal state, does nothing.
+    /// 尝试把条目推进到终态。
     ///
-    /// Because the entry might be dropped after the state is moved to a
-    /// terminal state, this function consumes the handle to ensure we don't
-    /// access the entry afterwards.
+    /// 这里消费 `self`，是因为一旦进入终态，外层 future 很可能立刻 drop 这个 entry，
+    /// 继续持有并访问旧句柄会变得不安全。
     ///
-    /// Returns the last-registered waker, if any.
+    /// 返回最近一次注册的 waker；调用方应在释放 driver 锁之后再去唤醒它。
     ///
     /// SAFETY: The driver lock must be held while invoking this function, and
     /// the entry must not be in any wheel linked lists.

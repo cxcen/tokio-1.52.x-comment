@@ -22,6 +22,26 @@
 //!
 //! 当本地队列满时，将队列后半部分的任务批量移入全局注入队列（inject queue），
 //! 为新任务腾出空间。这样其他 worker 可以从注入队列获取这些任务。
+//!
+//! # 为什么这个队列设计得这么“拧巴”
+//!
+//! 这个结构同时要满足几件事：
+//!
+//! - 本地 worker 自己 push / pop 要非常快
+//! - 其他 worker 可以并发 steal
+//! - 单个任务不想每次都走全局注入队列
+//! - 队列满时还能批量溢出到 inject queue
+//!
+//! 因此它不是一个“多生产者多消费者通用队列”，而是刻意针对 Tokio 调度模式定制的：
+//!
+//! - **单生产者**
+//!   - 只有本地 worker 会向自己的 `Local` 队列尾部写入
+//! - **单本地消费者**
+//!   - 只有本地 worker 会从头部正常 `pop`
+//! - **多窃取者**
+//!   - 其他 worker 只能通过 `Steal` 从头部批量窃取
+//!
+//! 正因为角色划分这么明确，Tokio 才能把很多状态更新做得比通用并发队列更便宜。
 
 use crate::loom::cell::UnsafeCell;
 use crate::loom::sync::Arc;
@@ -48,6 +68,9 @@ cfg_not_has_atomic_u64! {
 
 /// 本地队列句柄（生产者端）：只能由单个线程使用
 pub(crate) struct Local<T: 'static> {
+    /// 指向共享队列内部状态。
+    ///
+    /// `Local` 自己不额外保存 head/tail 缓存，所有真实状态都在 `Inner`。
     inner: Arc<Inner<T>>,
 }
 
@@ -72,7 +95,14 @@ pub(crate) struct Inner<T: 'static> {
     /// 队列尾部索引，只由生产者线程更新，但可被多个线程读取。
     tail: AtomicUnsignedShort,
 
-    /// 环形缓冲区，存储任务指针
+    /// 环形缓冲区本体。
+    ///
+    /// 每个槽位保存一个 `task::Notified<T>`，但初始时都是未初始化内存。
+    /// 之所以用 `MaybeUninit` + `UnsafeCell`，是因为：
+    ///
+    /// - 任务对象 move 进出频繁
+    /// - 需要手工控制“哪个线程在什么时候拥有某个槽位”
+    /// - 不希望为每个槽位引入额外同步包装
     buffer: Box<[UnsafeCell<MaybeUninit<task::Notified<T>>>; LOCAL_QUEUE_CAPACITY]>,
 }
 
@@ -101,6 +131,10 @@ fn make_fixed_size<T>(buffer: Box<[T]>) -> Box<[T; LOCAL_QUEUE_CAPACITY]> {
 /// Steal 可以被克隆并分发给其他 worker 线程用于窃取任务。
 /// Local 只能由拥有该队列的 worker 线程使用。
 pub(crate) fn local<T: 'static>() -> (Steal<T>, Local<T>) {
+    // 先显式构造一整块未初始化槽位。
+    //
+    // 这里不直接创建 `[MaybeUninit<_>; N]`，而是走 `Vec -> Box<[T]> -> Box<[T; N]>`
+    // 的路径，便于在 stable Rust 上稳定构造。
     let mut buffer = Vec::with_capacity(LOCAL_QUEUE_CAPACITY);
 
     for _ in 0..LOCAL_QUEUE_CAPACITY {
@@ -126,7 +160,9 @@ impl<T> Local<T> {
     /// 返回队列中的任务数量
     pub(crate) fn len(&self) -> usize {
         let (_, head) = unpack(self.inner.head.load(Acquire));
-        // Safety: 只有生产者线程更新 tail
+        // Safety:
+        // - 只有 `Local` 所在的那个生产者线程会写 tail
+        // - 因此本线程可以无同步地读取它
         let tail = unsafe { self.inner.tail.unsync_load() };
         len(head, tail)
     }
@@ -135,7 +171,14 @@ impl<T> Local<T> {
     pub(crate) fn remaining_slots(&self) -> usize {
         let (steal, _) = unpack(self.inner.head.load(Acquire));
         let tail = unsafe { self.inner.tail.unsync_load() };
-        // 使用 steal 而非 real，因为窃取者可能正在占用部分槽位
+        // 这里要用 `steal` 而不是 `real`。
+        //
+        // 原因是：
+        // - `real` 只表示“已经正式从头部消费掉”的位置
+        // - `steal` 还额外编码了“是否有窃取者临时声明了一批槽位”
+        //
+        // 若用 `real` 计算空位，会忽略那些“已经被窃取者抢占、但尚未完成复制”的槽位，
+        // 从而高估可写空间。
         LOCAL_QUEUE_CAPACITY - len(steal, tail)
     }
 
@@ -166,9 +209,7 @@ impl<T> Local<T> {
 
         let mut tail = unsafe { self.inner.tail.unsync_load() };
 
-        if tail.wrapping_sub(steal) <= (LOCAL_QUEUE_CAPACITY - len) as UnsignedShort {
-            // 有足够容量
-        } else {
+        if tail.wrapping_sub(steal) > (LOCAL_QUEUE_CAPACITY - len) as UnsignedShort {
             panic!()
         }
 
@@ -176,7 +217,9 @@ impl<T> Local<T> {
             let idx = tail as usize & MASK;
 
             self.inner.buffer[idx].with_mut(|ptr| {
-                // Safety: 只有生产者线程写入，且上面的检查确保不会覆盖有效数据
+                // Safety:
+                // - 只有本地生产者线程会向 tail 方向写入
+                // - 上面的容量检查保证不会覆盖仍然有效的槽位
                 unsafe {
                     ptr::write((*ptr).as_mut_ptr(), task);
                 }
@@ -188,7 +231,7 @@ impl<T> Local<T> {
         self.inner.tail.store(tail, Release);
     }
 
-    /// 将任务推入队列尾部，若队列满则触发溢出处理。
+    /// 将任务推入队列尾部；若队列满则触发溢出处理。
     ///
     /// 溢出时将队列后半部分的任务批量移入注入队列（inject queue），
     /// 为新任务腾出空间。这样其他 worker 可以从注入队列获取这些任务。
@@ -204,16 +247,21 @@ impl<T> Local<T> {
 
             let tail = unsafe { self.inner.tail.unsync_load() };
 
+            // 这里必须按 `steal` 与 tail 的距离判断是否已满，
+            // 因为 `steal` 可能领先于 `real`，代表有窃取者已经先占住了一批槽位。
             if tail.wrapping_sub(steal) < LOCAL_QUEUE_CAPACITY as UnsignedShort {
-                // 队列有空间，跳出循环
+                // 队列仍有可写空间，走普通 push 路径。
                 break tail;
             } else if steal != real {
-                // 有并发窃取操作正在进行，窃取完成后会释放空间
-                // 直接将任务推入注入队列（避免等待窃取完成）
+                // 当前本地队列看起来满了，而且正好还有窃取者在操作。
+                //
+                // 这时不等待窃取完成，而是直接把当前任务扔到 inject queue。
+                // 原因是本地 worker 作为热路径，不值得为了这一个任务停下来等 steal 结束。
                 overflow.push(task);
                 return;
             } else {
-                // 队列已满且没有并发窃取：将当前任务和队列后半部分推入注入队列
+                // 队列真满，且没有并发 steal 干扰：
+                // 这时可以安全执行 overflow，把队列后半段连同当前任务一起转移出去。
                 match self.push_overflow(task, real, tail, overflow, stats) {
                     Ok(_) => return,
                     Err(v) => {
@@ -227,7 +275,7 @@ impl<T> Local<T> {
         self.push_back_finish(task, tail);
     }
 
-    /// push_back 的第二步：将任务写入缓冲区并更新 tail
+    /// `push_back` 的收尾步骤：写槽位并推进 tail。
     fn push_back_finish(&self, task: task::Notified<T>, tail: UnsignedShort) {
         let idx = tail as usize & MASK;
 
@@ -238,16 +286,21 @@ impl<T> Local<T> {
             }
         });
 
-        // Release 顺序：与 steal_into2 中的 Acquire 加载配对
+        // 这里用 Release 发布新的 tail。
+        //
+        // 与 steal 路径中的 Acquire 配合，确保：
+        // - 窃取者一旦看见新的 tail
+        // - 就一定也能看见前面对 buffer 槽位的写入
         self.inner.tail.store(tail.wrapping_add(1), Release);
     }
 
-    /// 溢出处理：将队列后半部分的任务批量移入注入队列。
+    /// 队列溢出处理：把队列后半部分的任务批量移入注入队列。
     ///
-    /// 策略：移出后半部分（而非前半部分），原因：
-    ///   - 从注入队列取出的任务总是放入本地队列的前半部分
-    ///   - 后半部分的任务肯定不是刚从注入队列取出的
-    ///   - 这确保从注入队列取出的任务不会立即被推回注入队列
+    /// 这里选择“搬走后半部分”，而不是随便搬一半，原因很关键：
+    ///
+    /// - 注入队列取回来的任务倾向于先回到本地队列较前位置
+    /// - 若又把前半部分直接溢出回 inject queue，会出现任务在本地和全局之间来回抖动
+    /// - 搬走后半部分可以减少这种无意义往返
     ///
     /// 返回 Ok(()) 表示成功，Err(task) 表示 CAS 失败需要重试。
     #[inline(never)]
@@ -268,9 +321,14 @@ impl<T> Local<T> {
             "queue is not full; tail = {tail}; head = {head}"
         );
 
-        // 通过 CAS 声明所有任务的所有权（将 head 移到 tail）。
-        // 在读取任务之前就声明所有权是安全的，因为只有当前线程能推入新任务。
-        // 内存顺序：Release 足够（所有任务都由当前线程推入）
+        // 第一步：先用 CAS 把整段区间“声明”给自己。
+        //
+        // 这里直接把 head 从 `(head, head)` 推到 `(tail, tail)`，
+        // 等价于说：
+        // - 队列中原有任务全部先归当前线程独占处理
+        // - 其他消费者/窃取者此时都不该再碰这段区间
+        //
+        // 注意：这是在真正读取槽位之前先声明所有权。
         if self
             .inner
             .head
@@ -281,13 +339,15 @@ impl<T> Local<T> {
             return Err(task);
         }
 
-        // 将前半部分任务放回队列（通过更新 tail 使其可见）。
-        // 我们移出后半部分，保留前半部分，原因见上方注释。
+        // 第二步：把“保留下来的前半段”重新发布为本地队列内容。
+        //
+        // 因为我们要移走后半段，所以新的 tail 应该落在
+        // “原 tail + 前半段保留数量”位置上。
         self.inner
             .tail
             .store(tail.wrapping_add(NUM_TASKS_TAKEN), Release);
 
-        /// 从环形缓冲区批量读取任务的迭代器
+        /// 从环形缓冲区批量读出“被溢出的那一半任务”的迭代器。
         struct BatchTaskIter<'a, T: 'static> {
             buffer: &'a [UnsafeCell<MaybeUninit<task::Notified<T>>>; LOCAL_QUEUE_CAPACITY],
             head: UnsignedLong,
@@ -304,7 +364,9 @@ impl<T> Local<T> {
                     let i_idx = self.i.wrapping_add(self.head) as usize & MASK;
                     let slot = &self.buffer[i_idx];
 
-                    // Safety: CAS 已声明这些任务的独占所有权
+                    // Safety:
+                    // - 上面的 CAS 已把这批槽位声明给当前线程
+                    // - 因此这里可以把任务按值 move 出来
                     let task = slot.with(|ptr| unsafe { ptr::read((*ptr).as_ptr()) });
 
                     self.i += 1;
@@ -313,13 +375,16 @@ impl<T> Local<T> {
             }
         }
 
-        // Safety: CAS 确保没有消费者会访问这些槽位，且我们是唯一的生产者
+        // 这里从“后半段起点”开始构造迭代器，
+        // 表示真正被移出到 inject queue 的是后半部分槽位。
         let batch_iter = BatchTaskIter {
             buffer: &self.inner.buffer,
             head: head.wrapping_add(NUM_TASKS_TAKEN) as UnsignedLong, // 从后半部分开始
             i: 0,
         };
-        // 将后半部分任务 + 当前任务一起推入注入队列
+        // 最终真正被送进 inject queue 的是：
+        // - 本地队列后半部分任务
+        // - 当前这个新进来的 `task`
         overflow.push_batch(batch_iter.chain(std::iter::once(task)));
 
         stats.incr_overflow_count();
@@ -327,9 +392,16 @@ impl<T> Local<T> {
         Ok(())
     }
 
-    /// 从本地队列头部弹出一个任务（生产者线程消费自己的任务）。
+    /// 从本地队列头部弹出一个任务。
     ///
-    /// 使用 CAS 更新 head，处理与窃取者的并发竞争。
+    /// 这是“本地 worker 消费自己任务”的路径。
+    ///
+    /// 难点在于它必须和 steal 并发共存：
+    ///
+    /// - 本地 `pop` 会推进 `real head`
+    /// - 窃取者也会通过 `head` 字段里的双索引协议声明任务区间
+    ///
+    /// 因此这里必须用 CAS 反复重试，而不能简单做原子加一。
     pub(crate) fn pop(&mut self) -> Option<task::Notified<T>> {
         let mut head = self.inner.head.load(Acquire);
 
@@ -345,8 +417,11 @@ impl<T> Local<T> {
 
             let next_real = real.wrapping_add(1);
 
-            // 若没有并发窃取（steal == real），同时更新 steal 和 real；
-            // 否则只更新 real（保持 steal 不变，让窃取者继续）
+            // 若 `steal == real`，说明没有活跃窃取者，
+            // 本地 pop 可以把两者同步推进。
+            //
+            // 若 `steal != real`，说明某个窃取者已经声明了一批任务，
+            // 此时本地线程只能推进 `real`，不能破坏对方的 steal 区间标记。
             let next = if steal == real {
                 pack(next_real, next_real)
             } else {
@@ -371,7 +446,9 @@ impl<T> Local<T> {
 }
 
 impl<T> Steal<T> {
-    /// 返回队列中的任务数量（近似值，可能因并发操作而不准确）
+    /// 返回队列中的任务数量。
+    ///
+    /// 这是一个近似观察值；并发 push/pop/steal 下不保证精确。
     pub(crate) fn len(&self) -> usize {
         let (_, head) = unpack(self.0.head.load(Acquire));
         let tail = self.0.tail.load(Acquire);
@@ -383,13 +460,15 @@ impl<T> Steal<T> {
         self.len() == 0
     }
 
-    /// 从 self 窃取约一半的任务放入 dst 队列，并返回其中一个任务。
+    /// 从源队列窃取约一半的任务放入 `dst`，并返回其中一个任务直接执行。
     ///
-    /// 窃取策略：
-    ///   1. 检查 dst 队列是否有足够空间（至少一半容量空闲）
-    ///   2. 通过 steal_into2 将任务复制到 dst 的缓冲区
-    ///   3. 返回最后一个被窃取的任务（直接执行，不放入队列）
-    ///   4. 更新 dst 的 tail，使其余任务对其他窃取者可见
+    /// 这里不是把所有窃取到的任务都塞进 `dst` 再让调用方自己 pop 一个，
+    /// 而是：
+    ///
+    /// - 其余任务进 `dst`
+    /// - 最后一个任务直接返回给调用方
+    ///
+    /// 这样调用方拿到返回值后可以立刻执行它，减少一次额外的入队再出队。
     pub(crate) fn steal_into(
         &self,
         dst: &mut Local<T>,
@@ -398,7 +477,8 @@ impl<T> Steal<T> {
         // Safety: 调用者是唯一更新 dst.tail 的线程
         let dst_tail = unsafe { dst.inner.tail.unsync_load() };
 
-        // 检查 dst 是否有足够空间（考虑并发窃取者可能正在占用部分槽位）
+        // 目标队列至少要腾出“半个队列”的空间，
+        // 否则这次 steal 可能把目标队列也挤满。
         let (steal, _) = unpack(dst.inner.head.load(Acquire));
 
         if dst_tail.wrapping_sub(steal) > LOCAL_QUEUE_CAPACITY as UnsignedShort / 2 {
@@ -406,7 +486,8 @@ impl<T> Steal<T> {
             return None;
         }
 
-        // 将任务复制到 dst 的缓冲区（此时任务对其他线程不可见）
+        // 先把任务写到 `dst` 的缓冲区里，但先不更新 `dst.tail`。
+        // 这样在发布之前，这批任务对其他线程仍然不可见。
         let mut n = self.steal_into2(dst, dst_tail);
 
         if n == 0 {
@@ -416,7 +497,8 @@ impl<T> Steal<T> {
         dst_stats.incr_steal_count(n as u16);
         dst_stats.incr_steal_operations();
 
-        // 最后一个任务直接返回（不放入 dst 队列）
+        // 最后一个任务直接交给当前窃取者执行，
+        // 剩下的任务才发布到 `dst`。
         n -= 1;
 
         let ret_pos = dst_tail.wrapping_add(n);
@@ -430,17 +512,25 @@ impl<T> Steal<T> {
             return Some(ret);
         }
 
-        // 更新 dst.tail，使其余被窃取的任务对其他窃取者可见
+        // 现在再发布 `dst.tail`，其余被窃取任务才正式对别的线程可见。
         dst.inner.tail.store(dst_tail.wrapping_add(n), Release);
 
         Some(ret)
     }
 
-    /// 内部窃取实现：将 self 中约一半的任务复制到 dst 的缓冲区。
+    /// 内部窃取实现：把源队列中约一半的任务复制到 `dst` 缓冲区。
     ///
-    /// 通过 CAS 操作声明任务所有权（更新 src 的 real head，但保持 steal head 不变），
-    /// 防止其他窃取者同时窃取同一批任务。
-    /// 窃取完成后，将 steal head 更新为与 real head 相同，表示窃取操作结束。
+    /// 这是整个 work-stealing 队列最关键的并发协议。
+    ///
+    /// 它分两段 CAS：
+    ///
+    /// 1. **声明阶段**
+    ///    - 更新 `real head`
+    ///    - 但保持 `steal head` 不变
+    ///    - 这样其他窃取者会观察到 `steal != real`，从而放弃并发 steal
+    /// 2. **完成阶段**
+    ///    - 复制完任务后，再把 `steal head` 追平到 `real head`
+    ///    - 表示这次 steal 已完成，队列重新允许别人来偷
     ///
     /// 返回实际窃取的任务数量。
     fn steal_into2(&self, dst: &mut Local<T>, dst_tail: UnsignedShort) -> UnsignedShort {
@@ -451,12 +541,15 @@ impl<T> Steal<T> {
             let (src_head_steal, src_head_real) = unpack(prev_packed);
             let src_tail = self.0.tail.load(Acquire);
 
-            // 若 steal != real，说明有其他窃取者正在操作，放弃
+            // 若 `steal != real`，说明已经有别的窃取者在偷。
+            // 当前线程直接放弃，避免多窃取者争抢同一批区间。
             if src_head_steal != src_head_real {
                 return 0;
             }
 
-            // 计算可窃取的任务数量（约一半）
+            // 这里窃取“约一半”而不是全部，有两个目的：
+            // - 给受害者 worker 留下一部分局部工作
+            // - 降低一次 steal 对局部性的破坏
             let n = src_tail.wrapping_sub(src_head_real);
             let n = n - n / 2;
 
@@ -464,8 +557,7 @@ impl<T> Steal<T> {
                 return 0;
             }
 
-            // 通过 CAS 声明这批任务：更新 real head（但保持 steal head 不变）
-            // 这样其他窃取者看到 steal != real，会放弃窃取
+            // 第一阶段 CAS：声明这批任务区间归当前窃取者所有。
             let steal_to = src_head_real.wrapping_add(n);
             assert_ne!(src_head_steal, steal_to);
             next_packed = pack(src_head_steal, steal_to);
@@ -488,7 +580,8 @@ impl<T> Steal<T> {
 
         let (first, _) = unpack(next_packed);
 
-        // 将任务从 src 复制到 dst 的缓冲区
+        // 在“声明成功但还未完成发布”的窗口期，
+        // 当前窃取者可以安全地把任务逐个从 src move 到 dst。
         for i in 0..n {
             let src_pos = first.wrapping_add(i);
             let dst_pos = dst_tail.wrapping_add(i);
@@ -496,18 +589,22 @@ impl<T> Steal<T> {
             let src_idx = src_pos as usize & MASK;
             let dst_idx = dst_pos as usize & MASK;
 
-            // Safety: CAS 已声明这些任务的独占所有权
+            // Safety:
+            // - 第一阶段 CAS 已声明了这批槽位
+            // - 因此当前窃取者对这些源槽位拥有独占读取权
             let task = self.0.buffer[src_idx].with(|ptr| unsafe { ptr::read((*ptr).as_ptr()) });
 
-            // Safety: dst 队列为空且我们是唯一的生产者
+            // Safety:
+            // - `dst` 的写入只能由它的本地生产者线程进行
+            // - 当前 steal 路径经过上层保证，不会和本地生产者冲突覆盖这段空间
             dst.inner.buffer[dst_idx]
                 .with_mut(|ptr| unsafe { ptr::write((*ptr).as_mut_ptr(), task) });
         }
 
         let mut prev_packed = next_packed;
 
-        // 窃取完成：将 steal head 更新为与 real head 相同，表示窃取操作结束
-        // 这允许其他窃取者再次从该队列窃取
+        // 第二阶段 CAS：把 `steal head` 追平到 `real head`，
+        // 表示“这次窃取协议已经结束，其他窃取者现在可以重新竞争了”。
         loop {
             let head = unpack(prev_packed).1;
             next_packed = pack(head, head);
@@ -534,19 +631,26 @@ impl<T> Clone for Steal<T> {
 impl<T> Drop for Local<T> {
     fn drop(&mut self) {
         if !std::thread::panicking() {
+            // 正常 drop 时，本地队列理论上必须已经被清空。
+            // 若这里还有任务，说明调度器关闭路径有 bug。
             assert!(self.pop().is_none(), "queue not empty");
         }
     }
 }
 
-/// 计算队列长度（处理环形缓冲区的回绕）
+/// 计算队列长度。
+///
+/// 通过 `wrapping_sub` 处理环形索引回绕。
 fn len(head: UnsignedShort, tail: UnsignedShort) -> usize {
     tail.wrapping_sub(head) as usize
 }
 
-/// 将 head 原子变量解包为 (steal, real) 两个索引
+/// 将 `head` 原子字段解包为 `(steal, real)` 两个索引。
 ///
-/// 布局：高半部分是 steal，低半部分是 real
+/// 位布局：
+///
+/// - 高半部分：`steal`
+/// - 低半部分：`real`
 fn unpack(n: UnsignedLong) -> (UnsignedShort, UnsignedShort) {
     let real = n & UnsignedShort::MAX as UnsignedLong;
     let steal = n >> (mem::size_of::<UnsignedShort>() * 8);
@@ -554,7 +658,7 @@ fn unpack(n: UnsignedLong) -> (UnsignedShort, UnsignedShort) {
     (steal as UnsignedShort, real as UnsignedShort)
 }
 
-/// 将 (steal, real) 两个索引打包为 head 原子变量的值
+/// 将 `(steal, real)` 两个索引重新打包进 `head` 原子字段。
 fn pack(steal: UnsignedShort, real: UnsignedShort) -> UnsignedLong {
     (real as UnsignedLong) | ((steal as UnsignedLong) << (mem::size_of::<UnsignedShort>() * 8))
 }

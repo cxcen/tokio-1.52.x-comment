@@ -2,39 +2,36 @@ use super::{EntryHandle, EntryList};
 use std::ptr::NonNull;
 use std::{array, fmt};
 
-/// Wheel for a single level in the timer. This wheel contains 64 slots.
+/// 替代时间轮中的单层。
+///
+/// 每层固定 64 个槽位，按层级决定单槽位覆盖的时间跨度。
 pub(crate) struct Level {
+    /// 当前层级编号。
     level: usize,
 
-    /// Bit field tracking which slots currently contain entries.
+    /// 非空槽位位图，最低位对应槽位 0。
     ///
-    /// Using a bit field to track slots that contain entries allows avoiding a
-    /// scan to find entries. This field is updated when entries are added or
-    /// removed from a slot.
-    ///
-    /// The least-significant bit represents slot zero.
+    /// 借助位运算可以快速找到下一个候选槽位，避免线性扫描全部 64 个槽位。
     occupied: u64,
 
-    /// Slots. We access these via the EntryInner `current_list` as well, so this needs to be an `UnsafeCell`.
+    /// 各槽位上的 intrusive 链表。
     slot: [EntryList; LEVEL_MULT],
 }
 
-/// Indicates when a slot must be processed next.
+/// 描述某个槽位下一次应被处理的时刻。
 #[derive(Debug)]
 pub(crate) struct Expiration {
-    /// The level containing the slot.
+    /// 层级编号。
     pub(crate) level: usize,
 
-    /// The slot index.
+    /// 槽位编号。
     pub(crate) slot: usize,
 
-    /// The instant at which the slot needs to be processed.
+    /// 该槽位应被处理的 tick。
     pub(crate) deadline: u64,
 }
 
-/// Level multiplier.
-///
-/// Being a power of 2 is very important.
+/// 每层槽位数，必须为 2 的幂。
 const LEVEL_MULT: usize = 64;
 
 impl Level {
@@ -46,41 +43,23 @@ impl Level {
         }
     }
 
-    /// Finds the slot that needs to be processed next and returns the slot and
-    /// `Instant` at which this slot must be processed.
+    /// 找出本层下一个需要处理的槽位及 deadline。
     pub(crate) fn next_expiration(&self, now: u64) -> Option<Expiration> {
-        // Use the `occupied` bit field to get the index of the next slot that
-        // needs to be processed.
+        // 先通过位图找到下一个非空槽位。
         let slot = self.next_occupied_slot(now)?;
 
-        // From the slot index, calculate the `Instant` at which it needs to be
-        // processed. This value *must* be in the future with respect to `now`.
+        // 再根据当前层的粒度，推导这个槽位下一次应该被处理的真实时间点。
 
         let level_range = level_range(self.level);
         let slot_range = slot_range(self.level);
 
-        // Compute the start date of the current level by masking the low bits
-        // of `now` (`level_range` is a power of 2).
+        // 把当前时间对齐到本层边界。
         let level_start = now & !(level_range - 1);
         let mut deadline = level_start + slot as u64 * slot_range;
 
         if deadline <= now {
-            // A timer is in a slot "prior" to the current time. This can occur
-            // because we do not have an infinite hierarchy of timer levels, and
-            // eventually a timer scheduled for a very distant time might end up
-            // being placed in a slot that is beyond the end of all of the
-            // arrays.
-            //
-            // To deal with this, we first limit timers to being scheduled no
-            // more than MAX_DURATION ticks in the future; that is, they're at
-            // most one rotation of the top level away. Then, we force timers
-            // that logically would go into the top+1 level, to instead go into
-            // the top level's slots.
-            //
-            // What this means is that the top level's slots act as a
-            // pseudo-ring buffer, and we rotate around them indefinitely. If we
-            // compute a deadline before now, and it's the top level, it
-            // therefore means we're actually looking at a slot in the future.
+            // 最高层会作为伪环形缓冲区复用。若算出的 deadline 已落在过去，说明我们
+            // 实际上看到的是“下一圈”的同一槽位，因此需要加上整层跨度平移到未来。
             debug_assert_eq!(self.level, super::NUM_LEVELS - 1);
 
             deadline += level_range;
@@ -110,7 +89,8 @@ impl Level {
             return None;
         }
 
-        // Get the slot for now using Maths
+        // 把位图旋转到“当前槽位对齐最低位”，之后 trailing zeros 就能直接给出
+        // 距离当前最近的非空槽位偏移。
         let now_slot = (now / slot_range(self.level)) as usize;
         let occupied = self.occupied.rotate_right(now_slot as u32);
         let zeros = occupied.trailing_zeros() as usize;
@@ -120,7 +100,7 @@ impl Level {
     }
 
     pub(crate) unsafe fn add_entry(&mut self, hdl: EntryHandle) {
-        // Safety: the associated entry must be valid.
+        // 调用方保证句柄仍然有效，且当前不在其他时间轮中。
         let deadline = hdl.deadline();
         let slot = slot_for(deadline, self.level);
 
@@ -134,15 +114,15 @@ impl Level {
 
         unsafe { self.slot[slot].remove(NonNull::from(&hdl)) };
         if self.slot[slot].is_empty() {
-            // The bit is currently set
+            // 槽位已空，清掉占用标记。
             debug_assert!(self.occupied & occupied_bit(slot) != 0);
 
-            // Unset the bit
             self.occupied ^= occupied_bit(slot);
         }
     }
 
     pub(crate) fn take_slot(&mut self, slot: usize) -> EntryList {
+        // 整槽取走时，同步清除非空位。
         self.occupied &= !occupied_bit(slot);
 
         std::mem::take(&mut self.slot[slot])
@@ -162,14 +142,16 @@ fn occupied_bit(slot: usize) -> u64 {
 }
 
 fn slot_range(level: usize) -> u64 {
+    // 当前层单槽位覆盖的时间跨度。
     LEVEL_MULT.pow(level as u32) as u64
 }
 
 fn level_range(level: usize) -> u64 {
+    // 当前层一整圈覆盖的时间跨度。
     LEVEL_MULT as u64 * slot_range(level)
 }
 
-/// Converts a duration (milliseconds) and a level to a slot position.
+/// 根据 deadline 与层级计算槽位编号。
 fn slot_for(duration: u64, level: usize) -> usize {
     ((duration >> (level * 6)) % LEVEL_MULT as u64) as usize
 }

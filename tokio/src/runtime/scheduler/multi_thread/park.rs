@@ -1,30 +1,15 @@
-// 多线程调度器的 Parker/Unparker（资源驱动器感知的线程休眠/唤醒）
-//
-// 与 park.rs 中的 ParkThread 不同，此 Parker 集成了资源驱动器（I/O、时间）：
-//   - 若能获取驱动器锁，则通过驱动器 park（同时处理 I/O/时间事件）
-//   - 若无法获取驱动器锁，则通过 condvar park（等待被唤醒）
-//
-// # 状态机
-//
-//   EMPTY ──park()──→ PARKED_DRIVER（持有驱动器）或 PARKED_CONDVAR（等待 condvar）
-//   PARKED_* ──unpark()──→ NOTIFIED → EMPTY
-//   EMPTY ──unpark()──→ NOTIFIED（快速路径，下次 park 立即返回）
-//
-// # 驱动器竞争
-//
-// 多个 worker 共享同一个驱动器（通过 TryLock）。
-// 同一时刻只有一个 worker 可以持有驱动器并处理 I/O/时间事件。
-// 其他 worker 通过 condvar 等待，被持有驱动器的 worker 唤醒。
-//
-// # HadDriver
-//
-// park 返回 HadDriver::Yes 表示此次 park 持有了驱动器，
-// 用于 eager driver handoff 优化：持有驱动器的 worker 在 poll 第一个任务后
-// 主动通知其他 worker 来接管驱动器，减少 I/O 延迟。
-
 //! 运行时 Parker（资源驱动器感知的线程休眠/唤醒）
 //!
-//! 多种资源驱动器 park 句柄的组合。
+//! 这个 `Parker` 和顶层 `runtime/park.rs` 里的线程休眠原语相似，
+//! 但它额外集成了多线程运行时的 driver 协作逻辑：
+//!
+//! - 若当前 worker 能抢到 driver，就通过 driver 进入 park
+//!   - 这意味着它在等待期间还能处理 I/O / timer 事件
+//! - 若抢不到 driver，则退回到 `condvar` 休眠
+//!   - 纯粹等待其他线程通知
+//!
+//! 因此它不是单纯的“睡眠工具”，而是多线程运行时里
+//! “worker 休眠 + driver 持有权竞争 + 外部事件处理”的交汇点。
 
 use crate::loom::sync::atomic::AtomicUsize;
 use crate::loom::sync::{Arc, Condvar, Mutex};
@@ -39,6 +24,7 @@ use crate::runtime::park::CURRENT_THREAD_PARK_COUNT;
 
 /// Worker 线程的 Parker（资源驱动器感知）
 pub(crate) struct Parker {
+    /// 每个 `Parker` 实例私有的状态机，但共享底层 driver 池。
     inner: Arc<Inner>,
 }
 
@@ -63,13 +49,24 @@ struct Inner {
     /// 用于快速路径检查（避免不必要的锁竞争）
     state: AtomicUsize,
 
-    /// 互斥锁（配合 condvar 使用，防止 park/unpark 之间的竞争窗口）
+    /// 与 condvar 配套使用的互斥锁。
+    ///
+    /// 它不负责保护 driver，而是保护：
+    ///
+    /// - `PARKED_CONDVAR` 这条休眠路径
+    /// - park / unpark 在 condvar 分支上的竞态窗口
     mutex: Mutex<()>,
 
     /// 条件变量（当无法获取驱动器时，通过此 condvar 等待）
     condvar: Condvar,
 
-    /// 所有 Parker 共享的驱动器（通过 TryLock 实现竞争访问）
+    /// 所有 Parker 共享的底层 driver。
+    ///
+    /// 注意不是每个 worker 一个 driver，而是：
+    ///
+    /// - 每个 worker 各自有 `Parker`
+    /// - 多个 `Parker` 共享同一个 `Driver`
+    /// - 同一时刻只允许一个 worker 持有 driver 并负责 poll 外部事件
     shared: Arc<Shared>,
 }
 
@@ -89,7 +86,10 @@ struct Shared {
 }
 
 impl Parker {
-    /// 创建新的 Parker，持有驱动器的所有权
+    /// 创建新的 `Parker`。
+    ///
+    /// 初始构造时会把 `Driver` 的所有权放进共享 `TryLock<Driver>` 中；
+    /// 后续 clone 出来的 Parker 不会复制 driver，只会共享访问它。
     pub(crate) fn new(driver: Driver) -> Parker {
         Parker {
             inner: Arc::new(Inner {
@@ -103,7 +103,7 @@ impl Parker {
         }
     }
 
-    /// 创建对应的 Unparker（克隆 Arc）
+    /// 创建对应的 `Unparker`。
     pub(crate) fn unpark(&self) -> Unparker {
         Unparker {
             inner: self.inner.clone(),
@@ -112,18 +112,31 @@ impl Parker {
 
     /// 无限期休眠，直到被唤醒或有 I/O/时间事件。
     ///
-    /// 优先尝试获取驱动器锁（通过驱动器 park，同时处理 I/O/时间事件）；
-    /// 若无法获取，则通过 condvar 等待。
-    /// 返回 HadDriver 表示此次 park 是否持有了驱动器。
+    /// 主流程：
+    ///
+    /// 1. 先尝试竞争 driver
+    /// 2. 若抢到 driver，则通过 driver park，并顺手处理 I/O/timer
+    /// 3. 若没抢到，则退回 condvar 等待
+    ///
+    /// 返回值 `HadDriver` 用来告诉上层：
+    ///
+    /// - 这次 park 是否曾持有 driver
+    /// - 后续是否需要考虑 eager driver handoff
     pub(crate) fn park(&mut self, handle: &driver::Handle) -> HadDriver {
         self.inner.park(handle)
     }
 
-    /// 带超时的休眠（最多等待 duration）。
+    /// 带超时的休眠（最多等待 `duration`）。
     ///
-    /// 优先尝试获取驱动器锁（通过驱动器 park_timeout）；
-    /// 若无法获取且 duration > 0，则通过 condvar 等待；
-    /// 若 duration == 0，立即返回（零超时，用于维护 tick）。
+    /// 逻辑与 `park()` 相同，但会把超时参数传给 driver/condvar 分支。
+    ///
+    /// 特殊点在于 `duration == 0`：
+    ///
+    /// - 若能抢到 driver，则执行一次零超时 driver park
+    /// - 若抢不到 driver，则直接返回，不进入真正休眠
+    ///
+    /// 这种“零超时 park”常用于维护 tick：让线程有机会回到 driver，
+    /// 但又不希望真的睡下去。
     pub(crate) fn park_timeout(
         &mut self,
         handle: &driver::Handle,
@@ -151,7 +164,7 @@ impl Parker {
     }
 }
 
-/// clone Parker：创建新的 Parker，共享同一个驱动器（Shared）
+/// clone `Parker`：创建新的状态机实例，但共享同一个底层 driver。
 impl Clone for Parker {
     fn clone(&self) -> Parker {
         Parker {
@@ -159,14 +172,21 @@ impl Clone for Parker {
                 state: AtomicUsize::new(EMPTY),
                 mutex: Mutex::new(()),
                 condvar: Condvar::new(),
-                shared: self.inner.shared.clone(), // 共享驱动器
+                // 多个 Parker 共享同一个 driver 竞争池。
+                shared: self.inner.shared.clone(),
             }),
         }
     }
 }
 
 impl Unparker {
-    /// 唤醒对应的 Parker（通过驱动器或 condvar）
+    /// 唤醒对应的 `Parker`。
+    ///
+    /// 实际走哪条唤醒路径，取决于对端当前是在：
+    ///
+    /// - `PARKED_DRIVER`
+    /// - `PARKED_CONDVAR`
+    /// - 还是根本还没睡下去
     pub(crate) fn unpark(&self, driver: &driver::Handle) {
         self.inner.unpark(driver);
     }
@@ -179,7 +199,9 @@ impl Inner {
     ///   - 成功：通过驱动器 park（处理 I/O/时间事件，返回 HadDriver::Yes）
     ///   - 失败：通过 condvar 等待（返回 HadDriver::No）
     fn park(&self, handle: &driver::Handle) -> HadDriver {
-        // 快速路径：若已有通知，消费后直接返回
+        // 快速路径：
+        // 若已经处于 `NOTIFIED`，说明此前有人先一步唤醒了当前 Parker，
+        // 这里直接消费通知并返回，避免再进入 driver/condvar。
         if self
             .state
             .compare_exchange(NOTIFIED, EMPTY, SeqCst, SeqCst)
@@ -189,21 +211,32 @@ impl Inner {
         }
 
         if let Some(mut driver) = self.shared.driver.try_lock() {
-            // 成功获取驱动器，通过驱动器 park
+            // 抢到 driver，当前 worker 将临时承担：
+            // - 休眠等待
+            // - 外部事件 poll
+            // - I/O / timer 唤醒责任
             self.park_driver(&mut driver, handle, None)
         } else {
-            // 无法获取驱动器，通过 condvar 等待
+            // 没抢到 driver，只能作为普通休眠线程等待别人通知。
             self.park_condvar(None);
             HadDriver::No
         }
     }
 
-    /// 通过 condvar 休眠（无法获取驱动器时使用）。
+    /// 通过 condvar 休眠。
     ///
-    /// 状态转换：EMPTY → PARKED_CONDVAR → EMPTY（被唤醒后）
-    /// 与 park.rs 中的 Inner::park 类似，但状态值不同（PARKED_CONDVAR 而非 PARKED）。
+    /// 适用条件：
+    ///
+    /// - 当前 worker 没抢到 driver
+    /// - 只能作为“普通等待者”睡眠
+    ///
+    /// 状态转换大致为：
+    ///
+    /// - `EMPTY -> PARKED_CONDVAR`
+    /// - 被 `unpark()` 或超时后再回到 `EMPTY`
     fn park_condvar(&self, duration: Option<Duration>) {
-        // 获取 mutex 锁（防止 park/unpark 之间的竞争窗口）
+        // 必须先拿 mutex，再把状态设成 `PARKED_CONDVAR`，
+        // 否则 condvar 分支会出现经典“信号先发出、等待后开始”的丢唤醒竞态。
         let mut m = self.mutex.lock();
 
         match self
@@ -212,7 +245,7 @@ impl Inner {
         {
             Ok(_) => {}
             Err(NOTIFIED) => {
-                // 在获取锁后发现了通知，消费后返回
+                // 拿锁后才发现已经有人通知过了，直接消费通知返回。
                 let old = self.state.swap(EMPTY, SeqCst);
                 debug_assert_eq!(old, NOTIFIED, "park state changed unexpectedly");
                 return;
@@ -238,7 +271,7 @@ impl Inner {
             }
 
             if duration.is_some() {
-                // 超时，重置状态并返回
+                // 超时后尽量把状态从 `PARKED_CONDVAR` 改回 `EMPTY`。
                 let _ = self.state.compare_exchange(PARKED_CONDVAR, EMPTY, SeqCst, SeqCst);
                 return;
             }
@@ -246,17 +279,29 @@ impl Inner {
         }
     }
 
-    /// 通过驱动器休眠（持有驱动器时使用）。
+    /// 通过 driver 休眠。
     ///
-    /// 状态转换：EMPTY → PARKED_DRIVER → EMPTY（驱动器返回后）
-    /// 驱动器 park 期间会处理 I/O/时间事件，并唤醒相关任务。
+    /// 适用条件：
+    ///
+    /// - 当前 worker 成功抢到了 driver
+    ///
+    /// 这条路径与 condvar 最大的不同是：
+    ///
+    /// - 线程不是单纯“睡着”
+    /// - 而是在等待期间还承担外部事件处理责任
+    ///
+    /// 状态大致为：
+    ///
+    /// - `EMPTY -> PARKED_DRIVER`
+    /// - driver 返回后再回到 `EMPTY`
     fn park_driver(
         &self,
         driver: &mut Driver,
         handle: &driver::Handle,
         duration: Option<Duration>,
     ) -> HadDriver {
-        // 快速路径：若已有通知，消费后直接返回（不进入驱动器）
+        // 先尝试把自己标记成 `PARKED_DRIVER`。
+        // 若此时已经有待处理通知，则没必要真的进入 driver park。
         match self
             .state
             .compare_exchange(EMPTY, PARKED_DRIVER, SeqCst, SeqCst)
@@ -270,14 +315,17 @@ impl Inner {
             Err(actual) => panic!("inconsistent park state; actual = {actual}"),
         }
 
-        // 通过驱动器 park（处理 I/O/时间事件）
-        // 驱动器会在有事件时返回，或在超时后返回
+        // 真正进入 driver park。
+        // 返回原因可能是：
+        // - 收到了 I/O / timer 事件
+        // - 到达超时
+        // - 被 `driver.unpark()` 主动唤醒
         match duration {
             None => driver.park(handle),
             Some(duration) => driver.park_timeout(handle, duration),
         }
 
-        // 驱动器返回后，重置状态
+        // driver 返回后统一把状态清回 `EMPTY`。
         match self.state.swap(EMPTY, SeqCst) {
             NOTIFIED => {} // 被 unpark 唤醒
             PARKED_DRIVER => {} // 驱动器自然返回（有 I/O 事件或超时）
@@ -289,11 +337,12 @@ impl Inner {
 
     /// 唤醒休眠的 worker 线程。
     ///
-    /// 根据当前状态选择唤醒方式：
-    ///   - PARKED_DRIVER：通过驱动器 unpark（唤醒正在等待 I/O 的线程）
-    ///   - PARKED_CONDVAR：通过 condvar notify_one（唤醒等待 condvar 的线程）
-    ///   - EMPTY：记录通知（下次 park 时快速返回）
-    ///   - NOTIFIED：已有通知，无需重复
+    /// 它的核心职责不是“强制立刻唤醒线程”，而是确保唤醒信号不会丢失：
+    ///
+    /// - 若线程已经在 `PARKED_DRIVER`，就通过 driver 路径唤醒
+    /// - 若线程已经在 `PARKED_CONDVAR`，就通过 condvar 路径唤醒
+    /// - 若线程还没真正睡下去，则把状态记成 `NOTIFIED`
+    ///   - 等它下一次 `park()` 时会走快速返回
     fn unpark(&self, driver: &driver::Handle) {
         match self.state.swap(NOTIFIED, SeqCst) {
             EMPTY => return,          // 线程未休眠，通知已记录
@@ -307,12 +356,18 @@ impl Inner {
             actual => panic!("inconsistent state in unpark; actual = {actual}"),
         }
 
-        // 通过 condvar 唤醒（与 park_condvar 中的 mutex 配合防止竞争）
+        // condvar 分支需要与 park_condvar 的 mutex 配套，
+        // 以避免“通知发出时，对方还没真正进入 wait”的竞态窗口。
         drop(self.mutex.lock());
         self.condvar.notify_one();
     }
 
-    /// 关闭 Parker（唤醒所有等待的线程）
+    /// 关闭 `Parker`。
+    ///
+    /// shutdown 阶段需要确保：
+    ///
+    /// - 若当前某个 worker 正持有 driver，则把 driver 也拉进 shutdown
+    /// - 所有在 condvar 上等待的线程都被广播唤醒
     fn shutdown(&self, handle: &driver::Handle) {
         if let Some(mut driver) = self.shared.driver.try_lock() {
             driver.shutdown(handle);
