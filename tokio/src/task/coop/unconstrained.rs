@@ -4,7 +4,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 pin_project! {
-    /// Future for the [`unconstrained`](unconstrained) method.
+    /// [`unconstrained`](unconstrained) 方法返回的 future。
     #[cfg_attr(docsrs, doc(cfg(feature = "rt")))]
     #[must_use = "Unconstrained does nothing unless polled"]
     pub struct Unconstrained<F> {
@@ -34,11 +34,10 @@ where
     }
 }
 
-/// Turn off cooperative scheduling for a future. The future will never be forced to yield by
-/// Tokio. Using this exposes your service to starvation if the unconstrained future never yields
-/// otherwise.
+/// 关闭某个 future 的协作式调度。
+/// 被包装的 future 永远不会被 Tokio 强制让出；如果它自身也从不让出，服务可能出现饥饿。
 ///
-/// See also the usage example in the [task module](index.html#unconstrained).
+/// 另见 [task 模块](index.html#unconstrained)中的用法示例。
 #[cfg_attr(docsrs, doc(cfg(feature = "rt")))]
 pub fn unconstrained<F>(inner: F) -> Unconstrained<F> {
     Unconstrained { inner }

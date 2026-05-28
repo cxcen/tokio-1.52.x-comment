@@ -25,45 +25,55 @@ use super::{Notified, OwnedTasks, Schedule};
 type Backtrace = Vec<BacktraceFrame>;
 type SymbolTrace = Vec<Symbol>;
 
-/// The ambient backtracing context.
+/// # 当前线程的 backtrace 采集上下文
+///
+/// `Context` 存在于 Tokio 的线程局部运行时上下文中，用于在 taskdump 采集期间保存：
+///
+/// - 当前 trace root 的栈帧边界。
+/// - 到达 Tokio yield point 时需要调用的 leaf 回调。
 pub(crate) struct Context {
-    /// The address of [`Trace::root`] establishes an upper unwinding bound on
-    /// the backtraces in `Trace`.
+    /// 当前 `Trace::root` 帧。
+    ///
+    /// 该地址作为 `Trace` 中 backtrace 展开时的上界。
     active_frame: Cell<Option<NonNull<Frame>>>,
 
-    /// The function that is invoked at each leaf future inside of Tokio
+    /// Tokio 内部 leaf future 到达 yield point 时调用的函数。
     ///
-    /// For example, within tokio::time:sleep, sockets. etc.
+    /// 例如 `tokio::time::sleep`、socket 等等待点会通过它通知采集器。
     #[allow(clippy::type_complexity)]
     trace_leaf_fn: Cell<Option<NonNull<dyn FnMut(&TraceMeta)>>>,
 }
 
-/// A [`Frame`] in an intrusive, doubly-linked tree of [`Frame`]s.
+/// intrusive trace 帧链表中的一个 `Frame`。
 struct Frame {
-    /// The location associated with this frame.
+    /// 与此 frame 关联的函数地址。
     inner_addr: *const c_void,
 
-    /// The parent frame, if any.
+    /// 父 frame（如果存在）。
     ///
-    /// Tracking parent allows nested `Root` futures to correctly manage their boundaries
+    /// 记录父节点让嵌套的 `Root` future 可以正确恢复各自的采集边界。
     parent: Option<NonNull<Frame>>,
 }
 
-/// An tree execution trace.
+/// # 树状执行 trace
 ///
-/// Traces are captured with [`Trace::capture`], rooted with [`Trace::root`]
-/// and leaved with [`trace_leaf`].
+/// `Trace` 由多条线性的 backtrace 组成，格式化时会被重新拼接成调用树。
+///
+/// - 通过 `Trace::capture` 开始采集。
+/// - 通过 `Trace::root` 设置上界。
+/// - 通过 `trace_leaf` 在 Tokio yield point 记录叶子。
 #[derive(Clone, Debug)]
 pub(crate) struct Trace {
-    // The linear backtraces that comprise this trace. These linear traces can
-    // be re-knitted into a tree.
+    // 构成此 trace 的线性 backtrace 列表；格式化时会重新拼接为树。
     backtraces: Vec<Backtrace>,
 }
 
 pin_project_lite::pin_project! {
     #[derive(Debug, Clone)]
     #[must_use = "futures do nothing unless you `.await` or poll them"]
-    /// A future wrapper that roots traces (captured with [`Trace::capture`]).
+    /// 设置 trace root 的 future 包装器。
+    ///
+    /// 由 `Trace::capture` 采集时，`Root` 的 `poll` 函数地址会作为栈展开上界。
     pub struct Root<T> {
         #[pin]
         future: T,
@@ -83,8 +93,9 @@ impl Context {
         }
     }
 
-    /// SAFETY: Callers of this function must ensure that trace frames always
-    /// form a valid linked list.
+    /// # Safety
+    ///
+    /// 调用者必须保证 trace frames 始终组成有效链表。
     unsafe fn try_with_current<F, R>(f: F) -> Option<R>
     where
         F: FnOnce(&Self) -> R,
@@ -92,8 +103,9 @@ impl Context {
         unsafe { crate::runtime::context::with_trace(f) }
     }
 
-    /// SAFETY: Callers of this function must ensure that trace frames always
-    /// form a valid linked list.
+    /// # Safety
+    ///
+    /// 调用者必须保证 trace frames 始终组成有效链表。
     unsafe fn with_current_frame<F, R>(f: F) -> R
     where
         F: FnOnce(&Cell<Option<NonNull<Frame>>>) -> R,
@@ -104,7 +116,7 @@ impl Context {
     }
 
     fn current_frame_addr() -> Option<*const c_void> {
-        // SAFETY: This call does not modify the linked list structure
+        // SAFETY: 此调用只读取当前 frame 地址，不修改链表结构。
         unsafe {
             Context::try_with_current(|ctx| {
                 ctx.active_frame
@@ -115,7 +127,7 @@ impl Context {
         }
     }
 
-    /// Calls the provided closure if we are being traced.
+    /// 若当前任务正在被 trace，则调用提供的闭包。
     fn try_with_current_trace_leaf_fn<F, R>(f: F) -> Option<R>
     where
         F: for<'a> FnOnce(&'a mut dyn FnMut(&TraceMeta)) -> R,
@@ -128,51 +140,45 @@ impl Context {
                     context.trace_leaf_fn.set(Some(trace_leaf_fn));
                 });
 
-                // SAFETY: The trace leaf fn is valid for the duration in which it's stored in the
-                // context. Furthermore, re-entrant calls are not possible because we store `None` for
-                // the duration in which we hold a mutable reference, so access is exclusive for that
-                // duration.
+                // SAFETY: `trace_leaf_fn` 存储在线程局部上下文期间保持有效。
+                // 获取可变引用前会先写入 `None`，阻止重入访问，因此这段时间内访问是独占的。
                 ret = Some(f(unsafe { trace_leaf_fn.as_mut() }));
             }
         };
 
-        // SAFETY: This call can only access the trace_leaf_fn field, so it cannot break the trace
-        // frame linked list.
+        // SAFETY: 此调用只访问 `trace_leaf_fn` 字段，不会破坏 trace frame 链表。
         unsafe { Self::try_with_current(inner) };
 
         ret
     }
 
-    /// Produces `true` if the current task is being traced; otherwise false.
+    /// 当前任务正在被 trace 时返回 `true`。
     pub(crate) fn is_tracing() -> bool {
-        // SAFETY: This call can only access the trace_leaf_fn field, so it cannot break the trace
-        // frame linked list.
+        // SAFETY: 此调用只访问 `trace_leaf_fn` 字段，不会破坏 trace frame 链表。
         unsafe { Self::try_with_current(|ctx| ctx.trace_leaf_fn.get().is_some()).unwrap_or(false) }
     }
 }
 
-/// Metadata passed into the `trace_leaf` callback for [`trace_with`]
+/// 传给 `trace_with` 中 `trace_leaf` 回调的元数据。
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct TraceMeta {
-    /// The root boundary address set by [`Root::poll`] if any.
+    /// 由 `Root::poll` 设置的 root 边界地址（如果存在）。
     ///
-    /// When using unwinding the stack, this is the address at which
-    /// stack walking should stop. It corresponds to the `Root::poll` function pointer.
+    /// unwind 栈时，应在此地址停止向上遍历。它对应 `Root::poll` 函数指针。
     pub root_addr: Option<*const c_void>,
 
-    /// The address of the internal `trace_leaf` function that triggered this callback.
+    /// 触发此回调的内部 `trace_leaf` 函数地址。
     ///
-    /// When capturing a backtrace, use this as the lower bound — frames at or below
-    /// this address are internal implementation details and should be excluded.
+    /// 捕获 backtrace 时，它是下界；此地址及其以下的 frame 属于内部实现细节，应排除。
     pub trace_leaf_addr: *const c_void,
 }
 
-/// Runs `f`. If `f` hits a Tokio yield point `trace_leaf` will be invoked.
+/// 运行 `f`，并在 `f` 到达 Tokio yield point 时调用 `trace_leaf`。
 ///
-/// This allows taking a task dump with caller-provided task dump machinery. If `f` is the poll
-/// function of a future and that future returns `Poll::Pending`, then `trace_leaf` will be
-/// invoked. `trace_leaf` can then take a backtrace to determine exactly where the yield occurred.
+/// 这允许调用者用自定义 taskdump 采集逻辑生成任务 dump。若 `f` 是某个 future 的
+/// `poll` 函数，且该 future 返回 `Poll::Pending`，则 `trace_leaf` 会被调用。
+/// `trace_leaf` 可以随后捕获 backtrace，用于判断 yield 发生的准确位置。
 ///
 /// # Example
 ///
@@ -210,24 +216,22 @@ where
     FT: FnMut(&TraceMeta),
 {
     let trace_leaf_dyn = (&mut trace_leaf) as &mut (dyn FnMut(&TraceMeta) + '_);
-    // SAFETY: The raw pointer is removed from the thread local before `trace_leaf` is dropped, so
-    // this transmute cannot lead to the violation of any lifetime requirements.
+    // SAFETY: `trace_leaf` 被 drop 前，裸指针会先从线程局部上下文移除，
+    // 因此该 `transmute` 不会破坏生命周期要求。
     let trace_leaf_dyn = unsafe {
         std::mem::transmute::<
             *mut (dyn FnMut(&TraceMeta) + '_),
             *mut (dyn FnMut(&TraceMeta) + 'static),
         >(trace_leaf_dyn)
     };
-    // SAFETY: Pointer comes from reference, so not null.
+    // SAFETY: 指针来自引用，因此非空。
     let trace_leaf_dyn = unsafe { NonNull::new_unchecked(trace_leaf_dyn) };
 
     let mut old_trace_leaf_fn = None;
 
-    // Even if this access fails, that's okay. In that case, we still call the closure without
-    // actually performing any tracing.
+    // 即使访问线程局部上下文失败也没关系；这种情况下仍会调用闭包，只是不执行 trace。
     //
-    // SAFETY: This call can only access the trace_leaf_fn field, so it cannot break the trace
-    // frame linked list.
+    // SAFETY: 此调用只访问 `trace_leaf_fn` 字段，不会破坏 trace frame 链表。
     unsafe {
         Context::try_with_current(|ctx| {
             old_trace_leaf_fn = ctx.trace_leaf_fn.replace(Some(trace_leaf_dyn));
@@ -235,10 +239,9 @@ where
     };
 
     let _restore = defer(move || {
-        // This ensures that `trace_leaf_fn` cannot be accessed after this call returns.
+        // 确保此函数返回后 `trace_leaf_fn` 不再可访问。
         //
-        // SAFETY: This call can only access the trace_leaf_fn field, so it cannot
-        // break the trace frame linked list.
+        // SAFETY: 此调用只访问 `trace_leaf_fn` 字段，不会破坏 trace frame 链表。
         unsafe {
             Context::try_with_current(|ctx| {
                 ctx.trace_leaf_fn.set(old_trace_leaf_fn);
@@ -250,8 +253,7 @@ where
 }
 
 impl Trace {
-    /// Invokes `f`, returning both its result and the collection of backtraces
-    /// captured at each sub-invocation of [`trace_leaf`].
+    /// 调用 `f`，返回 `f` 的结果以及每次 `trace_leaf` 子调用捕获到的 backtrace 集合。
     #[inline(never)]
     pub(crate) fn capture<F, R>(f: F) -> (R, Trace)
     where
@@ -268,7 +270,7 @@ impl Trace {
         self.backtraces.push(bt);
     }
 
-    /// The root of a trace.
+    /// 创建一个 trace root。
     #[inline(never)]
     pub(crate) fn root<F>(future: F) -> Root<F> {
         Root { future }
@@ -279,15 +281,14 @@ impl Trace {
     }
 }
 
-/// If this is a sub-invocation of [`Trace::capture`], capture a backtrace.
+/// 若当前调用处在 `Trace::capture` 内部，则捕获一条 backtrace。
 ///
-/// The captured backtrace will be returned by [`Trace::capture`].
+/// 捕获到的 backtrace 会由 `Trace::capture` 返回。
 ///
-/// Invoking this function does nothing when it is not a sub-invocation
-/// [`Trace::capture`].
-// This function is marked `#[inline(never)]` to ensure that it gets a distinct `Frame` in the
-// backtrace, below which frames should not be included in the backtrace (since they reflect the
-// internal implementation details of this crate).
+/// 若当前调用不在 `Trace::capture` 的子调用中，则此函数不做任何事。
+//
+// 该函数标记为 `#[inline(never)]`，确保它在 backtrace 中有独立 frame。
+// 其下方 frame 属于 crate 内部实现细节，不应包含在输出 backtrace 中。
 #[inline(never)]
 pub(crate) fn trace_leaf(cx: &mut task::Context<'_>) -> Poll<()> {
     let root_addr = Context::current_frame_addr();
@@ -299,8 +300,7 @@ pub(crate) fn trace_leaf(cx: &mut task::Context<'_>) -> Poll<()> {
         };
         leaf_fn(&meta);
 
-        // Use the same logic that `yield_now` uses to send out wakeups after
-        // the task yields.
+        // 复用 `yield_now` 在任务 yield 后发送 wakeup 的逻辑。
         context::with_scheduler(|scheduler| {
             if let Some(scheduler) = scheduler {
                 match scheduler {
@@ -346,8 +346,7 @@ impl<T: Future> Future for Root<T> {
 
     #[inline(never)]
     fn poll(self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Self::Output> {
-        // SAFETY: The context's current frame is restored to its original state
-        // before `frame` is dropped.
+        // SAFETY: `frame` 被 drop 前，context 的 current frame 会恢复为原始状态。
         unsafe {
             let mut frame = Frame {
                 inner_addr: Self::poll as *const c_void,
@@ -371,13 +370,13 @@ impl<T: Future> Future for Root<T> {
     }
 }
 
-/// Trace and poll all tasks of the `current_thread` runtime.
+/// trace 并 `poll` `current_thread` 运行时的所有任务。
 pub(in crate::runtime) fn trace_current_thread(
     owned: &OwnedTasks<Arc<current_thread::Handle>>,
     local: &mut VecDeque<Notified<Arc<current_thread::Handle>>>,
     injection: &Inject<Arc<current_thread::Handle>>,
 ) -> Vec<(Id, Trace)> {
-    // clear the local and injection queues
+    // 清空 local 与 injection 队列。
 
     let mut dequeued = Vec::new();
 
@@ -389,7 +388,7 @@ pub(in crate::runtime) fn trace_current_thread(
         dequeued.push(task);
     }
 
-    // precondition: We have drained the tasks from the injection queue.
+    // 前置条件：已经清空 injection 队列中的任务。
     trace_owned(owned, dequeued)
 }
 
@@ -399,11 +398,11 @@ cfg_rt_multi_thread! {
     use crate::runtime::scheduler::multi_thread::Synced;
     use crate::runtime::scheduler::inject::Shared;
 
-    /// Trace and poll all tasks of the `current_thread` runtime.
+    /// trace 并 `poll` multi-thread 运行时的所有任务。
     ///
-    /// ## Safety
+    /// # Safety
     ///
-    /// Must be called with the same `synced` that `injection` was created with.
+    /// 必须传入创建 `injection` 时对应的同一个 `synced`。
     pub(in crate::runtime) unsafe fn trace_multi_thread(
         owned: &OwnedTasks<Arc<multi_thread::Handle>>,
         local: &mut multi_thread::queue::Local<Arc<multi_thread::Handle>>,
@@ -412,46 +411,42 @@ cfg_rt_multi_thread! {
     ) -> Vec<(Id, Trace)> {
         let mut dequeued = Vec::new();
 
-        // clear the local queue
+        // 清空 local 队列。
         while let Some(notified) = local.pop() {
             dequeued.push(notified);
         }
 
-        // clear the injection queue
+        // 清空 injection 队列。
         let mut synced = synced.lock();
-        // Safety: exactly the same safety requirements as `trace_multi_thread` function.
+        // Safety: 与 `trace_multi_thread` 函数本身的 safety 要求完全一致。
         while let Some(notified) = unsafe { injection.pop(&mut synced.inject) } {
             dequeued.push(notified);
         }
 
         drop(synced);
 
-        // precondition: we have drained the tasks from the local and injection
-        // queues.
+        // 前置条件：已经清空 local 和 injection 队列中的任务。
         trace_owned(owned, dequeued)
     }
 }
 
-/// Trace the `OwnedTasks`.
+/// trace `OwnedTasks` 中的任务。
 ///
 /// # Preconditions
 ///
-/// This helper presumes exclusive access to each task. The tasks must not exist
-/// in any other queue.
+/// 此辅助函数假设调用者对每个任务都有独占访问权。任务不能同时存在于其他队列中。
 fn trace_owned<S: Schedule>(owned: &OwnedTasks<S>, dequeued: Vec<Notified<S>>) -> Vec<(Id, Trace)> {
     let mut tasks = dequeued;
-    // Notify and trace all un-notified tasks. The dequeued tasks are already
-    // notified and so do not need to be re-notified.
+    // 通知并 trace 所有未通知的任务。已从队列中取出的任务本来就处于 notified 状态，
+    // 因此不需要重复通知。
     owned.for_each(|task| {
-        // Notify the task (and thus make it poll-able) and stash it. This fails
-        // if the task is already notified. In these cases, we skip tracing the
-        // task.
+        // 通知任务，让它可以被 `poll`，然后暂存起来。
+        // 如果任务已经是 notified，通知会失败；这种情况下跳过该任务。
         if let Some(notified) = task.notify_for_tracing() {
             tasks.push(notified);
         }
-        // We do not poll tasks here, since we hold a lock on `owned` and the
-        // task may complete and need to remove itself from `owned`. Polling
-        // such a task here would result in a deadlock.
+        // 这里不能 `poll` 任务，因为当前仍持有 `owned` 的锁。
+        // 任务完成时可能需要从 `owned` 移除自身；在这里 `poll` 会导致死锁。
     });
 
     tasks

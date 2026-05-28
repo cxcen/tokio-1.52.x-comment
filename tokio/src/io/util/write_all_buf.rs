@@ -9,7 +9,7 @@ use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 
 pin_project! {
-    /// A future to write some of the buffer to an `AsyncWrite`.
+    /// 把 [`Buf`] 中所有剩余字节写入 [`AsyncWrite`] 的异步值。
     #[derive(Debug)]
     #[must_use = "futures do nothing unless you `.await` or poll them"]
     pub struct WriteAllBuf<'a, W, B> {
@@ -20,8 +20,10 @@ pin_project! {
     }
 }
 
-/// Tries to write some bytes from the given `buf` to the writer in an
-/// asynchronous manner, returning a future.
+/// 创建一个异步值，持续从 `buf` 当前游标写入 `writer`，直到缓冲区耗尽。
+///
+/// 每次成功写入都会推进 `buf` 游标；若写入端返回成功但没有消耗字节，则返回
+/// `WriteZero`，避免任务在无法取得进展时反复轮询。
 pub(crate) fn write_all_buf<'a, W, B>(writer: &'a mut W, buf: &'a mut B) -> WriteAllBuf<'a, W, B>
 where
     W: AsyncWrite + Unpin,

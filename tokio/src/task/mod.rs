@@ -1,40 +1,28 @@
-//! Asynchronous green-threads.
+//! 异步绿色线程。
 //!
-//! ## What are Tasks?
+//! ## 什么是任务？
 //!
-//! A _task_ is a light weight, non-blocking unit of execution. A task is similar
-//! to an OS thread, but rather than being managed by the OS scheduler, they are
-//! managed by the [Tokio runtime][rt]. Another name for this general pattern is
-//! [green threads]. If you are familiar with [Go's goroutines], [Kotlin's
-//! coroutines], or [Erlang's processes], you can think of Tokio's tasks as
-//! something similar.
+//! _任务_ 是轻量、非阻塞的执行单元。任务类似 OS 线程，但不是由 OS 调度器管理，
+//! 而是由 [Tokio 运行时][rt]管理。这种模式通常也称为[绿色线程][green threads]。
+//! 如果熟悉 [Go 的 goroutine][Go's goroutines]、[Kotlin 的 coroutine][Kotlin's coroutines]
+//! 或 [Erlang 的 process][Erlang's processes]，可以把 Tokio 任务理解为类似概念。
 //!
-//! Key points about tasks include:
+//! 任务有几个关键特征：
 //!
-//! * Tasks are **light weight**. Because tasks are scheduled by the Tokio
-//!   runtime rather than the operating system, creating new tasks or switching
-//!   between tasks does not require a context switch and has fairly low
-//!   overhead. Creating, running, and destroying large numbers of tasks is
-//!   quite cheap, especially compared to OS threads.
+//! * 任务是**轻量的**。任务由 Tokio 运行时而不是操作系统调度，
+//!   创建新任务或在任务之间切换不需要 OS 线程级上下文切换，因此开销较低。
+//!   与 OS 线程相比，大量创建、运行和销毁任务都相当便宜。
 //!
-//! * Tasks are scheduled **cooperatively**. Most operating systems implement
-//!   _preemptive multitasking_. This is a scheduling technique where the
-//!   operating system allows each thread to run for a period of time, and then
-//!   _preempts_ it, temporarily pausing that thread and switching to another.
-//!   Tasks, on the other hand, implement _cooperative multitasking_. In
-//!   cooperative multitasking, a task is allowed to run until it _yields_,
-//!   indicating to the Tokio runtime's scheduler that it cannot currently
-//!   continue executing. When a task yields, the Tokio runtime switches to
-//!   executing the next task.
+//! * 任务采用**协作式**调度。大多数操作系统实现的是_抢占式多任务_：
+//!   操作系统允许线程运行一段时间，然后_抢占_它，临时暂停该线程并切换到另一个线程。
+//!   Tokio 任务实现的是_协作式多任务_：任务会一直运行，直到它主动_让出_，
+//!   告诉 Tokio 调度器自己当前无法继续执行。任务让出后，Tokio 运行时才切换到下一个任务。
+//!   因此，长时间不 `.await` 或不让出的任务会影响同一执行器上的其他任务。
 //!
-//! * Tasks are **non-blocking**. Typically, when an OS thread performs I/O or
-//!   must synchronize with another thread, it _blocks_, allowing the OS to
-//!   schedule another thread. When a task cannot continue executing, it must
-//!   yield instead, allowing the Tokio runtime to schedule another task. Tasks
-//!   should generally not perform system calls or other operations that could
-//!   block a thread, as this would prevent other tasks running on the same
-//!   thread from executing as well. Instead, this module provides APIs for
-//!   running blocking operations in an asynchronous context.
+//! * 任务是**非阻塞的**。OS 线程执行 I/O 或与其他线程同步时通常会_阻塞_，
+//!   由操作系统调度其他线程继续运行。Tokio 任务无法继续执行时，应改为让出，
+//!   让 Tokio 运行时调度其他任务。任务通常不应执行可能阻塞线程的系统调用或其他操作，
+//!   否则会阻止同一线程上的其他任务运行。本模块因此提供了在异步上下文中运行阻塞操作的 API。
 //!
 //! [rt]: crate::runtime
 //! [green threads]: https://en.wikipedia.org/wiki/Green_threads
@@ -42,30 +30,29 @@
 //! [Kotlin's coroutines]: https://kotlinlang.org/docs/reference/coroutines-overview.html
 //! [Erlang's processes]: http://erlang.org/doc/getting_started/conc_prog.html#processes
 //!
-//! ## Working with Tasks
+//! ## 使用任务
 //!
-//! This module provides the following APIs for working with tasks:
+//! 本模块提供以下任务相关 API：
 //!
-//! ### Spawning
+//! ### 派生任务
 //!
-//! Perhaps the most important function in this module is [`task::spawn`]. This
-//! function can be thought of as an async equivalent to the standard library's
-//! [`thread::spawn`][`std::thread::spawn`]. It takes an `async` block or other
-//! [future], and creates a new task to run that work concurrently:
+//! 本模块最重要的函数之一是 [`task::spawn`]。
+//! 它可以看作标准库 [`thread::spawn`][`std::thread::spawn`] 的异步等价物：
+//! 接收一个 `async` block 或其他 [future]，创建新任务并发执行这段工作。
+//! 派生任务会立即交给运行时调度，返回的 [`JoinHandle`] 只是用于等待结果或取消任务。
 //!
 //! ```
 //! use tokio::task;
 //!
 //! # async fn doc() {
 //! task::spawn(async {
-//!     // perform some work here...
+//!     // 在这里执行一些工作。
 //! });
 //! # }
 //! ```
 //!
-//! Like [`std::thread::spawn`], `task::spawn` returns a [`JoinHandle`] struct.
-//! A `JoinHandle` is itself a future which may be used to await the output of
-//! the spawned task. For example:
+//! 与 [`std::thread::spawn`] 类似，`task::spawn` 返回 [`JoinHandle`]。
+//! `JoinHandle` 本身也是 future，可用于等待派生任务的输出。例如：
 //!
 //! ```
 //! use tokio::task;
@@ -79,16 +66,15 @@
 //!
 //! // ...
 //!
-//! // Await the result of the spawned task.
+//! // 等待派生任务的结果。
 //! let result = join.await?;
 //! assert_eq!(result, "hello world!");
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! Again, like `std::thread`'s [`JoinHandle` type][thread_join], if the spawned
-//! task panics, awaiting its `JoinHandle` will return a [`JoinError`]. For
-//! example:
+//! 同样，类似 `std::thread` 的 [`JoinHandle` 类型][thread_join]，
+//! 如果派生任务 panic，等待其 `JoinHandle` 会返回 [`JoinError`]。例如：
 //!
 //! ```
 //! # #[cfg(not(target_family = "wasm"))]
@@ -100,14 +86,13 @@
 //!     panic!("something bad happened!")
 //! });
 //!
-//! // The returned result indicates that the task failed.
+//! // 返回结果表示任务失败。
 //! assert!(join.await.is_err());
 //! # }
 //! # }
 //! ```
 //!
-//! `spawn`, `JoinHandle`, and `JoinError` are present when the "rt"
-//! feature flag is enabled.
+//! 启用 `"rt"` feature flag 时，`spawn`、`JoinHandle` 和 `JoinError` 才可用。
 //!
 //! [`task::spawn`]: crate::task::spawn()
 //! [future]: std::future::Future
@@ -116,93 +101,77 @@
 //! [thread_join]: std::thread::JoinHandle
 //! [`JoinError`]: crate::task::JoinError
 //!
-//! #### Cancellation
+//! #### 取消
 //!
-//! Spawned tasks may be cancelled using the [`JoinHandle::abort`] or
-//! [`AbortHandle::abort`] methods. When one of these methods are called, the
-//! task is signalled to shut down next time it yields at an `.await` point. If
-//! the task is already idle, then it will be shut down as soon as possible
-//! without running again before being shut down. Additionally, shutting down a
-//! Tokio runtime (e.g. by returning from `#[tokio::main]`) immediately cancels
-//! all tasks on it.
+//! 已派生任务可通过 [`JoinHandle::abort`] 或 [`AbortHandle::abort`] 取消。
+//! 调用这些方法后，任务会收到关闭信号，并在下一次于 `.await` 点让出时停止。
+//! 如果任务已经空闲，它会尽快关闭，关闭前不会再运行用户代码。
+//! 此外，关闭 Tokio 运行时，例如从 `#[tokio::main]` 返回，会立即取消其上的所有任务。
 //!
-//! When tasks are shut down, it will stop running at whichever `.await` it has
-//! yielded at. All local variables are destroyed by running their destructor.
-//! Once shutdown has completed, awaiting the [`JoinHandle`] will fail with a
-//! [cancelled error](crate::task::JoinError::is_cancelled).
+//! 任务关闭时，会停在它已经让出的那个 `.await` 位置。
+//! 所有局部变量都会通过运行析构函数被销毁。
+//! 关闭完成后，等待 [`JoinHandle`] 会失败，并返回
+//! [cancelled error](crate::task::JoinError::is_cancelled)。
 //!
-//! Note that aborting a task does not guarantee that it fails with a cancelled
-//! error, since it may complete normally first. For example, if the task does
-//! not yield to the runtime at any point between the call to `abort` and the
-//! end of the task, then the [`JoinHandle`] will instead report that the task
-//! exited normally.
+//! 需要注意，abort 任务并不保证最终一定得到 cancelled error，因为任务可能先正常完成。
+//! 例如，从调用 `abort` 到任务结束之间，如果任务没有任何一次让出给运行时，
+//! [`JoinHandle`] 就会报告任务正常退出。
 //!
-//! Be aware that tasks spawned using [`spawn_blocking`] cannot be aborted
-//! because they are not async. If you call `abort` on a `spawn_blocking`
-//! task, then this *will not have any effect*, and the task will continue
-//! running normally. The exception is if the task has not started running
-//! yet; in that case, calling `abort` may prevent the task from starting.
+//! 还需要注意，通过 [`spawn_blocking`] 派生的任务不是异步任务，因此无法被中止。
+//! 如果对 `spawn_blocking` 任务调用 `abort`，通常*不会产生任何效果*，任务会继续正常运行。
+//! 例外是任务尚未开始运行时，调用 `abort` 可能阻止它启动。
 //!
-//! Be aware that calls to [`JoinHandle::abort`] just schedule the task for
-//! cancellation, and will return before the cancellation has completed. To wait
-//! for cancellation to complete, wait for the task to finish by awaiting the
-//! [`JoinHandle`]. Similarly, the [`JoinHandle::is_finished`] method does not
-//! return `true` until the cancellation has finished.
+//! [`JoinHandle::abort`] 只是把任务安排为取消状态，并会在取消实际完成前返回。
+//! 若要等待取消完成，应继续等待 [`JoinHandle`] 结束。
+//! 同理，只有取消流程完成后，[`JoinHandle::is_finished`] 才会返回 `true`。
 //!
-//! Calling [`JoinHandle::abort`] multiple times has the same effect as calling
-//! it once.
+//! 多次调用 [`JoinHandle::abort`] 与调用一次效果相同。
 //!
-//! Tokio also provides an [`AbortHandle`], which is like the [`JoinHandle`],
-//! except that it does not provide a mechanism to wait for the task to finish.
-//! Each task can only have one [`JoinHandle`], but it can have more than one
-//! [`AbortHandle`].
+//! Tokio 还提供 [`AbortHandle`]。它类似 [`JoinHandle`]，但不提供等待任务结束的机制。
+//! 每个任务只能有一个 [`JoinHandle`]，但可以拥有多个 [`AbortHandle`]，
+//! 这允许不同所有者只持有远程取消能力，而不持有 join 权限。
 //!
 //! [`JoinHandle::abort`]: crate::task::JoinHandle::abort
 //! [`AbortHandle::abort`]: crate::task::AbortHandle::abort
 //! [`AbortHandle`]: crate::task::AbortHandle
 //! [`JoinHandle::is_finished`]: crate::task::JoinHandle::is_finished
 //!
-//! ### Blocking and Yielding
+//! ### 阻塞与让出
 //!
-//! As we discussed above, code running in asynchronous tasks should not perform
-//! operations that can block. A blocking operation performed in a task running
-//! on a thread that is also running other tasks would block the entire thread,
-//! preventing other tasks from running.
+//! 如上所述，异步任务中的代码不应执行可能阻塞线程的操作。
+//! 如果某个任务所在的线程还运行着其他任务，那么该任务执行阻塞操作会阻塞整个线程，
+//! 导致同线程上的其他任务无法运行。
 //!
-//! Instead, Tokio provides two APIs for running blocking operations in an
-//! asynchronous context: [`task::spawn_blocking`] and [`task::block_in_place`].
+//! 因此，Tokio 提供两个 API 在异步上下文中运行阻塞操作：
+//! [`task::spawn_blocking`] 和 [`task::block_in_place`]。
 //!
-//! Be aware that if you call a non-async method from async code, that non-async
-//! method is still inside the asynchronous context, so you should also avoid
-//! blocking operations there. This includes destructors of objects destroyed in
-//! async code.
+//! 如果从 async 代码调用非 async 方法，该非 async 方法仍然处于异步上下文中，
+//! 因此其中也应避免阻塞操作。这也包括在 async 代码中被销毁对象的析构函数。
 //!
 //! #### `spawn_blocking`
 //!
-//! The `task::spawn_blocking` function is similar to the `task::spawn` function
-//! discussed in the previous section, but rather than spawning a
-//! _non-blocking_ future on the Tokio runtime, it instead spawns a
-//! _blocking_ function on a dedicated thread pool for blocking tasks. For
-//! example:
+//! `task::spawn_blocking` 函数类似上一节讨论的 `task::spawn`，
+//! 但它不是在 Tokio 运行时上派生_非阻塞_ future，
+//! 而是在专用于阻塞任务的线程池上派生_阻塞_函数。例如：
 //!
 //! ```
 //! use tokio::task;
 //!
 //! # async fn docs() {
 //! task::spawn_blocking(|| {
-//!     // do some compute-heavy work or call synchronous code
+//!     // 执行计算密集型工作，或调用同步代码。
 //! });
 //! # }
 //! ```
 //!
-//! Just like `task::spawn`, `task::spawn_blocking` returns a `JoinHandle`
-//! which we can use to await the result of the blocking operation:
+//! 与 `task::spawn` 一样，`task::spawn_blocking` 返回 `JoinHandle`，
+//! 可用于等待阻塞操作的结果：
 //!
 //! ```rust
 //! # use tokio::task;
 //! # async fn docs() -> Result<(), Box<dyn std::error::Error>>{
 //! let join = task::spawn_blocking(|| {
-//!     // do some compute-heavy work or call synchronous code
+//!     // 执行计算密集型工作，或调用同步代码。
 //!     "blocking completed"
 //! });
 //!
@@ -214,15 +183,13 @@
 //!
 //! #### `block_in_place`
 //!
-//! When using the [multi-threaded runtime][rt-multi-thread], the [`task::block_in_place`]
-//! function is also available. Like `task::spawn_blocking`, this function
-//! allows running a blocking operation from an asynchronous context. Unlike
-//! `spawn_blocking`, however, `block_in_place` works by transitioning the
-//! _current_ worker thread to a blocking thread, moving other tasks running on
-//! that thread to another worker thread. This can improve performance by avoiding
-//! context switches.
+//! 使用[多线程运行时][rt-multi-thread]时，还可以使用 [`task::block_in_place`]。
+//! 与 `task::spawn_blocking` 类似，该函数允许从异步上下文运行阻塞操作。
+//! 不同之处在于，`block_in_place` 会把_当前_ worker 线程转换为阻塞线程，
+//! 并把该线程上运行的其他任务迁移到另一个 worker 线程。
+//! 这可以避免额外上下文切换，从而提升某些场景下的性能。
 //!
-//! For example:
+//! 例如：
 //!
 //! ```
 //! # #[cfg(not(target_family = "wasm"))]
@@ -231,7 +198,7 @@
 //!
 //! # async fn docs() {
 //! let result = task::block_in_place(|| {
-//!     // do some compute-heavy work or call synchronous code
+//!     // 执行计算密集型工作，或调用同步代码。
 //!     "blocking completed"
 //! });
 //!
@@ -242,12 +209,11 @@
 //!
 //! #### `yield_now`
 //!
-//! In addition, this module provides a [`task::yield_now`] async function
-//! that is analogous to the standard library's [`thread::yield_now`]. Calling
-//! and `await`ing this function will cause the current task to yield to the
-//! Tokio runtime's scheduler, allowing other tasks to be
-//! scheduled. Eventually, the yielding task will be polled again, allowing it
-//! to execute. For example:
+//! 此外，本模块提供 [`task::yield_now`] 异步函数，
+//! 它类似标准库的 [`thread::yield_now`]。
+//! 调用并 `await` 该函数会让当前任务把执行权交给 Tokio 运行时调度器，
+//! 让其他任务有机会被调度。最终，让出的任务会再次被 poll 并继续执行。
+//! 该函数只表达“愿意让出”，不保证运行时一定会先运行其他特定任务。例如：
 //!
 //! ```rust
 //! use tokio::task;
@@ -260,7 +226,7 @@
 //!         println!("spawned task done!")
 //!     });
 //!
-//!     // Yield, allowing the newly-spawned task to execute first.
+//!     // 主动让出，使刚派生的任务有机会先执行。
 //!     task::yield_now().await;
 //!     println!("main task done!");
 //! }
@@ -311,7 +277,7 @@ cfg_rt! {
     pub use join_set::JoinSet;
     pub use crate::runtime::task::AbortHandle;
 
-    // Uses #[cfg(...)] instead of macro since the macro adds docsrs annotations.
+    // 这里直接使用 `#[cfg(...)]`，避免宏额外附加 docsrs 注解。
     #[cfg(not(tokio_unstable))]
     mod join_set;
     #[cfg(tokio_unstable)]
@@ -324,7 +290,7 @@ cfg_rt! {
         pub use builder::Builder;
     }
 
-    /// Task-related futures.
+    /// 与任务相关的 future 类型。
     pub mod futures {
         pub use super::task_local::TaskLocalFuture;
     }

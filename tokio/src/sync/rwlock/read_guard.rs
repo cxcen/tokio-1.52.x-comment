@@ -2,19 +2,16 @@ use crate::sync::batch_semaphore::Semaphore;
 use std::marker::PhantomData;
 use std::{fmt, mem, ops};
 
-/// RAII structure used to release the shared read access of a lock when
-/// dropped.
+/// RAII 结构，在丢弃时释放锁的共享读访问权。
 ///
-/// This structure is created by the [`read`] method on
-/// [`RwLock`].
+/// 该结构由 [`RwLock`] 上的 [`read`] 方法创建。
 ///
 /// [`read`]: method@crate::sync::RwLock::read
 /// [`RwLock`]: struct@crate::sync::RwLock
 #[clippy::has_significant_drop]
 #[must_use = "if unused the RwLock will immediately unlock"]
 pub struct RwLockReadGuard<'a, T: ?Sized> {
-    // When changing the fields in this struct, make sure to update the
-    // `skip_drop` method.
+    // 修改该结构字段时，必须同步更新 `skip_drop` 方法。
     #[cfg(all(tokio_unstable, feature = "tracing"))]
     pub(super) resource_span: tracing::Span,
     pub(super) s: &'a Semaphore,
@@ -22,7 +19,7 @@ pub struct RwLockReadGuard<'a, T: ?Sized> {
     pub(super) marker: PhantomData<&'a T>,
 }
 
-#[allow(dead_code)] // Unused fields are still used in Drop.
+#[allow(dead_code)] // 未直接读取的字段仍会在 Drop 相关转移中使用。
 struct Inner<'a, T: ?Sized> {
     #[cfg(all(tokio_unstable, feature = "tracing"))]
     resource_span: tracing::Span,
@@ -33,8 +30,8 @@ struct Inner<'a, T: ?Sized> {
 impl<'a, T: ?Sized> RwLockReadGuard<'a, T> {
     fn skip_drop(self) -> Inner<'a, T> {
         let me = mem::ManuallyDrop::new(self);
-        // SAFETY: This duplicates the values in every field of the guard, then
-        // forgets the originals, so in the end no value is duplicated.
+        // SAFETY: 这里会复制保护对象每个字段的值，随后忘记原值，
+        // 因此最终不会出现任何值被重复持有或重复释放。
         Inner {
             #[cfg(all(tokio_unstable, feature = "tracing"))]
             resource_span: unsafe { std::ptr::read(&me.resource_span) },
@@ -43,22 +40,19 @@ impl<'a, T: ?Sized> RwLockReadGuard<'a, T> {
         }
     }
 
-    /// Makes a new `RwLockReadGuard` for a component of the locked data.
+    /// 为已锁定数据的某个组件创建新的 `RwLockReadGuard`。
     ///
-    /// This operation cannot fail as the `RwLockReadGuard` passed in already
-    /// locked the data.
+    /// 由于传入的 `RwLockReadGuard` 已经锁定数据，该操作不会失败。
     ///
-    /// This is an associated function that needs to be
-    /// used as `RwLockReadGuard::map(...)`. A method would interfere with
-    /// methods of the same name on the contents of the locked data.
+    /// 这是关联函数，需要以 `RwLockReadGuard::map(...)` 形式使用。
+    /// 如果做成方法，会与被锁定数据上同名方法发生冲突。
     ///
-    /// This is an asynchronous version of [`RwLockReadGuard::map`] from the
-    /// [`parking_lot` crate].
+    /// 这是 [`parking_lot` crate] 中 [`RwLockReadGuard::map`] 的异步版本。
     ///
     /// [`RwLockReadGuard::map`]: https://docs.rs/lock_api/latest/lock_api/struct.RwLockReadGuard.html#method.map
     /// [`parking_lot` crate]: https://crates.io/crates/parking_lot
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::{RwLock, RwLockReadGuard};
@@ -93,24 +87,21 @@ impl<'a, T: ?Sized> RwLockReadGuard<'a, T> {
         }
     }
 
-    /// Attempts to make a new [`RwLockReadGuard`] for a component of the
-    /// locked data. The original guard is returned if the closure returns
-    /// `None`.
+    /// 尝试为已锁定数据的某个组件创建新的 [`RwLockReadGuard`]。
     ///
-    /// This operation cannot fail as the `RwLockReadGuard` passed in already
-    /// locked the data.
+    /// 如果闭包返回 `None`，则返回原始保护对象。
     ///
-    /// This is an associated function that needs to be used as
-    /// `RwLockReadGuard::try_map(..)`. A method would interfere with methods of the
-    /// same name on the contents of the locked data.
+    /// 由于传入的 `RwLockReadGuard` 已经锁定数据，该操作不会失败。
     ///
-    /// This is an asynchronous version of [`RwLockReadGuard::try_map`] from the
-    /// [`parking_lot` crate].
+    /// 这是关联函数，需要以 `RwLockReadGuard::try_map(..)` 形式使用。
+    /// 如果做成方法，会与被锁定数据上同名方法发生冲突。
+    ///
+    /// 这是 [`parking_lot` crate] 中 [`RwLockReadGuard::try_map`] 的异步版本。
     ///
     /// [`RwLockReadGuard::try_map`]: https://docs.rs/lock_api/latest/lock_api/struct.RwLockReadGuard.html#method.try_map
     /// [`parking_lot` crate]: https://crates.io/crates/parking_lot
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::{RwLock, RwLockReadGuard};

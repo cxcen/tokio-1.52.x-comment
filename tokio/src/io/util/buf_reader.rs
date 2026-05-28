@@ -8,21 +8,17 @@ use std::task::{ready, Context, Poll};
 use std::{cmp, fmt, mem};
 
 pin_project! {
-    /// The `BufReader` struct adds buffering to any reader.
+    /// 为任意读取端增加缓冲能力。
     ///
-    /// It can be excessively inefficient to work directly with a [`AsyncRead`]
-    /// instance. A `BufReader` performs large, infrequent reads on the underlying
-    /// [`AsyncRead`] and maintains an in-memory buffer of the results.
+    /// 直接频繁调用 [`AsyncRead`] 可能效率很低。`BufReader` 会对底层读取端执行较少次、
+    /// 较大块的读取，并把结果保存在内存缓冲区中；后续小读取可以直接从缓冲区满足。
     ///
-    /// `BufReader` can improve the speed of programs that make *small* and
-    /// *repeated* read calls to the same file or network socket. It does not
-    /// help when reading very large amounts at once, or reading just one or a few
-    /// times. It also provides no advantage when reading from a source that is
-    /// already in memory, like a `Vec<u8>`.
+    /// 当程序对同一个文件或网络套接字进行*小块且重复*的读取时，`BufReader` 通常能
+    /// 降低系统调用次数。若每次都读取大量数据，或者只读取一两次，它通常没有帮助；
+    /// 对 `Vec<u8>` 这类已经在内存中的来源也没有额外优势。
     ///
-    /// When the `BufReader` is dropped, the contents of its buffer will be
-    /// discarded. Creating multiple instances of a `BufReader` on the same
-    /// stream can cause data loss.
+    /// 丢弃 `BufReader` 时，内部尚未消费的缓冲数据会被丢弃。对同一个流创建多个
+    /// `BufReader` 可能导致其中一个实例预读的数据被另一个实例看不见，从而造成数据丢失。
     #[cfg_attr(docsrs, doc(cfg(feature = "io-util")))]
     pub struct BufReader<R> {
         #[pin]
@@ -35,13 +31,14 @@ pin_project! {
 }
 
 impl<R: AsyncRead> BufReader<R> {
-    /// Creates a new `BufReader` with a default buffer capacity. The default is currently 8 KB,
-    /// but may change in the future.
+    /// 使用默认缓冲区容量创建 `BufReader`。
+    ///
+    /// 当前默认容量为 8 KB，但该值属于实现细节，未来版本可能调整。
     pub fn new(inner: R) -> Self {
         Self::with_capacity(DEFAULT_BUF_SIZE, inner)
     }
 
-    /// Creates a new `BufReader` with the specified buffer capacity.
+    /// 使用指定缓冲区容量创建 `BufReader`。
     pub fn with_capacity(capacity: usize, inner: R) -> Self {
         let buffer = vec![0; capacity];
         Self {
@@ -53,42 +50,42 @@ impl<R: AsyncRead> BufReader<R> {
         }
     }
 
-    /// Gets a reference to the underlying reader.
+    /// 获取底层读取端的共享引用。
     ///
-    /// It is inadvisable to directly read from the underlying reader.
+    /// 不建议直接从底层读取端读取数据，因为这会绕过 `BufReader` 已经预读的缓冲区。
     pub fn get_ref(&self) -> &R {
         &self.inner
     }
 
-    /// Gets a mutable reference to the underlying reader.
+    /// 获取底层读取端的可变引用。
     ///
-    /// It is inadvisable to directly read from the underlying reader.
+    /// 不建议直接从底层读取端读取数据，因为这会绕过 `BufReader` 已经预读的缓冲区。
     pub fn get_mut(&mut self) -> &mut R {
         &mut self.inner
     }
 
-    /// Gets a pinned mutable reference to the underlying reader.
+    /// 获取底层读取端的固定可变引用。
     ///
-    /// It is inadvisable to directly read from the underlying reader.
+    /// 不建议直接从底层读取端读取数据，因为这会绕过 `BufReader` 已经预读的缓冲区。
     pub fn get_pin_mut(self: Pin<&mut Self>) -> Pin<&mut R> {
         self.project().inner
     }
 
-    /// Consumes this `BufReader`, returning the underlying reader.
+    /// 消费该 `BufReader`，返回底层读取端。
     ///
-    /// Note that any leftover data in the internal buffer is lost.
+    /// 注意：内部缓冲区中尚未消费的数据会丢失。
     pub fn into_inner(self) -> R {
         self.inner
     }
 
-    /// Returns a reference to the internally buffered data.
+    /// 返回当前内部缓冲区中尚未消费的数据。
     ///
-    /// Unlike `fill_buf`, this will not attempt to fill the buffer if it is empty.
+    /// 与 `fill_buf` 不同，即使缓冲区为空，该方法也不会尝试从底层读取端补充数据。
     pub fn buffer(&self) -> &[u8] {
         &self.buf[self.pos..self.cap]
     }
 
-    /// Invalidates all data in the internal buffer.
+    /// 丢弃内部缓冲区中的所有数据。
     #[inline]
     fn discard_buffer(self: Pin<&mut Self>) {
         let me = self.project();
@@ -103,9 +100,8 @@ impl<R: AsyncRead> AsyncRead for BufReader<R> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        // If we don't have any buffered data and we're doing a massive read
-        // (larger than our internal buffer), bypass our internal buffer
-        // entirely.
+        // 没有已缓冲数据且调用方读取容量大于内部缓冲区时，直接读到底层输出缓冲区；
+        // 这样可以避免先读进内部缓冲区再复制一次。
         if self.pos == self.cap && buf.remaining() >= self.buf.len() {
             let res = ready!(self.as_mut().get_pin_mut().poll_read(cx, buf));
             self.discard_buffer();
@@ -123,10 +119,9 @@ impl<R: AsyncRead> AsyncBufRead for BufReader<R> {
     fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
         let me = self.project();
 
-        // If we've reached the end of our internal buffer then we need to fetch
-        // some more data from the underlying reader.
-        // Branch using `>=` instead of the more correct `==`
-        // to tell the compiler that the pos..cap slice is always valid.
+        // 已经消费到内部缓冲区末尾时，需要从底层读取端补充数据。
+        // 这里使用 `>=` 而不是语义上更精确的 `==`，是为了让编译器确认
+        // `pos..cap` 切片始终有效。
         if *me.pos >= *me.cap {
             debug_assert!(*me.pos == *me.cap);
             let mut buf = ReadBuf::new(me.buf);
@@ -145,41 +140,34 @@ impl<R: AsyncRead> AsyncBufRead for BufReader<R> {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum SeekState {
-    /// `start_seek` has not been called.
+    /// 尚未调用 `start_seek`。
     Init,
-    /// `start_seek` has been called, but `poll_complete` has not yet been called.
+    /// 已经调用 `start_seek`，但尚未调用 `poll_complete` 推进。
     Start(SeekFrom),
-    /// Waiting for completion of the first `poll_complete` in the `n.checked_sub(remainder).is_none()` branch.
+    /// 在 `n.checked_sub(remainder).is_none()` 分支中，等待第一次 `poll_complete` 完成。
     PendingOverflowed(i64),
-    /// Waiting for completion of `poll_complete`.
+    /// 正在等待 `poll_complete` 完成。
     Pending,
 }
 
-/// Seeks to an offset, in bytes, in the underlying reader.
+/// 在底层读取端中按字节偏移执行 seek。
 ///
-/// The position used for seeking with `SeekFrom::Current(_)` is the
-/// position the underlying reader would be at if the `BufReader` had no
-/// internal buffer.
+/// 使用 `SeekFrom::Current(_)` 时，当前位置按“没有 `BufReader` 内部缓冲区时底层读取端
+/// 应处于的位置”计算。也就是说，已经预读但尚未消费的字节会从当前偏移中扣除。
 ///
-/// Seeking always discards the internal buffer, even if the seek position
-/// would otherwise fall within it. This guarantees that calling
-/// `.into_inner()` immediately after a seek yields the underlying reader
-/// at the same position.
+/// seek 总会丢弃内部缓冲区，即使目标位置本来落在缓冲区内部。这样可以保证紧接着
+/// 调用 `.into_inner()` 时，返回的底层读取端位于与 `BufReader` 观察到的一致位置。
 ///
-/// See [`AsyncSeek`] for more details.
+/// 更多语义见 [`AsyncSeek`]。
 ///
-/// Note: In the edge case where you're seeking with `SeekFrom::Current(n)`
-/// where `n` minus the internal buffer length overflows an `i64`, two
-/// seeks will be performed instead of one. If the second seek returns
-/// `Err`, the underlying reader will be left at the same position it would
-/// have if you called `seek` with `SeekFrom::Current(0)`.
+/// 注意：当 `SeekFrom::Current(n)` 中的 `n` 减去内部缓冲区剩余长度会让 `i64`
+/// 下溢时，实现会拆成两次 seek。若第二次 seek 返回错误，底层读取端会停留在
+/// 相当于调用 `SeekFrom::Current(0)` 后的位置。
 impl<R: AsyncRead + AsyncSeek> AsyncSeek for BufReader<R> {
     fn start_seek(self: Pin<&mut Self>, pos: SeekFrom) -> io::Result<()> {
-        // We needs to call seek operation multiple times.
-        // And we should always call both start_seek and poll_complete,
-        // as start_seek alone cannot guarantee that the operation will be completed.
-        // poll_complete receives a Context and returns a Poll, so it cannot be called
-        // inside start_seek.
+        // seek 可能需要拆成多步执行。`start_seek` 只能提交请求，不能保证操作完成；
+        // `poll_complete` 需要 `Context` 并返回 `Poll`，因此必须把状态保存下来，
+        // 由后续 `poll_complete` 真正推进。
         *self.project().seek_state = SeekState::Start(pos);
         Ok(())
     }
@@ -187,25 +175,22 @@ impl<R: AsyncRead + AsyncSeek> AsyncSeek for BufReader<R> {
     fn poll_complete(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
         let res = match mem::replace(self.as_mut().project().seek_state, SeekState::Init) {
             SeekState::Init => {
-                // 1.x AsyncSeek recommends calling poll_complete before start_seek.
-                // We don't have to guarantee that the value returned by
-                // poll_complete called without start_seek is correct,
-                // so we'll return 0.
+                // 1.x AsyncSeek 建议在 start_seek 前调用 poll_complete。
+                // 没有 start_seek 时，poll_complete 的返回位置不需要保证准确；
+                // 因此这里返回 0。
                 return Poll::Ready(Ok(0));
             }
             SeekState::Start(SeekFrom::Current(n)) => {
                 let remainder = (self.cap - self.pos) as i64;
-                // it should be safe to assume that remainder fits within an i64 as the alternative
-                // means we managed to allocate 8 exbibytes and that's absurd.
-                // But it's not out of the realm of possibility for some weird underlying reader to
-                // support seeking by i64::MIN so we need to handle underflow when subtracting
-                // remainder.
+                // 可以认为 remainder 能放进 i64；否则意味着分配了 8 EiB 级别的缓冲区。
+                // 但某些底层读取端可能支持 `i64::MIN` 级别的相对 seek，
+                // 因此仍要处理减去 remainder 时的下溢。
                 if let Some(offset) = n.checked_sub(remainder) {
                     self.as_mut()
                         .get_pin_mut()
                         .start_seek(SeekFrom::Current(offset))?;
                 } else {
-                    // seek backwards by our remainder, and then by the offset
+                    // 先按内部缓冲区剩余量向后 seek，再应用原始偏移。
                     self.as_mut()
                         .get_pin_mut()
                         .start_seek(SeekFrom::Current(-remainder))?;
@@ -238,7 +223,7 @@ impl<R: AsyncRead + AsyncSeek> AsyncSeek for BufReader<R> {
                 self.as_mut().get_pin_mut().poll_complete(cx)?
             }
             SeekState::Start(pos) => {
-                // Seeking with Start/End doesn't care about our buffer length.
+                // Start/End seek 不依赖当前缓冲区剩余长度。
                 self.as_mut().get_pin_mut().start_seek(pos)?;
                 self.as_mut().get_pin_mut().poll_complete(cx)?
             }

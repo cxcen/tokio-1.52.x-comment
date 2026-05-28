@@ -1,7 +1,7 @@
 // 运行时上下文进入/退出管理
 //
 // 本模块管理线程进入/退出运行时上下文的状态，
-// 防止在运行时内部再次进入运行时（避免死锁）。
+// 防止在运行时内部再次进入运行时（避免当前线程既驱动任务又同步等待自己）。
 //
 // # EnterRuntime 状态
 //
@@ -16,6 +16,9 @@
 //   2. 设置当前调度器 Handle（用于 spawn 等操作）
 //   3. 初始化线程局部随机数生成器（使用运行时提供的种子）
 //   4. 返回 EnterRuntimeGuard，drop 时自动恢复之前的状态
+//
+// 注意：设置 current Handle 由 current.rs 负责；这里额外维护的是“当前线程是否正在
+// 驱动运行时”的 entered 标志，以及该 entered 状态是否允许 block_in_place。
 
 use super::{BlockingRegionGuard, SetCurrentGuard, CONTEXT};
 
@@ -28,14 +31,16 @@ use std::fmt;
 #[derive(Debug, Clone, Copy)]
 #[must_use]
 pub(crate) enum EnterRuntime {
-    /// 当前线程在运行时上下文中
+    /// 当前线程在运行时上下文中。
     #[cfg_attr(not(feature = "rt"), allow(dead_code))]
     Entered {
-        /// 是否允许调用 block_in_place（多线程调度器允许，单线程不允许）
+        /// 是否允许调用 block_in_place（多线程调度器允许，单线程不允许）。
+        ///
+        /// LocalSet 等不允许迁移任务的上下文会临时把它改为 false。
         allow_block_in_place: bool,
     },
 
-    /// 当前线程不在运行时上下文中（或在阻塞区域中）
+    /// 当前线程不在运行时上下文中（或正在普通阻塞区域中）。
     NotEntered,
 }
 
@@ -44,10 +49,10 @@ pub(crate) enum EnterRuntime {
 /// drop 时自动恢复之前的运行时状态（EnterRuntime、Handle、RNG 种子）。
 #[must_use]
 pub(crate) struct EnterRuntimeGuard {
-    /// 阻塞区域守卫（允许在此上下文中调用阻塞操作）
+    /// 阻塞区域守卫（传给 Runtime::block_on 的阻塞驱动器使用）。
     pub(crate) blocking: BlockingRegionGuard,
 
-    /// 调度器 Handle 守卫（drop 时恢复之前的 Handle）
+    /// 调度器 Handle 守卫（字段 drop 时恢复之前的 Handle）。
     #[allow(dead_code)] // 仅用于追踪守卫生命周期
     pub(crate) handle: SetCurrentGuard,
 
@@ -77,12 +82,14 @@ where
         if c.runtime.get().is_entered() {
             None // 已在运行时上下文中，返回 None 触发 panic
         } else {
-            // 设置进入状态
+            // 先设置 entered 状态，再构造 guard。这样 f 执行期间所有 TLS 查询都会看到
+            // 当前线程正在驱动运行时，嵌套 block_on 会被拒绝。
             c.runtime.set(EnterRuntime::Entered {
                 allow_block_in_place,
             });
 
-            // 从 Handle 获取新的 RNG 种子（每次进入运行时使用不同种子）
+            // 从 Handle 获取新的 RNG 种子（每次进入运行时使用不同种子），
+            // 避免不同 runtime enter 共享完全相同的 select! 随机序列。
             let rng_seed = handle.seed_generator().next_seed();
 
             // 替换线程局部 RNG 种子，保存旧种子（drop 时恢复）
@@ -92,13 +99,15 @@ where
 
             Some(EnterRuntimeGuard {
                 blocking: BlockingRegionGuard::new(),
-                handle: c.set_current(handle), // 设置当前 Handle
+                handle: c.set_current(handle), // 设置当前 Handle，字段 drop 时恢复。
                 old_seed,
             })
         }
     });
 
     if let Some(mut guard) = maybe_guard {
+        // guard 活到 f 返回；返回后先运行 EnterRuntimeGuard::drop 恢复 entered/RNG，
+        // 再由字段 drop 恢复 current Handle。
         return f(&mut guard.blocking);
     }
 
@@ -117,14 +126,14 @@ impl fmt::Debug for EnterRuntimeGuard {
     }
 }
 
-/// EnterRuntimeGuard drop：恢复之前的运行时状态
+/// EnterRuntimeGuard drop：恢复之前的运行时状态。
 impl Drop for EnterRuntimeGuard {
     fn drop(&mut self) {
         CONTEXT.with(|c| {
             assert!(c.runtime.get().is_entered());
-            // 恢复 NotEntered 状态
+            // 恢复 NotEntered 状态；current Handle 由 SetCurrentGuard 字段随后恢复。
             c.runtime.set(EnterRuntime::NotEntered);
-            // 恢复之前的 RNG 种子
+            // 恢复之前的 RNG 种子，避免一次 runtime enter 改变外层上下文的随机状态。
             let mut rng = c.rng.get().unwrap_or_else(FastRand::new);
             rng.replace_seed(self.old_seed.clone());
             c.rng.set(Some(rng));

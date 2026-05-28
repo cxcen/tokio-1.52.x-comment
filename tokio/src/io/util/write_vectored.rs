@@ -8,13 +8,13 @@ use std::task::{Context, Poll};
 use std::{future::Future, io::IoSlice};
 
 pin_project! {
-    /// A future to write a slice of buffers to an `AsyncWrite`.
+    /// 把一组 [`IoSlice`] 缓冲区写入 [`AsyncWrite`] 的异步值。
     #[derive(Debug)]
     #[must_use = "futures do nothing unless you `.await` or poll them"]
     pub struct WriteVectored<'a, 'b, W: ?Sized> {
         writer: &'a mut W,
         bufs: &'a [IoSlice<'b>],
-        // Make this future `!Unpin` for compatibility with async trait methods.
+        // 让该异步值保持 `!Unpin`，与异步特征方法生成的 `Future` 行为兼容。
         #[pin]
         _pin: PhantomPinned,
     }

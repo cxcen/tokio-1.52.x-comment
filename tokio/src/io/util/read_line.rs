@@ -11,20 +11,23 @@ use std::string::FromUtf8Error;
 use std::task::{ready, Context, Poll};
 
 pin_project! {
-    /// Future for the [`read_line`](crate::io::AsyncBufReadExt::read_line) method.
+    /// [`read_line`](crate::io::AsyncBufReadExt::read_line) 方法返回的异步值。
+    ///
+    /// 该异步值会先按字节读取到 `\n`，再统一校验 UTF-8。这样可以在读取过程中
+    /// 复用 `String` 原有分配，同时避免在半行数据上反复执行 UTF-8 检查。
     #[derive(Debug)]
     #[must_use = "futures do nothing unless you `.await` or poll them"]
     pub struct ReadLine<'a, R: ?Sized> {
         reader: &'a mut R,
-        // This is the buffer we were provided. It will be replaced with an empty string
-        // while reading to postpone utf-8 handling until after reading.
+        // 调用方提供的输出字符串。读取期间会被临时替换为空字符串，
+        // 把 UTF-8 处理推迟到整行读取完成之后。
         output: &'a mut String,
-        // The actual allocation of the string is moved into this vector instead.
+        // 字符串原有分配会移动到这里，以字节形式承接读取结果。
         buf: Vec<u8>,
-        // The number of bytes appended to buf. This can be less than buf.len() if
-        // the buffer was not empty when the operation was started.
+        // 本次操作追加到 `buf` 的字节数；如果调用开始前字符串已有内容，
+        // 该值会小于 `buf.len()`。
         read: usize,
-        // Make this future `!Unpin` for compatibility with async trait methods.
+        // 让该异步值保持 `!Unpin`，与异步特征方法生成的 `Future` 行为兼容。
         #[pin]
         _pin: PhantomPinned,
     }
@@ -49,10 +52,10 @@ fn put_back_original_data(output: &mut String, mut vector: Vec<u8>, num_bytes_re
     *output = String::from_utf8(vector).expect("The original data must be valid utf-8.");
 }
 
-/// This handles the various failure cases and puts the string back into `output`.
+/// 处理各种失败路径，并把字符串内容恢复到 `output`。
 ///
-/// The `truncate_on_io_error` `bool` is necessary because `read_to_string` and `read_line`
-/// disagree on what should happen when an IO error occurs.
+/// `truncate_on_io_error` 用于区分 `read_to_string` 和 `read_line` 的错误语义：
+/// 前者在 I/O 错误时需要丢弃本次新读入的字节，后者则保留已经成功拼接的原始内容。
 pub(super) fn finish_string_read(
     io_res: io::Result<usize>,
     utf8_res: Result<String, FromUtf8Error>,
@@ -101,7 +104,7 @@ pub(super) fn read_line_internal<R: AsyncBufRead + ?Sized>(
     let io_res = ready!(read_until_internal(reader, cx, b'\n', buf, read));
     let utf8_res = String::from_utf8(mem::take(buf));
 
-    // At this point both buf and output are empty. The allocation is in utf8_res.
+    // 此时 `buf` 与 `output` 都为空；实际分配已经移动到 `utf8_res` 中。
 
     debug_assert!(buf.is_empty());
     debug_assert!(output.is_empty());

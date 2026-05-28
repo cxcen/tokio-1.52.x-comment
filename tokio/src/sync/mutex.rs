@@ -11,49 +11,36 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::{fmt, mem, ptr};
 
-/// An asynchronous `Mutex`-like type.
+/// 类似 `Mutex` 的异步互斥锁。
 ///
-/// This type acts similarly to [`std::sync::Mutex`], with two major
-/// differences: [`lock`] is an async method so does not block, and the lock
-/// guard is designed to be held across `.await` points.
+/// 该类型的行为接近 [`std::sync::Mutex`]，但有两个主要差异：
+/// [`lock`] 是异步方法，不会阻塞线程；同时返回的锁保护对象被设计为可以跨 `.await` 点持有。
 ///
-/// Tokio's Mutex operates on a guaranteed FIFO basis.
-/// This means that the order in which tasks call the [`lock`] method is
-/// the exact order in which they will acquire the lock.
+/// Tokio 的 `Mutex` 保证 FIFO 顺序。任务调用 [`lock`] 的顺序，就是它们最终获取锁的顺序。
 ///
-/// # Which kind of mutex should you use?
+/// # 应该使用哪一种互斥锁？
 ///
-/// Contrary to popular belief, it is ok and often preferred to use the ordinary
-/// [`Mutex`][std] from the standard library in asynchronous code.
+/// 在异步代码中使用标准库的普通 [`Mutex`][std] 是可行且经常更合适的选择。
 ///
-/// The feature that the async mutex offers over the blocking mutex is the
-/// ability to keep it locked across an `.await` point. This makes the async
-/// mutex more expensive than the blocking mutex, so the blocking mutex should
-/// be preferred in the cases where it can be used. The primary use case for the
-/// async mutex is to provide shared mutable access to IO resources such as a
-/// database connection. If the value behind the mutex is just data, it's
-/// usually appropriate to use a blocking mutex such as the one in the standard
-/// library or [`parking_lot`].
+/// 异步互斥锁相对阻塞互斥锁的核心能力，是允许锁保护对象跨 `.await` 点继续持有。
+/// 这也让异步互斥锁比阻塞互斥锁成本更高；只要场景允许，应优先使用阻塞互斥锁。
+/// 异步互斥锁的主要用途，是为数据库连接等 IO 资源提供共享可变访问。
+/// 如果互斥锁背后只是普通数据，通常更适合使用标准库或 [`parking_lot`] 提供的阻塞互斥锁。
 ///
-/// Note that, although the compiler will not prevent the std `Mutex` from holding
-/// its guard across `.await` points in situations where the task is not movable
-/// between threads, this virtually never leads to correct concurrent code in
-/// practice as it can easily lead to deadlocks.
+/// 需要注意的是，在任务不会在线程间移动的场景下，编译器未必会阻止你把标准库 `Mutex`
+/// 的保护对象跨 `.await` 点持有；但这种写法在实践中几乎不会得到正确的并发代码，并且很容易导致死锁。
 ///
-/// A common pattern is to wrap the `Arc<Mutex<...>>` in a struct that provides
-/// non-async methods for performing operations on the data within, and only
-/// lock the mutex inside these methods. The [mini-redis] example provides an
-/// illustration of this pattern.
+/// 常见做法是把 `Arc<Mutex<...>>` 包装在一个结构体中，由该结构体提供非异步方法来操作内部数据，
+/// 并且只在这些方法内部加锁。[mini-redis] 示例展示了这种模式。
 ///
-/// Additionally, when you _do_ want shared access to an IO resource, it is
-/// often better to spawn a task to manage the IO resource, and to use message
-/// passing to communicate with that task.
+/// 此外，如果确实需要共享访问某个 IO 资源，通常更好的方式是派生一个任务负责管理该资源，
+/// 然后通过消息传递与该任务通信。
 ///
 /// [std]: std::sync::Mutex
 /// [`parking_lot`]: https://docs.rs/parking_lot
 /// [mini-redis]: https://github.com/tokio-rs/mini-redis/blob/master/src/db.rs
 ///
-/// # Examples:
+/// # 示例
 ///
 /// ```rust,no_run
 /// use tokio::sync::Mutex;
@@ -102,27 +89,20 @@ use std::{fmt, mem, ptr};
 /// println!("Count hit 50.");
 /// # }
 /// ```
-/// There are a few things of note here to pay attention to in this example.
-/// 1. The mutex is wrapped in an [`Arc`] to allow it to be shared across
-///    threads.
-/// 2. Each spawned task obtains a lock and releases it on every iteration.
-/// 3. Mutation of the data protected by the Mutex is done by de-referencing
-///    the obtained lock as seen on lines 13 and 20.
+/// 这个示例有几点需要注意：
 ///
-/// Tokio's Mutex works in a simple FIFO (first in, first out) style where all
-/// calls to [`lock`] complete in the order they were performed. In that way the
-/// Mutex is "fair" and predictable in how it distributes the locks to inner
-/// data. Locks are released and reacquired after every iteration, so basically,
-/// each thread goes to the back of the line after it increments the value once.
-/// Note that there's some unpredictability to the timing between when the
-/// threads are started, but once they are going they alternate predictably.
-/// Finally, since there is only a single valid lock at any given time, there is
-/// no possibility of a race condition when mutating the inner value.
+/// 1. 互斥锁被包在 [`Arc`] 中，这样才能在线程之间共享。
+/// 2. 每个派生任务都会在每次循环中获取一次锁，并在本轮循环结束后释放。
+/// 3. 修改 `Mutex` 保护的数据时，需要对获取到的锁保护对象解引用，如示例中的赋值位置所示。
 ///
-/// Note that in contrast to [`std::sync::Mutex`], this implementation does not
-/// poison the mutex when a thread holding the [`MutexGuard`] panics. In such a
-/// case, the mutex will be unlocked. If the panic is caught, this might leave
-/// the data protected by the mutex in an inconsistent state.
+/// Tokio 的 `Mutex` 使用简单的 FIFO（先进先出）策略，所有 [`lock`] 调用会按发起顺序完成。
+/// 因此，它在把锁分配给内部数据访问者时是公平且可预测的。
+/// 每轮循环之后锁都会被释放并重新获取，所以每个任务递增一次值之后都会回到队列末尾。
+/// 任务启动时机仍然存在一定不确定性，但它们开始竞争后会按 FIFO 顺序交替前进。
+/// 最后，由于任意时刻只有一个有效锁保护对象，修改内部值时不会产生数据竞争。
+///
+/// 与 [`std::sync::Mutex`] 不同，此实现不会在持有 [`MutexGuard`] 的线程 panic 时把互斥锁标记为中毒。
+/// 这种情况下互斥锁会被解锁；如果 panic 被捕获，被互斥锁保护的数据可能处于不一致状态。
 ///
 /// [`Mutex`]: struct@Mutex
 /// [`MutexGuard`]: struct@MutexGuard
@@ -137,104 +117,90 @@ pub struct Mutex<T: ?Sized> {
     c: UnsafeCell<T>,
 }
 
-/// A handle to a held `Mutex`. The guard can be held across any `.await` point
-/// as it is [`Send`].
+/// 已持有 `Mutex` 的句柄。由于该保护对象是 [`Send`]，它可以跨任意 `.await` 点持有。
 ///
-/// As long as you have this guard, you have exclusive access to the underlying
-/// `T`. The guard internally borrows the `Mutex`, so the mutex will not be
-/// dropped while a guard exists.
+/// 只要持有此保护对象，就拥有底层 `T` 的独占访问权。
+/// 该保护对象内部借用了 `Mutex`，因此只要保护对象存在，互斥锁本身就不会被释放。
 ///
-/// The lock is automatically released whenever the guard is dropped, at which
-/// point `lock` will succeed yet again.
+/// 保护对象被释放时会自动释放锁，之后新的 `lock` 调用才能再次成功。
 #[clippy::has_significant_drop]
 #[must_use = "if unused the Mutex will immediately unlock"]
 pub struct MutexGuard<'a, T: ?Sized> {
-    // When changing the fields in this struct, make sure to update the
-    // `skip_drop` method.
+    // 修改此结构体字段时，必须同步更新 `skip_drop` 方法。
     #[cfg(all(tokio_unstable, feature = "tracing"))]
     resource_span: tracing::Span,
     lock: &'a Mutex<T>,
 }
 
-/// An owned handle to a held `Mutex`.
+/// 已持有 `Mutex` 的拥有型句柄。
 ///
-/// This guard is only available from a `Mutex` that is wrapped in an [`Arc`]. It
-/// is identical to `MutexGuard`, except that rather than borrowing the `Mutex`,
-/// it clones the `Arc`, incrementing the reference count. This means that
-/// unlike `MutexGuard`, it will have the `'static` lifetime.
+/// 该保护对象只能从包在 [`Arc`] 中的 `Mutex` 获取。
+/// 它的语义与 `MutexGuard` 相同，但不是借用 `Mutex`，而是克隆 `Arc` 并增加引用计数。
+/// 因此它不同于 `MutexGuard`，可以拥有 `'static` 生命周期。
 ///
-/// As long as you have this guard, you have exclusive access to the underlying
-/// `T`. The guard internally keeps a reference-counted pointer to the original
-/// `Mutex`, so even if the lock goes away, the guard remains valid.
+/// 只要持有此保护对象，就拥有底层 `T` 的独占访问权。
+/// 该保护对象内部保留指向原始 `Mutex` 的引用计数指针，所以即使外部锁句柄消失，它仍然有效。
 ///
-/// The lock is automatically released whenever the guard is dropped, at which
-/// point `lock` will succeed yet again.
+/// 保护对象被释放时会自动释放锁，之后新的 `lock` 调用才能再次成功。
 ///
 /// [`Arc`]: std::sync::Arc
 #[clippy::has_significant_drop]
 pub struct OwnedMutexGuard<T: ?Sized> {
-    // When changing the fields in this struct, make sure to update the
-    // `skip_drop` method.
+    // 修改此结构体字段时，必须同步更新 `skip_drop` 方法。
     #[cfg(all(tokio_unstable, feature = "tracing"))]
     resource_span: tracing::Span,
     lock: Arc<Mutex<T>>,
 }
 
-/// A handle to a held `Mutex` that has had a function applied to it via [`MutexGuard::map`].
+/// 通过 [`MutexGuard::map`] 把已持有的 `Mutex` 投影到子字段后的句柄。
 ///
-/// This can be used to hold a subfield of the protected data.
+/// 该类型用于只持有受保护数据中的某个子字段。
 ///
 /// [`MutexGuard::map`]: method@MutexGuard::map
 #[clippy::has_significant_drop]
 #[must_use = "if unused the Mutex will immediately unlock"]
 pub struct MappedMutexGuard<'a, T: ?Sized> {
-    // When changing the fields in this struct, make sure to update the
-    // `skip_drop` method.
+    // 修改此结构体字段时，必须同步更新 `skip_drop` 方法。
     #[cfg(all(tokio_unstable, feature = "tracing"))]
     resource_span: tracing::Span,
     s: &'a semaphore::Semaphore,
     data: *mut T,
-    // Needed to tell the borrow checker that we are holding a `&mut T`
+    // 告诉借用检查器：该保护对象逻辑上持有一个 `&mut T`。
     marker: PhantomData<&'a mut T>,
 }
 
-/// A owned handle to a held `Mutex` that has had a function applied to it via
-/// [`OwnedMutexGuard::map`].
+/// 通过 [`OwnedMutexGuard::map`] 把已持有的 `Mutex` 投影到子字段后的拥有型句柄。
 ///
-/// This can be used to hold a subfield of the protected data.
+/// 该类型用于只持有受保护数据中的某个子字段，同时继续通过 `Arc` 保持原始 `Mutex` 存活。
 ///
 /// [`OwnedMutexGuard::map`]: method@OwnedMutexGuard::map
 #[clippy::has_significant_drop]
 #[must_use = "if unused the Mutex will immediately unlock"]
 pub struct OwnedMappedMutexGuard<T: ?Sized, U: ?Sized = T> {
-    // When changing the fields in this struct, make sure to update the
-    // `skip_drop` method.
+    // 修改此结构体字段时，必须同步更新 `skip_drop` 方法。
     #[cfg(all(tokio_unstable, feature = "tracing"))]
     resource_span: tracing::Span,
     data: *mut U,
     lock: Arc<Mutex<T>>,
 }
 
-/// A helper type used when taking apart a `MutexGuard` without running its
-/// Drop implementation.
-#[allow(dead_code)] // Unused fields are still used in Drop.
+/// 在不运行 `MutexGuard` 的 `Drop` 实现时，用于拆分其字段的辅助类型。
+#[allow(dead_code)] // 未直接读取的字段仍会参与 Drop 语义。
 struct MutexGuardInner<'a, T: ?Sized> {
     #[cfg(all(tokio_unstable, feature = "tracing"))]
     resource_span: tracing::Span,
     lock: &'a Mutex<T>,
 }
 
-/// A helper type used when taking apart a `OwnedMutexGuard` without running
-/// its Drop implementation.
+/// 在不运行 `OwnedMutexGuard` 的 `Drop` 实现时，用于拆分其字段的辅助类型。
 struct OwnedMutexGuardInner<T: ?Sized> {
     #[cfg(all(tokio_unstable, feature = "tracing"))]
     resource_span: tracing::Span,
     lock: Arc<Mutex<T>>,
 }
 
-/// A helper type used when taking apart a `MappedMutexGuard` without running
-/// its Drop implementation.
-#[allow(dead_code)] // Unused fields are still used in Drop.
+/// 在不运行 `MappedMutexGuard` 的 `Drop` 实现时，用于拆分其字段的辅助类型。
+#[allow(dead_code)] // 未直接读取的字段仍会参与 Drop 语义。
 struct MappedMutexGuardInner<'a, T: ?Sized> {
     #[cfg(all(tokio_unstable, feature = "tracing"))]
     resource_span: tracing::Span,
@@ -242,9 +208,8 @@ struct MappedMutexGuardInner<'a, T: ?Sized> {
     data: *mut T,
 }
 
-/// A helper type used when taking apart a `OwnedMappedMutexGuard` without running
-/// its Drop implementation.
-#[allow(dead_code)] // Unused fields are still used in Drop.
+/// 在不运行 `OwnedMappedMutexGuard` 的 `Drop` 实现时，用于拆分其字段的辅助类型。
+#[allow(dead_code)] // 未直接读取的字段仍会参与 Drop 语义。
 struct OwnedMappedMutexGuardInner<T: ?Sized, U: ?Sized> {
     #[cfg(all(tokio_unstable, feature = "tracing"))]
     resource_span: tracing::Span,
@@ -252,9 +217,8 @@ struct OwnedMappedMutexGuardInner<T: ?Sized, U: ?Sized> {
     lock: Arc<Mutex<T>>,
 }
 
-// As long as T: Send, it's fine to send and share Mutex<T> between threads.
-// If T was not Send, sending and sharing a Mutex<T> would be bad, since you can
-// access T through Mutex<T>.
+// 只要 `T: Send`，在线程之间发送和共享 `Mutex<T>` 就是安全的。
+// 如果 `T` 不是 `Send`，仍可以通过 `Mutex<T>` 访问 `T`，跨线程发送该锁会破坏 `T` 的线程边界。
 unsafe impl<T> Send for Mutex<T> where T: ?Sized + Send {}
 unsafe impl<T> Sync for Mutex<T> where T: ?Sized + Send {}
 unsafe impl<T> Sync for MutexGuard<'_, T> where T: ?Sized + Send + Sync {}
@@ -275,16 +239,13 @@ where
 {
 }
 
-/// Error returned from the [`Mutex::try_lock`], [`RwLock::try_read`] and
-/// [`RwLock::try_write`] functions.
+/// [`Mutex::try_lock`]、[`RwLock::try_read`] 和 [`RwLock::try_write`] 返回的错误。
 ///
-/// `Mutex::try_lock` operation will only fail if the mutex is already locked.
+/// `Mutex::try_lock` 只有在互斥锁已经被持有时才会失败。
 ///
-/// `RwLock::try_read` operation will only fail if the lock is currently held
-/// by an exclusive writer.
+/// `RwLock::try_read` 只有在锁当前由独占写者持有时才会失败。
 ///
-/// `RwLock::try_write` operation will only fail if the lock is currently held
-/// by any reader or by an exclusive writer.
+/// `RwLock::try_write` 只有在锁当前由任意读者或独占写者持有时才会失败。
 ///
 /// [`Mutex::try_lock`]: Mutex::try_lock
 /// [`RwLock::try_read`]: fn@super::RwLock::try_read
@@ -305,7 +266,7 @@ impl Error for TryLockError {}
 fn bounds() {
     fn check_send<T: Send>() {}
     fn check_unpin<T: Unpin>() {}
-    // This has to take a value, since the async fn's return type is unnameable.
+    // 这里必须接收具体值，因为 async fn 的返回类型无法直接命名。
     fn check_send_sync_val<T: Send + Sync>(_t: T) {}
     fn check_send_sync<T: Send + Sync>() {}
     fn check_static<T: 'static>() {}
@@ -325,9 +286,9 @@ fn bounds() {
 }
 
 impl<T: ?Sized> Mutex<T> {
-    /// Creates a new lock in an unlocked state ready for use.
+    /// 创建一个可直接使用的未加锁互斥锁。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::Mutex;
@@ -374,14 +335,12 @@ impl<T: ?Sized> Mutex<T> {
         }
     }
 
-    /// Creates a new lock in an unlocked state ready for use.
+    /// 创建一个可直接使用的未加锁互斥锁，可用于常量上下文。
     ///
-    /// When using the `tracing` [unstable feature], a `Mutex` created with
-    /// `const_new` will not be instrumented. As such, it will not be visible
-    /// in [`tokio-console`]. Instead, [`Mutex::new`] should be used to create
-    /// an instrumented object if that is needed.
+    /// 启用 `tracing` [不稳定功能] 时，通过 `const_new` 创建的 `Mutex` 不会被插桩，
+    /// 因而不会显示在 [`tokio-console`] 中。如果需要观测该锁，应使用 [`Mutex::new`] 创建带插桩的对象。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::Mutex;
@@ -390,7 +349,7 @@ impl<T: ?Sized> Mutex<T> {
     /// ```
     ///
     /// [`tokio-console`]: https://github.com/tokio-rs/console
-    /// [unstable feature]: crate#unstable-features
+    /// [不稳定功能]: crate#unstable-features
     #[cfg(not(all(loom, test)))]
     pub const fn const_new(t: T) -> Self
     where
@@ -404,21 +363,16 @@ impl<T: ?Sized> Mutex<T> {
         }
     }
 
-    /// Locks this mutex, causing the current task to yield until the lock has
-    /// been acquired.  When the lock has been acquired, function returns a
-    /// [`MutexGuard`].
+    /// 锁定此互斥锁，当前任务会让出执行权直到获取锁。
+    /// 成功获取锁后，函数返回 [`MutexGuard`]。
     ///
-    /// If the mutex is available to be acquired immediately, then this call
-    /// will typically not yield to the runtime. However, this is not guaranteed
-    /// under all circumstances.
+    /// 如果互斥锁可以立即获取，此调用通常不会让出给运行时；但这个行为并非在所有情况下都保证。
     ///
-    /// # Cancel safety
+    /// # 取消安全
     ///
-    /// This method uses a queue to fairly distribute locks in the order they
-    /// were requested. Cancelling a call to `lock` makes you lose your place in
-    /// the queue.
+    /// 此方法使用队列按请求顺序公平分配锁。取消一次 `lock` 调用会丢失当前在队列中的位置。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::Mutex;
@@ -451,7 +405,7 @@ impl<T: ?Sized> Mutex<T> {
             false,
         );
 
-        #[allow(clippy::let_and_return)] // this lint triggers when disabling tracing
+        #[allow(clippy::let_and_return)] // 禁用 tracing 时会触发该 lint。
         let guard = acquire_fut.await;
 
         #[cfg(all(tokio_unstable, feature = "tracing"))]
@@ -465,23 +419,19 @@ impl<T: ?Sized> Mutex<T> {
         guard
     }
 
-    /// Blockingly locks this `Mutex`. When the lock has been acquired, function returns a
-    /// [`MutexGuard`].
+    /// 以阻塞方式锁定此 `Mutex`。成功获取锁后，函数返回 [`MutexGuard`]。
     ///
-    /// This method is intended for use cases where you
-    /// need to use this mutex in asynchronous code as well as in synchronous code.
+    /// 该方法适用于同一个互斥锁既要在异步代码中使用，也要在同步代码中使用的场景。
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
-    /// This function panics if called within an asynchronous execution context.
+    /// 如果在异步执行上下文中调用此函数，则 panic。
     ///
-    ///   - If you find yourself in an asynchronous execution context and needing
-    ///     to call some (synchronous) function which performs one of these
-    ///     `blocking_` operations, then consider wrapping that call inside
-    ///     [`spawn_blocking()`][crate::runtime::Handle::spawn_blocking]
-    ///     (or [`block_in_place()`][crate::task::block_in_place]).
+    /// - 如果你已经处于异步执行上下文，但需要调用执行这类 `blocking_` 操作的同步函数，
+    ///   请考虑把该调用包装在 [`spawn_blocking()`][crate::runtime::Handle::spawn_blocking]
+    ///   或 [`block_in_place()`][crate::task::block_in_place] 中。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -496,19 +446,19 @@ impl<T: ?Sized> Mutex<T> {
     ///
     ///     let mutex1 = Arc::clone(&mutex);
     ///     let blocking_task = tokio::task::spawn_blocking(move || {
-    ///         // This shall block until the `lock` is released.
+    ///         // 这里会阻塞到 `lock` 被释放。
     ///         let mut n = mutex1.blocking_lock();
     ///         *n = 2;
     ///     });
     ///
     ///     assert_eq!(*lock, 1);
-    ///     // Release the lock.
+    ///     // 释放锁。
     ///     drop(lock);
     ///
-    ///     // Await the completion of the blocking task.
+    ///     // 等待阻塞任务完成。
     ///     blocking_task.await.unwrap();
     ///
-    ///     // Assert uncontended.
+    ///     // 确认此时没有竞争者。
     ///     let n = mutex.try_lock().unwrap();
     ///     assert_eq!(*n, 2);
     /// }
@@ -521,26 +471,21 @@ impl<T: ?Sized> Mutex<T> {
         crate::future::block_on(self.lock())
     }
 
-    /// Blockingly locks this `Mutex`. When the lock has been acquired, function returns an
-    /// [`OwnedMutexGuard`].
+    /// 以阻塞方式锁定此 `Mutex`。成功获取锁后，函数返回 [`OwnedMutexGuard`]。
     ///
-    /// This method is identical to [`Mutex::blocking_lock`], except that the returned
-    /// guard references the `Mutex` with an [`Arc`] rather than by borrowing
-    /// it. Therefore, the `Mutex` must be wrapped in an `Arc` to call this
-    /// method, and the guard will live for the `'static` lifetime, as it keeps
-    /// the `Mutex` alive by holding an `Arc`.
+    /// 此方法与 [`Mutex::blocking_lock`] 语义相同，但返回的保护对象通过 [`Arc`] 持有 `Mutex`，
+    /// 而不是借用它。因此调用此方法时 `Mutex` 必须包在 `Arc` 中；保护对象通过持有 `Arc`
+    /// 保证互斥锁仍然存活，所以可以拥有 `'static` 生命周期。
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
-    /// This function panics if called within an asynchronous execution context.
+    /// 如果在异步执行上下文中调用此函数，则 panic。
     ///
-    ///   - If you find yourself in an asynchronous execution context and needing
-    ///     to call some (synchronous) function which performs one of these
-    ///     `blocking_` operations, then consider wrapping that call inside
-    ///     [`spawn_blocking()`][crate::runtime::Handle::spawn_blocking]
-    ///     (or [`block_in_place()`][crate::task::block_in_place]).
+    /// - 如果你已经处于异步执行上下文，但需要调用执行这类 `blocking_` 操作的同步函数，
+    ///   请考虑把该调用包装在 [`spawn_blocking()`][crate::runtime::Handle::spawn_blocking]
+    ///   或 [`block_in_place()`][crate::task::block_in_place] 中。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -555,19 +500,19 @@ impl<T: ?Sized> Mutex<T> {
     ///
     ///     let mutex1 = Arc::clone(&mutex);
     ///     let blocking_task = tokio::task::spawn_blocking(move || {
-    ///         // This shall block until the `lock` is released.
+    ///         // 这里会阻塞到 `lock` 被释放。
     ///         let mut n = mutex1.blocking_lock_owned();
     ///         *n = 2;
     ///     });
     ///
     ///     assert_eq!(*lock, 1);
-    ///     // Release the lock.
+    ///     // 释放锁。
     ///     drop(lock);
     ///
-    ///     // Await the completion of the blocking task.
+    ///     // 等待阻塞任务完成。
     ///     blocking_task.await.unwrap();
     ///
-    ///     // Assert uncontended.
+    ///     // 确认此时没有竞争者。
     ///     let n = mutex.try_lock().unwrap();
     ///     assert_eq!(*n, 2);
     /// }
@@ -579,27 +524,20 @@ impl<T: ?Sized> Mutex<T> {
         crate::future::block_on(self.lock_owned())
     }
 
-    /// Locks this mutex, causing the current task to yield until the lock has
-    /// been acquired. When the lock has been acquired, this returns an
-    /// [`OwnedMutexGuard`].
+    /// 锁定此互斥锁，当前任务会让出执行权直到获取锁。
+    /// 成功获取锁后，函数返回 [`OwnedMutexGuard`]。
     ///
-    /// If the mutex is available to be acquired immediately, then this call
-    /// will typically not yield to the runtime. However, this is not guaranteed
-    /// under all circumstances.
+    /// 如果互斥锁可以立即获取，此调用通常不会让出给运行时；但这个行为并非在所有情况下都保证。
     ///
-    /// This method is identical to [`Mutex::lock`], except that the returned
-    /// guard references the `Mutex` with an [`Arc`] rather than by borrowing
-    /// it. Therefore, the `Mutex` must be wrapped in an `Arc` to call this
-    /// method, and the guard will live for the `'static` lifetime, as it keeps
-    /// the `Mutex` alive by holding an `Arc`.
+    /// 此方法与 [`Mutex::lock`] 语义相同，但返回的保护对象通过 [`Arc`] 持有 `Mutex`，
+    /// 而不是借用它。因此调用此方法时 `Mutex` 必须包在 `Arc` 中；保护对象通过持有 `Arc`
+    /// 保证互斥锁仍然存活，所以可以拥有 `'static` 生命周期。
     ///
-    /// # Cancel safety
+    /// # 取消安全
     ///
-    /// This method uses a queue to fairly distribute locks in the order they
-    /// were requested. Cancelling a call to `lock_owned` makes you lose your
-    /// place in the queue.
+    /// 此方法使用队列按请求顺序公平分配锁。取消一次 `lock_owned` 调用会丢失当前在队列中的位置。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::Mutex;
@@ -638,7 +576,7 @@ impl<T: ?Sized> Mutex<T> {
             false,
         );
 
-        #[allow(clippy::let_and_return)] // this lint triggers when disabling tracing
+        #[allow(clippy::let_and_return)] // 禁用 tracing 时会触发该 lint。
         let guard = acquire_fut.await;
 
         #[cfg(all(tokio_unstable, feature = "tracing"))]
@@ -656,17 +594,15 @@ impl<T: ?Sized> Mutex<T> {
         crate::trace::async_trace_leaf().await;
 
         self.s.acquire(1).await.unwrap_or_else(|_| {
-            // The semaphore was closed. but, we never explicitly close it, and
-            // we own it exclusively, which means that this can never happen.
+            // 信号量不会被显式关闭；互斥锁独占持有它，因此这里理论上不可达。
             unreachable!()
         });
     }
 
-    /// Attempts to acquire the lock, and returns [`TryLockError`] if the
-    /// lock is currently held somewhere else.
+    /// 尝试立即获取锁；如果锁当前已经在别处被持有，则返回 [`TryLockError`]。
     ///
     /// [`TryLockError`]: TryLockError
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::Mutex;
@@ -702,12 +638,12 @@ impl<T: ?Sized> Mutex<T> {
         }
     }
 
-    /// Returns a mutable reference to the underlying data.
+    /// 返回指向内部数据的可变引用。
     ///
-    /// Since this call borrows the `Mutex` mutably, no actual locking needs to
-    /// take place -- the mutable borrow statically guarantees no locks exist.
+    /// 由于此调用会可变借用整个 `Mutex`，无需实际加锁：
+    /// 可变借用已经在静态层面保证不存在其他活动锁保护对象。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::Mutex;
@@ -723,18 +659,15 @@ impl<T: ?Sized> Mutex<T> {
         self.c.get_mut()
     }
 
-    /// Attempts to acquire the lock, and returns [`TryLockError`] if the lock
-    /// is currently held somewhere else.
+    /// 尝试立即获取锁；如果锁当前已经在别处被持有，则返回 [`TryLockError`]。
     ///
-    /// This method is identical to [`Mutex::try_lock`], except that the
-    /// returned  guard references the `Mutex` with an [`Arc`] rather than by
-    /// borrowing it. Therefore, the `Mutex` must be wrapped in an `Arc` to call
-    /// this method, and the guard will live for the `'static` lifetime, as it
-    /// keeps the `Mutex` alive by holding an `Arc`.
+    /// 此方法与 [`Mutex::try_lock`] 语义相同，但返回的保护对象通过 [`Arc`] 持有 `Mutex`，
+    /// 而不是借用它。因此调用此方法时 `Mutex` 必须包在 `Arc` 中；保护对象通过持有 `Arc`
+    /// 保证互斥锁仍然存活，所以可以拥有 `'static` 生命周期。
     ///
     /// [`TryLockError`]: TryLockError
     /// [`Arc`]: std::sync::Arc
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::Mutex;
@@ -770,8 +703,9 @@ impl<T: ?Sized> Mutex<T> {
         }
     }
 
-    /// Consumes the mutex, returning the underlying data.
-    /// # Examples
+    /// 消费此互斥锁并返回内部数据。
+    ///
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::Mutex;
@@ -821,13 +755,13 @@ where
     }
 }
 
-// === impl MutexGuard ===
+// === `MutexGuard` 实现 ===
 
 impl<'a, T: ?Sized> MutexGuard<'a, T> {
     fn skip_drop(self) -> MutexGuardInner<'a, T> {
         let me = mem::ManuallyDrop::new(self);
-        // SAFETY: This duplicates the `resource_span` and then forgets the
-        // original. In the end, we have not duplicated or forgotten any values.
+        // SAFETY: 这里复制 `resource_span`，随后遗忘原始保护对象。
+        // 最终效果只是把字段移动出来，不会重复拥有或遗漏释放任何值。
         MutexGuardInner {
             #[cfg(all(tokio_unstable, feature = "tracing"))]
             resource_span: unsafe { std::ptr::read(&me.resource_span) },
@@ -835,14 +769,14 @@ impl<'a, T: ?Sized> MutexGuard<'a, T> {
         }
     }
 
-    /// Makes a new [`MappedMutexGuard`] for a component of the locked data.
+    /// 为已加锁数据中的某个组成部分创建新的 [`MappedMutexGuard`]。
     ///
-    /// This operation cannot fail as the [`MutexGuard`] passed in already locked the mutex.
+    /// 传入的 [`MutexGuard`] 已经持有互斥锁，因此该操作不会失败。
     ///
-    /// This is an associated function that needs to be used as `MutexGuard::map(...)`. A method
-    /// would interfere with methods of the same name on the contents of the locked data.
+    /// 这是一个关联函数，需要以 `MutexGuard::map(...)` 的形式调用。
+    /// 如果做成方法，会与受保护数据上同名方法的调用产生冲突。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::{Mutex, MutexGuard};
@@ -882,15 +816,15 @@ impl<'a, T: ?Sized> MutexGuard<'a, T> {
         }
     }
 
-    /// Attempts to make a new [`MappedMutexGuard`] for a component of the locked data. The
-    /// original guard is returned if the closure returns `None`.
+    /// 尝试为已加锁数据中的某个组成部分创建新的 [`MappedMutexGuard`]。
+    /// 如果闭包返回 `None`，则返回原始保护对象。
     ///
-    /// This operation cannot fail as the [`MutexGuard`] passed in already locked the mutex.
+    /// 传入的 [`MutexGuard`] 已经持有互斥锁，因此该操作本身不会因为锁状态而失败。
     ///
-    /// This is an associated function that needs to be used as `MutexGuard::try_map(...)`. A
-    /// method would interfere with methods of the same name on the contents of the locked data.
+    /// 这是一个关联函数，需要以 `MutexGuard::try_map(...)` 的形式调用。
+    /// 如果做成方法，会与受保护数据上同名方法的调用产生冲突。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::{Mutex, MutexGuard};
@@ -934,7 +868,7 @@ impl<'a, T: ?Sized> MutexGuard<'a, T> {
         })
     }
 
-    /// Returns a reference to the original `Mutex`.
+    /// 返回指向原始 `Mutex` 的引用。
     ///
     /// ```
     /// use tokio::sync::{Mutex, MutexGuard};
@@ -1000,13 +934,13 @@ impl<T: ?Sized + fmt::Display> fmt::Display for MutexGuard<'_, T> {
     }
 }
 
-// === impl OwnedMutexGuard ===
+// === `OwnedMutexGuard` 实现 ===
 
 impl<T: ?Sized> OwnedMutexGuard<T> {
     fn skip_drop(self) -> OwnedMutexGuardInner<T> {
         let me = mem::ManuallyDrop::new(self);
-        // SAFETY: This duplicates the values in every field of the guard, then
-        // forgets the originals, so in the end no value is duplicated.
+        // SAFETY: 这里复制保护对象每个字段的值，随后遗忘原始保护对象。
+        // 最终效果只是把字段移动出来，不会让任何值被重复拥有。
         unsafe {
             OwnedMutexGuardInner {
                 lock: ptr::read(&me.lock),
@@ -1016,14 +950,14 @@ impl<T: ?Sized> OwnedMutexGuard<T> {
         }
     }
 
-    /// Makes a new [`OwnedMappedMutexGuard`] for a component of the locked data.
+    /// 为已加锁数据中的某个组成部分创建新的 [`OwnedMappedMutexGuard`]。
     ///
-    /// This operation cannot fail as the [`OwnedMutexGuard`] passed in already locked the mutex.
+    /// 传入的 [`OwnedMutexGuard`] 已经持有互斥锁，因此该操作不会失败。
     ///
-    /// This is an associated function that needs to be used as `OwnedMutexGuard::map(...)`. A method
-    /// would interfere with methods of the same name on the contents of the locked data.
+    /// 这是一个关联函数，需要以 `OwnedMutexGuard::map(...)` 的形式调用。
+    /// 如果做成方法，会与受保护数据上同名方法的调用产生冲突。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -1063,15 +997,15 @@ impl<T: ?Sized> OwnedMutexGuard<T> {
         }
     }
 
-    /// Attempts to make a new [`OwnedMappedMutexGuard`] for a component of the locked data. The
-    /// original guard is returned if the closure returns `None`.
+    /// 尝试为已加锁数据中的某个组成部分创建新的 [`OwnedMappedMutexGuard`]。
+    /// 如果闭包返回 `None`，则返回原始保护对象。
     ///
-    /// This operation cannot fail as the [`OwnedMutexGuard`] passed in already locked the mutex.
+    /// 传入的 [`OwnedMutexGuard`] 已经持有互斥锁，因此该操作本身不会因为锁状态而失败。
     ///
-    /// This is an associated function that needs to be used as `OwnedMutexGuard::try_map(...)`. A
-    /// method would interfere with methods of the same name on the contents of the locked data.
+    /// 这是一个关联函数，需要以 `OwnedMutexGuard::try_map(...)` 的形式调用。
+    /// 如果做成方法，会与受保护数据上同名方法的调用产生冲突。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -1115,7 +1049,7 @@ impl<T: ?Sized> OwnedMutexGuard<T> {
         })
     }
 
-    /// Returns a reference to the original `Arc<Mutex>`.
+    /// 返回指向原始 `Arc<Mutex>` 的引用。
     ///
     /// ```
     /// use std::sync::Arc;
@@ -1182,7 +1116,7 @@ impl<T: ?Sized + fmt::Display> fmt::Display for OwnedMutexGuard<T> {
     }
 }
 
-// === impl MappedMutexGuard ===
+// === `MappedMutexGuard` 实现 ===
 
 impl<'a, T: ?Sized> MappedMutexGuard<'a, T> {
     fn skip_drop(self) -> MappedMutexGuardInner<'a, T> {
@@ -1195,12 +1129,12 @@ impl<'a, T: ?Sized> MappedMutexGuard<'a, T> {
         }
     }
 
-    /// Makes a new [`MappedMutexGuard`] for a component of the locked data.
+    /// 为已加锁数据中的某个组成部分创建新的 [`MappedMutexGuard`]。
     ///
-    /// This operation cannot fail as the [`MappedMutexGuard`] passed in already locked the mutex.
+    /// 传入的 [`MappedMutexGuard`] 已经持有互斥锁，因此该操作不会失败。
     ///
-    /// This is an associated function that needs to be used as `MappedMutexGuard::map(...)`. A
-    /// method would interfere with methods of the same name on the contents of the locked data.
+    /// 这是一个关联函数，需要以 `MappedMutexGuard::map(...)` 的形式调用。
+    /// 如果做成方法，会与受保护数据上同名方法的调用产生冲突。
     ///
     /// [`MappedMutexGuard`]: struct@MappedMutexGuard
     #[inline]
@@ -1219,13 +1153,13 @@ impl<'a, T: ?Sized> MappedMutexGuard<'a, T> {
         }
     }
 
-    /// Attempts to make a new [`MappedMutexGuard`] for a component of the locked data. The
-    /// original guard is returned if the closure returns `None`.
+    /// 尝试为已加锁数据中的某个组成部分创建新的 [`MappedMutexGuard`]。
+    /// 如果闭包返回 `None`，则返回原始保护对象。
     ///
-    /// This operation cannot fail as the [`MappedMutexGuard`] passed in already locked the mutex.
+    /// 传入的 [`MappedMutexGuard`] 已经持有互斥锁，因此该操作本身不会因为锁状态而失败。
     ///
-    /// This is an associated function that needs to be used as `MappedMutexGuard::try_map(...)`. A
-    /// method would interfere with methods of the same name on the contents of the locked data.
+    /// 这是一个关联函数，需要以 `MappedMutexGuard::try_map(...)` 的形式调用。
+    /// 如果做成方法，会与受保护数据上同名方法的调用产生冲突。
     ///
     /// [`MappedMutexGuard`]: struct@MappedMutexGuard
     #[inline]
@@ -1287,13 +1221,13 @@ impl<'a, T: ?Sized + fmt::Display> fmt::Display for MappedMutexGuard<'a, T> {
     }
 }
 
-// === impl OwnedMappedMutexGuard ===
+// === `OwnedMappedMutexGuard` 实现 ===
 
 impl<T: ?Sized, U: ?Sized> OwnedMappedMutexGuard<T, U> {
     fn skip_drop(self) -> OwnedMappedMutexGuardInner<T, U> {
         let me = mem::ManuallyDrop::new(self);
-        // SAFETY: This duplicates the values in every field of the guard, then
-        // forgets the originals, so in the end no value is duplicated.
+        // SAFETY: 这里复制保护对象每个字段的值，随后遗忘原始保护对象。
+        // 最终效果只是把字段移动出来，不会让任何值被重复拥有。
         unsafe {
             OwnedMappedMutexGuardInner {
                 data: me.data,
@@ -1304,12 +1238,12 @@ impl<T: ?Sized, U: ?Sized> OwnedMappedMutexGuard<T, U> {
         }
     }
 
-    /// Makes a new [`OwnedMappedMutexGuard`] for a component of the locked data.
+    /// 为已加锁数据中的某个组成部分创建新的 [`OwnedMappedMutexGuard`]。
     ///
-    /// This operation cannot fail as the [`OwnedMappedMutexGuard`] passed in already locked the mutex.
+    /// 传入的 [`OwnedMappedMutexGuard`] 已经持有互斥锁，因此该操作不会失败。
     ///
-    /// This is an associated function that needs to be used as `OwnedMappedMutexGuard::map(...)`. A method
-    /// would interfere with methods of the same name on the contents of the locked data.
+    /// 这是一个关联函数，需要以 `OwnedMappedMutexGuard::map(...)` 的形式调用。
+    /// 如果做成方法，会与受保护数据上同名方法的调用产生冲突。
     ///
     /// [`OwnedMappedMutexGuard`]: struct@OwnedMappedMutexGuard
     #[inline]
@@ -1327,13 +1261,13 @@ impl<T: ?Sized, U: ?Sized> OwnedMappedMutexGuard<T, U> {
         }
     }
 
-    /// Attempts to make a new [`OwnedMappedMutexGuard`] for a component of the locked data. The
-    /// original guard is returned if the closure returns `None`.
+    /// 尝试为已加锁数据中的某个组成部分创建新的 [`OwnedMappedMutexGuard`]。
+    /// 如果闭包返回 `None`，则返回原始保护对象。
     ///
-    /// This operation cannot fail as the [`OwnedMutexGuard`] passed in already locked the mutex.
+    /// 传入的 [`OwnedMutexGuard`] 已经持有互斥锁，因此该操作本身不会因为锁状态而失败。
     ///
-    /// This is an associated function that needs to be used as `OwnedMutexGuard::try_map(...)`. A
-    /// method would interfere with methods of the same name on the contents of the locked data.
+    /// 这是一个关联函数，需要以 `OwnedMutexGuard::try_map(...)` 的形式调用。
+    /// 如果做成方法，会与受保护数据上同名方法的调用产生冲突。
     ///
     /// [`OwnedMutexGuard`]: struct@OwnedMutexGuard
     /// [`OwnedMappedMutexGuard`]: struct@OwnedMappedMutexGuard

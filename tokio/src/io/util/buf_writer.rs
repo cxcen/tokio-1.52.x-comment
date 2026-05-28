@@ -8,22 +8,18 @@ use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 
 pin_project! {
-    /// Wraps a writer and buffers its output.
+    /// 包装写入端并缓冲其输出。
     ///
-    /// It can be excessively inefficient to work directly with something that
-    /// implements [`AsyncWrite`]. A `BufWriter` keeps an in-memory buffer of data and
-    /// writes it to an underlying writer in large, infrequent batches.
+    /// 直接频繁调用 [`AsyncWrite`] 可能效率很低。`BufWriter` 会把小块写入先保存在
+    /// 内存缓冲区中，再以较少次数、较大块地写到底层写入端。
     ///
-    /// `BufWriter` can improve the speed of programs that make *small* and
-    /// *repeated* write calls to the same file or network socket. It does not
-    /// help when writing very large amounts at once, or writing just one or a few
-    /// times. It also provides no advantage when writing to a destination that is
-    /// in memory, like a `Vec<u8>`.
+    /// 当程序对同一个文件或网络套接字进行*小块且重复*的写入时，`BufWriter` 通常能
+    /// 降低系统调用次数。若每次都写入大量数据，或者只写一两次，它通常没有帮助；
+    /// 对 `Vec<u8>` 这类内存目标也没有额外优势。
     ///
-    /// When the `BufWriter` is dropped, the contents of its buffer will be
-    /// discarded. Creating multiple instances of a `BufWriter` on the same
-    /// stream can cause data loss. If you need to write out the contents of its
-    /// buffer, you must manually call flush before the writer is dropped.
+    /// 丢弃 `BufWriter` 时，内部尚未刷新的缓冲数据会被丢弃。对同一个流创建多个
+    /// `BufWriter` 也可能导致写入顺序和缓冲内容不可预期。需要保证数据写到底层目标时，
+    /// 必须在丢弃前显式调用 [`flush`]。
     ///
     /// [`AsyncWrite`]: AsyncWrite
     /// [`flush`]: super::AsyncWriteExt::flush
@@ -39,13 +35,14 @@ pin_project! {
 }
 
 impl<W: AsyncWrite> BufWriter<W> {
-    /// Creates a new `BufWriter` with a default buffer capacity. The default is currently 8 KB,
-    /// but may change in the future.
+    /// 使用默认缓冲区容量创建 `BufWriter`。
+    ///
+    /// 当前默认容量为 8 KB，但该值属于实现细节，未来版本可能调整。
     pub fn new(inner: W) -> Self {
         Self::with_capacity(DEFAULT_BUF_SIZE, inner)
     }
 
-    /// Creates a new `BufWriter` with the specified buffer capacity.
+    /// 使用指定缓冲区容量创建 `BufWriter`。
     pub fn with_capacity(cap: usize, inner: W) -> Self {
         Self {
             inner,
@@ -83,33 +80,33 @@ impl<W: AsyncWrite> BufWriter<W> {
         Poll::Ready(ret)
     }
 
-    /// Gets a reference to the underlying writer.
+    /// 获取底层写入端的共享引用。
     pub fn get_ref(&self) -> &W {
         &self.inner
     }
 
-    /// Gets a mutable reference to the underlying writer.
+    /// 获取底层写入端的可变引用。
     ///
-    /// It is inadvisable to directly write to the underlying writer.
+    /// 不建议直接写入底层写入端，因为这会绕过 `BufWriter` 中尚未刷新的缓冲数据。
     pub fn get_mut(&mut self) -> &mut W {
         &mut self.inner
     }
 
-    /// Gets a pinned mutable reference to the underlying writer.
+    /// 获取底层写入端的固定可变引用。
     ///
-    /// It is inadvisable to directly write to the underlying writer.
+    /// 不建议直接写入底层写入端，因为这会绕过 `BufWriter` 中尚未刷新的缓冲数据。
     pub fn get_pin_mut(self: Pin<&mut Self>) -> Pin<&mut W> {
         self.project().inner
     }
 
-    /// Consumes this `BufWriter`, returning the underlying writer.
+    /// 消费该 `BufWriter`，返回底层写入端。
     ///
-    /// Note that any leftover data in the internal buffer is lost.
+    /// 注意：内部缓冲区中尚未刷新的数据会丢失。
     pub fn into_inner(self) -> W {
         self.inner
     }
 
-    /// Returns a reference to the internally buffered data.
+    /// 返回当前内部缓冲区中尚未刷新的数据。
     pub fn buffer(&self) -> &[u8] {
         &self.buf
     }
@@ -147,24 +144,22 @@ impl<W: AsyncWrite> AsyncWrite for BufWriter<W> {
             }
             let me = self.as_mut().project();
             if total_len >= me.buf.capacity() {
-                // It's more efficient to pass the slices directly to the
-                // underlying writer than to buffer them.
-                // The case when the total_len calculation saturates at
-                // usize::MAX is also handled here.
+                // 数据量已经达到或超过缓冲容量时，直接把切片交给底层写入端更高效。
+                // `total_len` 饱和到 `usize::MAX` 的情况也会走这条直接写路径。
                 me.inner.poll_write_vectored(cx, bufs)
             } else {
                 bufs.iter().for_each(|b| me.buf.extend_from_slice(b));
                 Poll::Ready(Ok(total_len))
             }
         } else {
-            // Remove empty buffers at the beginning of bufs.
+            // 跳过开头的空缓冲区，避免后续逻辑把空写误认为进展。
             while bufs.first().map(|buf| buf.len()) == Some(0) {
                 bufs = &bufs[1..];
             }
             if bufs.is_empty() {
                 return Poll::Ready(Ok(0));
             }
-            // Flush if the first buffer doesn't fit.
+            // 第一个非空缓冲区放不进内部缓冲区时，先刷新已有数据。
             let first_len = bufs[0].len();
             if first_len > self.buf.capacity() - self.buf.len() {
                 ready!(self.as_mut().flush_buf(cx))?;
@@ -172,8 +167,7 @@ impl<W: AsyncWrite> AsyncWrite for BufWriter<W> {
             }
             let me = self.as_mut().project();
             if first_len >= me.buf.capacity() {
-                // The slice is at least as large as the buffering capacity,
-                // so it's better to write it directly, bypassing the buffer.
+                // 单个切片已经不小于缓冲容量，直接写到底层目标更合适。
                 debug_assert!(me.buf.is_empty());
                 return me.inner.poll_write(cx, &bufs[0]);
             } else {
@@ -182,7 +176,7 @@ impl<W: AsyncWrite> AsyncWrite for BufWriter<W> {
             }
             let mut total_written = first_len;
             debug_assert!(total_written != 0);
-            // Append the buffers that fit in the internal buffer.
+            // 继续追加还能放进内部缓冲区的切片。
             for buf in bufs {
                 if buf.len() > me.buf.capacity() - me.buf.len() {
                     break;
@@ -212,22 +206,21 @@ impl<W: AsyncWrite> AsyncWrite for BufWriter<W> {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum SeekState {
-    /// `start_seek` has not been called.
+    /// 尚未调用 `start_seek`。
     Init,
-    /// `start_seek` has been called, but `poll_complete` has not yet been called.
+    /// 已经调用 `start_seek`，但尚未调用 `poll_complete` 推进。
     Start(SeekFrom),
-    /// Waiting for completion of `poll_complete`.
+    /// 正在等待 `poll_complete` 完成。
     Pending,
 }
 
-/// Seek to the offset, in bytes, in the underlying writer.
+/// 在底层写入端中按字节偏移执行 seek。
 ///
-/// Seeking always writes out the internal buffer before seeking.
+/// seek 前总会先写出内部缓冲区。这样可以保证位置移动不会越过尚未提交到底层目标的数据。
 impl<W: AsyncWrite + AsyncSeek> AsyncSeek for BufWriter<W> {
     fn start_seek(self: Pin<&mut Self>, pos: SeekFrom) -> io::Result<()> {
-        // We need to flush the internal buffer before seeking.
-        // It receives a `Context` and returns a `Poll`, so it cannot be called
-        // inside `start_seek`.
+        // seek 前必须刷新内部缓冲区；但刷新需要 `Context` 并返回 `Poll`，
+        // 不能在 `start_seek` 内完成，因此这里只保存待执行状态。
         *self.project().seek_state = SeekState::Start(pos);
         Ok(())
     }
@@ -241,12 +234,12 @@ impl<W: AsyncWrite + AsyncSeek> AsyncSeek for BufWriter<W> {
             SeekState::Pending => None,
         };
 
-        // Flush the internal buffer before seeking.
+        // seek 前先刷新内部缓冲区。
         ready!(self.as_mut().flush_buf(cx))?;
 
         let mut me = self.project();
         if let Some(pos) = pos {
-            // Ensure previous seeks have finished before starting a new one
+            // 开始新的 seek 前，先确保底层之前的 seek 已完成。
             ready!(me.inner.as_mut().poll_complete(cx))?;
             if let Err(e) = me.inner.as_mut().start_seek(pos) {
                 *me.seek_state = SeekState::Init;

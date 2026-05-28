@@ -1,35 +1,25 @@
 use crate::task::JoinHandle;
 
 cfg_rt_multi_thread! {
-    /// Runs the provided blocking function on the current thread without
-    /// blocking the executor.
+    /// 在当前线程上运行给定阻塞函数，同时避免阻塞执行器。
     ///
-    /// In general, issuing a blocking call or performing a lot of compute in a
-    /// future without yielding is problematic, as it may prevent the executor
-    /// from driving other tasks forward. Calling this function informs the
-    /// executor that the currently executing task is about to block the thread,
-    /// so the executor is able to hand off any other tasks it has to a new
-    /// worker thread before that happens. See the [CPU-bound tasks and blocking
-    /// code][blocking] section for more information.
+    /// 一般来说，在 future 中发起阻塞调用，或在不让出的情况下执行大量计算，都可能阻止执行器推进其他任务。
+    /// 调用此函数会告知执行器：当前正在执行的任务即将阻塞线程。
+    /// 因此，执行器可在阻塞发生前把其他任务交给新的 worker 线程。
+    /// 更多信息见 [CPU-bound tasks and blocking code][blocking]。
     ///
-    /// Be aware that although this function avoids starving other independently
-    /// spawned tasks, any other code running concurrently in the same task will
-    /// be suspended during the call to `block_in_place`. This can happen e.g.
-    /// when using the [`join!`] macro. To avoid this issue, use
-    /// [`spawn_blocking`] instead of `block_in_place`.
+    /// 需要注意，虽然此函数可以避免饿死其他独立派生的任务，
+    /// 但同一任务内并发运行的其他代码会在 `block_in_place` 调用期间暂停。
+    /// 例如使用 [`join!`] 宏时可能出现这种情况。
+    /// 若要避免该问题，请使用 [`spawn_blocking`] 而不是 `block_in_place`。
     ///
-    /// Note that this function cannot be used within a [`current_thread`] runtime
-    /// because in this case there are no other worker threads to hand off tasks
-    /// to. On the other hand, calling the function outside a runtime is
-    /// allowed. In this case, `block_in_place` just calls the provided closure
-    /// normally.
+    /// 此函数不能在 [`current_thread`] 运行时内使用，因为此时没有其他 worker 线程可接手任务。
+    /// 另一方面，允许在运行时之外调用此函数；此时 `block_in_place` 只会普通调用给定闭包。
     ///
-    /// Code running behind `block_in_place` cannot be cancelled. When you shut
-    /// down the executor, it will wait indefinitely for all blocking operations
-    /// to finish. You can use [`shutdown_timeout`] to stop waiting for them
-    /// after a certain timeout. Be aware that this will still not cancel the
-    /// tasks — they are simply allowed to keep running after the method
-    /// returns.
+    /// `block_in_place` 中运行的代码无法被取消。
+    /// 关闭执行器时，它会无限期等待所有阻塞操作完成。
+    /// 可使用 [`shutdown_timeout`] 在指定超时后停止等待。
+    /// 但这仍然不会取消这些任务；方法返回后，它们只是被允许继续运行。
     ///
     /// [blocking]: ../index.html#cpu-bound-tasks-and-blocking-code
     /// [`spawn_blocking`]: fn@crate::task::spawn_blocking
@@ -37,20 +27,19 @@ cfg_rt_multi_thread! {
     /// [`thread::spawn`]: fn@std::thread::spawn
     /// [`shutdown_timeout`]: fn@crate::runtime::Runtime::shutdown_timeout
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::task;
     ///
     /// # async fn docs() {
     /// task::block_in_place(move || {
-    ///     // do some compute-heavy work or call synchronous code
+    ///     // 执行计算密集型工作，或调用同步代码。
     /// });
     /// # }
     /// ```
     ///
-    /// Code running inside `block_in_place` may use `block_on` to reenter the
-    /// async context.
+    /// `block_in_place` 内部运行的代码可以使用 `block_on` 重新进入异步上下文。
     ///
     /// ```
     /// use tokio::task;
@@ -59,15 +48,15 @@ cfg_rt_multi_thread! {
     /// # async fn docs() {
     /// task::block_in_place(move || {
     ///     Handle::current().block_on(async move {
-    ///         // do something async
+    ///         // 执行一些异步操作。
     ///     });
     /// });
     /// # }
     /// ```
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
-    /// This function panics if called from a [`current_thread`] runtime.
+    /// 如果从 [`current_thread`] 运行时调用此函数，则 panic。
     ///
     /// [`current_thread`]: fn@crate::runtime::Builder::new_current_thread
     #[track_caller]
@@ -80,82 +69,64 @@ cfg_rt_multi_thread! {
 }
 
 cfg_rt! {
-    /// Runs the provided closure on a thread where blocking is acceptable.
+    /// 在允许阻塞的线程上运行给定闭包。
     ///
-    /// In general, issuing a blocking call or performing a lot of compute in a
-    /// future without yielding is problematic, as it may prevent the executor from
-    /// driving other futures forward. This function runs the provided closure on a
-    /// thread dedicated to blocking operations. See the [CPU-bound tasks and
-    /// blocking code][blocking] section for more information.
+    /// 一般来说，在 future 中发起阻塞调用，或在不让出的情况下执行大量计算，都可能阻止执行器推进其他 future。
+    /// 此函数会在专用于阻塞操作的线程上运行给定闭包。
+    /// 更多信息见 [CPU-bound tasks and blocking code][blocking]。
     ///
-    /// Tokio will spawn more blocking threads when they are requested through this
-    /// function until the upper limit configured on the [`Builder`] is reached.
-    /// After reaching the upper limit, the tasks are put in a queue.
-    /// The thread limit is very large by default, because `spawn_blocking` is often
-    /// used for various kinds of IO operations that cannot be performed
-    /// asynchronously.  When you run CPU-bound code using `spawn_blocking`, you
-    /// should keep this large upper limit in mind. When running many CPU-bound
-    /// computations, a semaphore or some other synchronization primitive should be
-    /// used to limit the number of computations executed in parallel. Specialized
-    /// CPU-bound executors, such as [rayon], may also be a good fit.
+    /// 通过此函数请求阻塞线程时，Tokio 会继续创建更多阻塞线程，直到达到 [`Builder`] 配置的上限。
+    /// 达到上限后，任务会进入队列等待。
+    /// 默认线程上限非常大，因为 `spawn_blocking` 经常用于各种无法异步执行的 IO 操作。
+    /// 使用 `spawn_blocking` 运行 CPU 密集型代码时，需要注意这个较大的上限。
+    /// 若要运行大量 CPU 密集型计算，应使用 semaphore 或其他同步原语限制并行计算数量。
+    /// 专门的 CPU 密集型执行器，例如 [rayon]，也可能更合适。
     ///
-    /// This function is intended for non-async operations that eventually finish on
-    /// their own. If you want to spawn an ordinary thread, you should use
-    /// [`thread::spawn`] instead.
+    /// 此函数面向最终会自行结束的非异步操作。
+    /// 如果想派生普通线程，应改用 [`thread::spawn`]。
     ///
-    /// Be aware that tasks spawned using `spawn_blocking` cannot be aborted
-    /// because they are not async. If you call [`abort`] on a `spawn_blocking`
-    /// task, then this *will not have any effect*, and the task will continue
-    /// running normally. The exception is if the task has not started running
-    /// yet; in that case, calling `abort` may prevent the task from starting.
+    /// 需要注意，通过 `spawn_blocking` 派生的任务不是异步任务，因此无法中止。
+    /// 如果对 `spawn_blocking` 任务调用 [`abort`]，通常*不会产生任何效果*，任务会继续正常运行。
+    /// 例外是任务尚未开始运行时，调用 `abort` 可能阻止它启动。
     ///
-    /// When you shut down the executor, it will attempt to `abort` all tasks
-    /// including `spawn_blocking` tasks. However, `spawn_blocking` tasks
-    /// cannot be aborted once they start running, which means that runtime
-    /// shutdown will wait indefinitely for all started `spawn_blocking` to
-    /// finish running. You can use [`shutdown_timeout`] to stop waiting for
-    /// them after a certain timeout. Be aware that this will still not cancel
-    /// the tasks — they are simply allowed to keep running after the method
-    /// returns. It is possible for a blocking task to be cancelled if it has
-    /// not yet started running, but this is not guaranteed.
+    /// 关闭执行器时，它会尝试 `abort` 所有任务，包括 `spawn_blocking` 任务。
+    /// 但是，`spawn_blocking` 任务一旦开始运行就无法被中止，
+    /// 因此运行时关闭会无限期等待所有已启动的 `spawn_blocking` 任务结束。
+    /// 可使用 [`shutdown_timeout`] 在指定超时后停止等待。
+    /// 但这仍然不会取消这些任务；方法返回后，它们只是被允许继续运行。
+    /// 如果阻塞任务尚未开始运行，可能被取消，但不保证一定如此。
     ///
-    /// # When to use `spawn_blocking` vs dedicated threads
+    /// # 何时使用 `spawn_blocking` 与专用线程
     ///
-    /// `spawn_blocking` is intended for *bounded* blocking work that eventually finishes.
-    /// Each call occupies a thread from the runtime's blocking thread pool for the duration
-    /// of the task. Long-lived tasks therefore reduce the pool's effective capacity, which
-    /// can delay other blocking operations once the pool is saturated and work is queued.
+    /// `spawn_blocking` 适用于最终会完成的*有界*阻塞工作。
+    /// 每次调用都会在任务运行期间占用运行时阻塞线程池中的一个线程。
+    /// 因此，长生命周期任务会降低线程池有效容量；一旦线程池饱和并开始排队，会延迟其他阻塞操作。
     ///
-    /// For workloads that run indefinitely or for extended periods (for example,
-    /// background workers or persistent processing loops), prefer a dedicated thread created with
-    /// [`thread::spawn`].
+    /// 对于无限期运行或长时间运行的工作负载，例如后台 worker 或持久处理循环，
+    /// 应优先使用 [`thread::spawn`] 创建专用线程。
     ///
-    /// As a rule of thumb:
-    /// - Use `spawn_blocking` for short-lived blocking operations
-    /// - Use dedicated threads for long-lived or persistent blocking workloads
+    /// 经验规则：
     ///
-    /// Note that if you are using the single threaded runtime, this function will
-    /// still spawn additional threads for blocking operations. The current-thread
-    /// scheduler's single thread is only used for asynchronous code.
+    /// - 短生命周期阻塞操作使用 `spawn_blocking`。
+    /// - 长生命周期或持久阻塞工作负载使用专用线程。
     ///
-    /// # Related APIs and patterns for bridging asynchronous and blocking code
+    /// 即使使用单线程运行时，此函数仍会为阻塞操作派生额外线程。
+    /// 当前线程调度器的单线程只用于异步代码。
     ///
-    /// In simple cases, it is sufficient to have the closure accept input
-    /// parameters at creation time and return a single value (or struct/tuple, etc.).
+    /// # 连接异步代码与阻塞代码的相关 API 和模式
     ///
-    /// For more complex situations in which it is desirable to stream data to or from
-    /// the synchronous context, the [`mpsc channel`] has `blocking_send` and
-    /// `blocking_recv` methods for use in non-async code such as the thread created
-    /// by `spawn_blocking`.
+    /// 简单场景下，让闭包在创建时接收输入参数，并返回单个值、结构体或元组等结果即可。
     ///
-    /// Another option is [`SyncIoBridge`] for cases where the synchronous context
-    /// is operating on byte streams.  For example, you might use an asynchronous
-    /// HTTP client such as [hyper] to fetch data, but perform complex parsing
-    /// of the payload body using a library written for synchronous I/O.
+    /// 更复杂的场景可能需要向同步上下文流式发送数据，或从同步上下文流式接收数据。
+    /// [`mpsc channel`] 提供 `blocking_send` 和 `blocking_recv` 方法，
+    /// 可在 `spawn_blocking` 创建的线程等非异步代码中使用。
     ///
-    /// Finally, see also [Bridging with sync code][bridgesync] for discussions
-    /// around the opposite case of using Tokio as part of a larger synchronous
-    /// codebase.
+    /// 如果同步上下文操作的是字节流，另一个选择是 [`SyncIoBridge`]。
+    /// 例如，可以使用 [hyper] 这样的异步 HTTP 客户端获取数据，
+    /// 但用面向同步 I/O 编写的库对 payload body 执行复杂解析。
+    ///
+    /// 最后，关于在更大的同步代码库中使用 Tokio 的相反场景，
+    /// 另见 [Bridging with sync code][bridgesync]。
     ///
     /// [`Builder`]: struct@crate::runtime::Builder
     /// [blocking]: ../index.html#cpu-bound-tasks-and-blocking-code
@@ -169,30 +140,30 @@ cfg_rt! {
     /// [`AtomicBool`]: struct@std::sync::atomic::AtomicBool
     /// [`abort`]: crate::task::JoinHandle::abort
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Pass an input value and receive result of computation:
+    /// 传入一个输入值，并接收计算结果：
     ///
     /// ```
     /// use tokio::task;
     ///
     /// # async fn docs() -> Result<(), Box<dyn std::error::Error>>{
-    /// // Initial input
+    /// // 初始输入。
     /// let mut v = "Hello, ".to_string();
     /// let res = task::spawn_blocking(move || {
-    ///     // Stand-in for compute-heavy work or using synchronous APIs
+    ///     // 这里代表计算密集型工作，或同步 API 调用。
     ///     v.push_str("world");
-    ///     // Pass ownership of the value back to the asynchronous context
+    ///     // 把值的所有权传回异步上下文。
     ///     v
     /// }).await?;
     ///
-    /// // `res` is the value returned from the thread
+    /// // `res` 是线程返回的值。
     /// assert_eq!(res.as_str(), "Hello, world");
     /// # Ok(())
     /// # }
     /// ```
     ///
-    /// Use a channel:
+    /// 使用 channel：
     ///
     /// ```
     /// use tokio::task;
@@ -203,7 +174,7 @@ cfg_rt! {
     /// let start = 5;
     /// let worker = task::spawn_blocking(move || {
     ///     for x in 0..10 {
-    ///         // Stand in for complex computation
+    ///         // 这里代表复杂计算。
     ///         tx.blocking_send(start + x).unwrap();
     ///     }
     /// });

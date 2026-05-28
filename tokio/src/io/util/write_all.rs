@@ -14,7 +14,7 @@ pin_project! {
     pub struct WriteAll<'a, W: ?Sized> {
         writer: &'a mut W,
         buf: &'a [u8],
-        // Make this future `!Unpin` for compatibility with async trait methods.
+        // 让该异步值保持 `!Unpin`，与异步特征方法生成的 `Future` 行为兼容。
         #[pin]
         _pin: PhantomPinned,
     }
@@ -42,10 +42,12 @@ where
         while !me.buf.is_empty() {
             let n = ready!(Pin::new(&mut *me.writer).poll_write(cx, me.buf))?;
             {
+                // 已成功写出的前缀不再参与后续轮询；剩余切片继续保持对原缓冲区的借用。
                 let (_, rest) = mem::take(&mut *me.buf).split_at(n);
                 *me.buf = rest;
             }
             if n == 0 {
+                // 写入端报告成功但没有消耗任何字节，继续循环会永久忙等。
                 return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
             }
         }

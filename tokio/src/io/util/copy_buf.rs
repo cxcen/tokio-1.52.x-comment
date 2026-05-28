@@ -5,11 +5,10 @@ use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 
 cfg_io_util! {
-    /// A future that asynchronously copies the entire contents of a reader into a
-    /// writer.
+    /// 将读取端的全部内容异步复制到写入端的异步值。
     ///
-    /// This struct is generally created by calling [`copy_buf`][copy_buf]. Please
-    /// see the documentation of `copy_buf()` for more details.
+    /// 该结构体通常由 [`copy_buf`][copy_buf] 创建。它直接使用
+    /// [`AsyncBufRead::poll_fill_buf`] 暴露的内部缓冲区，避免额外分配中转缓冲区。
     ///
     /// [copy_buf]: copy_buf()
     #[derive(Debug)]
@@ -20,38 +19,33 @@ cfg_io_util! {
         amt: u64,
     }
 
-    /// Asynchronously copies the entire contents of a reader into a writer.
+    /// 异步地把读取端的全部内容复制到写入端。
     ///
-    /// This function returns a future that will continuously read data from
-    /// `reader` and then write it into `writer` in a streaming fashion until
-    /// `reader` returns EOF or fails.
+    /// 返回的异步值会持续从 `reader` 取得已缓冲数据，并以流式方式写入 `writer`，
+    /// 直到读取端返回 EOF 或任一方向出错。
     ///
-    /// On success, the total number of bytes that were copied from `reader` to
-    /// `writer` is returned.
+    /// 成功时返回从 `reader` 复制到 `writer` 的总字节数。遇到 EOF 时，会先刷新
+    /// 写入端，再返回累计值。
     ///
-    /// This is a [`tokio::io::copy`] alternative for [`AsyncBufRead`] readers
-    /// with no extra buffer allocation, since [`AsyncBufRead`] allow access
-    /// to the reader's inner buffer.
+    /// 对已经实现 [`AsyncBufRead`] 的读取端来说，这是 [`tokio::io::copy`] 的无额外
+    /// 缓冲区分配版本，因为 [`AsyncBufRead`] 允许直接访问读取端内部缓冲区。
     ///
-    /// # When to use async alternatives instead of `SyncIoBridge`
+    /// # 何时优先使用异步替代方案而不是 `SyncIoBridge`
     ///
-    /// If you are looking to use [`std::io::copy`] with a synchronous consumer
-    /// (like a `hasher` or compressor), consider using async alternatives instead of
-    /// wrapping the reader with [`SyncIoBridge`]. See the [`SyncIoBridge`]
-    /// documentation for detailed examples and guidance on hashing, compression,
-    /// and data parsing.
+    /// 如果目标是把异步读取端接给同步消费者（例如哈希器或压缩器），优先考虑使用
+    /// 现成的异步替代方案，而不是用 [`SyncIoBridge`] 包装读取端。关于哈希、压缩
+    /// 和数据解析的细节可参考 [`SyncIoBridge`] 文档。
     ///
     /// [`tokio::io::copy`]: crate::io::copy
     /// [`AsyncBufRead`]: crate::io::AsyncBufRead
     /// [`SyncIoBridge`]: https://docs.rs/tokio-util/latest/tokio_util/io/struct.SyncIoBridge.html
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// The returned future will finish with an error will return an error
-    /// immediately if any call to `poll_fill_buf` or `poll_write` returns an
-    /// error.
+    /// 任何一次 `poll_fill_buf`、`poll_write` 或最终 `poll_flush` 返回错误时，
+    /// 该异步值都会立即以该错误完成。已经写出的字节不会回滚。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::io;

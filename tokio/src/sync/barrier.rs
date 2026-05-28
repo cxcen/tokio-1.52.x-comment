@@ -40,8 +40,15 @@ use crate::util::trace;
 /// ```
 #[derive(Debug)]
 pub struct Barrier {
+    /// 保护当前 barrier generation 的同步状态。
+    ///
+    /// 临界区不 `.await`，因此使用 loom/std 同步互斥锁即可。
     state: Mutex<BarrierState>,
+
+    /// 每个等待者 clone 一份 receiver，通过 generation 变化观察本轮 barrier 已完成。
     wait: watch::Receiver<usize>,
+
+    /// 每一代需要到达的任务数量；`0` 会在构造时规范化为 `1`。
     n: usize,
     #[cfg(all(tokio_unstable, feature = "tracing"))]
     resource_span: tracing::Span,
@@ -49,8 +56,11 @@ pub struct Barrier {
 
 #[derive(Debug)]
 struct BarrierState {
+    /// 通过 `watch` 广播 generation 完成事件。
     waker: watch::Sender<usize>,
+    /// 当前 generation 已到达的任务数。
     arrived: usize,
+    /// 单调递增的代数，用于区分可复用 barrier 的不同轮次。
     generation: usize,
 }
 
@@ -64,9 +74,10 @@ impl Barrier {
         let (waker, wait) = crate::sync::watch::channel(0);
 
         if n == 0 {
-            // if n is 0, it's not clear what behavior the user wants.
-            // in std::sync::Barrier, an n of 0 exhibits the same behavior as n == 1, where every
-            // .wait() immediately unblocks, so we adopt that here as well.
+            // # `n == 0` 的兼容语义
+            //
+            // `std::sync::Barrier` 会把 0 当作 1 处理；这里沿用该行为，让每次
+            // `wait()` 都立即完成。
             n = 1;
         }
 
@@ -139,13 +150,10 @@ impl Barrier {
     async fn wait_internal(&self) -> BarrierWaitResult {
         crate::trace::async_trace_leaf().await;
 
-        // NOTE: we are taking a _synchronous_ lock here.
-        // It is okay to do so because the critical section is fast and never yields, so it cannot
-        // deadlock even if another future is concurrently holding the lock.
-        // It is _desirable_ to do so as synchronous Mutexes are, at least in theory, faster than
-        // the asynchronous counter-parts, so we should use them where possible [citation needed].
-        // NOTE: the extra scope here is so that the compiler doesn't think `state` is held across
-        // a yield point, and thus marks the returned future as !Send.
+        // # 锁范围
+        //
+        // 这里使用同步锁是安全的：临界区只更新计数和 generation，不包含 `.await`。
+        // 额外作用域用于让编译器确认锁守卫不会跨越后续的等待点。
         let generation = {
             let mut state = self.state.lock();
             let generation = state.generation;
@@ -168,7 +176,10 @@ impl Barrier {
                     is_leader = true,
                 );
                 // we are the leader for this generation
-                // wake everyone, increment the generation, and return
+                // 本任务是这一代的最后到达者，也是 leader：
+                //
+                // - 先发送当前 generation，唤醒其他等待者。
+                // - 再重置计数并推进 generation，让 barrier 可进入下一轮。
                 state
                     .waker
                     .send(state.generation)
@@ -181,14 +192,14 @@ impl Barrier {
             generation
         };
 
-        // we're going to have to wait for the last of the generation to arrive
+        // 非 leader 等待本轮 generation 被 leader 发布。
         let mut wait = self.wait.clone();
 
         loop {
             let _ = wait.changed().await;
 
-            // note that the first time through the loop, this _will_ yield a generation
-            // immediately, since we cloned a receiver that has never seen any values.
+            // 新 clone 的 receiver 第一次可能立刻看到历史值，因此必须比较 generation，
+            // 只在观察到本轮或更新一轮完成时退出。
             if *wait.borrow() >= generation {
                 break;
             }

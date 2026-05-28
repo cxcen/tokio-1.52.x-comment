@@ -1,3 +1,18 @@
+//! runtime metrics 直方图实现。
+//!
+//! # 模型
+//!
+//! 调度器先把 poll 耗时写入 `HistogramBatch`，再批量提交到共享的
+//! `Histogram`。这样可以避免每次测量都直接触碰共享原子桶。
+//!
+//! # 配置
+//!
+//! 当前支持三类 bucket 映射：
+//!
+//! - `Linear`：固定宽度 bucket。
+//! - `LogLegacy`：旧版倍增 bucket。
+//! - `H2`：基于 H2 Histogram 的对数 bucket，支持更细的误差控制。
+
 mod h2_histogram;
 
 pub use h2_histogram::{InvalidHistogramConfiguration, LogHistogram, LogHistogramBuilder};
@@ -12,25 +27,41 @@ use std::time::Duration;
 
 #[derive(Debug)]
 pub(crate) struct Histogram {
-    /// The histogram buckets
+    /// 共享的直方图 bucket。
+    ///
+    /// 每个 bucket 使用指标原子类型保存，读取路径可从 runtime metrics API 直接
+    /// 观察最新提交值。
     buckets: Box<[MetricAtomicU64]>,
 
-    /// The type of the histogram
+    /// bucket 映射类型。
     ///
-    /// This handles `fn(bucket) -> Range` and `fn(value) -> bucket`
+    /// 同时负责 `bucket -> Range` 和 `value -> bucket` 两个方向的转换。
     histogram_type: HistogramType,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct HistogramBuilder {
+    /// 新版 histogram 配置。
+    ///
+    /// 当 `legacy` 为 `None` 时使用该字段。
     pub(crate) histogram_type: HistogramType,
+
+    /// 兼容旧 builder API 的配置覆盖。
+    ///
+    /// 旧 API 通过分散的 setter 修改 resolution/scale/buckets，因此这里保留一份
+    /// legacy 配置并在 `build` 阶段转换成 `HistogramType`。
     pub(crate) legacy: Option<LegacyBuilder>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct LegacyBuilder {
+    /// 旧版 bucket resolution。
     pub(crate) resolution: u64,
+
+    /// 旧版 bucket scale。
     pub(crate) scale: HistogramScale,
+
+    /// 旧版 bucket 数量。
     pub(crate) num_buckets: usize,
 }
 
@@ -46,7 +77,15 @@ impl Default for LegacyBuilder {
 
 #[derive(Debug)]
 pub(crate) struct HistogramBatch {
+    /// 本批次累积的普通 `u64` bucket 值。
+    ///
+    /// batch 是单线程/局部聚合结构，不需要原子操作。
     buckets: Box<[u64]>,
+
+    /// 创建 batch 时捕获的 histogram 配置。
+    ///
+    /// 提交时会与目标 `Histogram` 做 debug 校验，避免把不同配置的 batch 写入
+    /// 错误的共享直方图。
     configuration: HistogramType,
 }
 
@@ -98,17 +137,18 @@ cfg_unstable! {
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub(crate) enum HistogramType {
-    /// Linear histogram with fixed width buckets
+    /// 固定宽度 bucket 的线性直方图。
     Linear(LinearHistogram),
 
-    /// Old log histogram where each bucket doubles in size
+    /// 旧版对数直方图，每个 bucket 覆盖范围按 2 倍增长。
     LogLegacy(LegacyLogHistogram),
 
-    /// Log histogram implementation based on H2 Histograms
+    /// 基于 H2 Histogram 的对数直方图。
     H2(LogHistogram),
 }
 
 impl HistogramType {
+    /// 返回该配置需要的 bucket 数。
     pub(crate) fn num_buckets(&self) -> usize {
         match self {
             HistogramType::Linear(linear) => linear.num_buckets,
@@ -116,6 +156,9 @@ impl HistogramType {
             HistogramType::H2(h2) => h2.num_buckets,
         }
     }
+    /// 将测量值映射到 bucket index。
+    ///
+    /// 最后一个 bucket 始终作为溢出 bucket，覆盖超出显式范围的所有值。
     fn value_to_bucket(&self, value: u64) -> usize {
         match self {
             HistogramType::Linear(LinearHistogram {
@@ -142,6 +185,9 @@ impl HistogramType {
         }
     }
 
+    /// 返回指定 bucket 覆盖的半开区间。
+    ///
+    /// 最后一个 bucket 的 `end` 为 `u64::MAX`，表示右侧无界。
     fn bucket_range(&self, bucket: usize) -> Range<u64> {
         match self {
             HistogramType::Linear(LinearHistogram {
@@ -177,33 +223,43 @@ impl HistogramType {
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) struct LinearHistogram {
+    /// bucket 总数。
     num_buckets: usize,
+
+    /// 每个非溢出 bucket 的宽度。
     bucket_width: u64,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) struct LegacyLogHistogram {
+    /// bucket 总数。
     num_buckets: usize,
+
+    /// 第一个非零 bucket 的宽度，必须是 2 的幂以匹配位运算映射。
     first_bucket_width: u64,
 }
 
 impl Histogram {
+    /// 返回共享直方图的 bucket 数。
     pub(crate) fn num_buckets(&self) -> usize {
         self.buckets.len()
     }
 
     cfg_64bit_metrics! {
+        /// 读取指定 bucket 的当前值。
         pub(crate) fn get(&self, bucket: usize) -> u64 {
             self.buckets[bucket].load(Relaxed)
         }
     }
 
+    /// 返回指定 bucket 覆盖的值域。
     pub(crate) fn bucket_range(&self, bucket: usize) -> Range<u64> {
         self.histogram_type.bucket_range(bucket)
     }
 }
 
 impl HistogramBatch {
+    /// 创建一个与目标 `Histogram` 配置一致的空 batch。
     pub(crate) fn from_histogram(histogram: &Histogram) -> HistogramBatch {
         let buckets = vec![0; histogram.buckets.len()].into_boxed_slice();
 
@@ -213,10 +269,14 @@ impl HistogramBatch {
         }
     }
 
+    /// 在 batch 内记录 `count` 次 `value` 测量。
     pub(crate) fn measure(&mut self, value: u64, count: u64) {
         self.buckets[self.value_to_bucket(value)] += count;
     }
 
+    /// 将 batch 覆盖提交到共享 `Histogram`。
+    ///
+    /// 提交使用 `Relaxed` store，因为这些 metrics 只用于观测，不参与运行时同步。
     pub(crate) fn submit(&self, histogram: &Histogram) {
         debug_assert_eq!(self.configuration, histogram.histogram_type);
         debug_assert_eq!(self.buckets.len(), histogram.buckets.len());
@@ -226,12 +286,14 @@ impl HistogramBatch {
         }
     }
 
+    /// 使用 batch 捕获的配置完成值到 bucket 的映射。
     fn value_to_bucket(&self, value: u64) -> usize {
         self.configuration.value_to_bucket(value)
     }
 }
 
 impl HistogramBuilder {
+    /// 创建默认 poll 计数直方图 builder。
     pub(crate) fn new() -> HistogramBuilder {
         HistogramBuilder {
             histogram_type: HistogramType::Linear(LinearHistogram {
@@ -242,11 +304,15 @@ impl HistogramBuilder {
         }
     }
 
+    /// 修改 legacy 配置，并确保 legacy 配置对象存在。
     pub(crate) fn legacy_mut(&mut self, f: impl Fn(&mut LegacyBuilder)) {
         let legacy = self.legacy.get_or_insert_with(LegacyBuilder::default);
         f(legacy);
     }
 
+    /// 根据当前配置构造共享直方图。
+    ///
+    /// 如果存在 legacy 配置，则 legacy 配置优先，以保持旧 builder setter 的语义。
     pub(crate) fn build(&self) -> Histogram {
         let histogram_type = match &self.legacy {
             Some(legacy) => {

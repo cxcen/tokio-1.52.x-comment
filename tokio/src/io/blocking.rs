@@ -9,12 +9,15 @@ use std::mem::MaybeUninit;
 use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 
-/// `T` should not implement _both_ Read and Write.
+/// 将同步 I/O 对象桥接到异步接口的阻塞适配器。
+///
+/// `T` 不应同时实现 `Read` 和 `Write`。读写路径共用同一个内部状态机和缓冲区；
+/// 如果同一实例同时承担读写，`Busy` 状态中的所有权转移和 flush 标记会互相干扰。
 #[derive(Debug)]
 pub(crate) struct Blocking<T> {
     inner: Option<T>,
     state: State<T>,
-    /// `true` if the lower IO layer needs flushing.
+    /// 底层 I/O 层是否已经接收写入数据并需要 flush。
     need_flush: bool,
 }
 
@@ -34,11 +37,11 @@ enum State<T> {
 
 cfg_io_blocking! {
     impl<T> Blocking<T> {
-        /// # Safety
+        /// # 安全性
         ///
-        /// The `Read` implementation of `inner` must never read from the buffer
-        /// it is borrowing and must correctly report the length of the data
-        /// written into the buffer.
+        /// `inner` 的 `Read` 实现只能向借入的缓冲区写入数据，不能读取缓冲区中原有内容，
+        /// 并且必须准确返回写入的字节数。`Blocking` 会把未初始化剩余容量
+        /// 临时暴露为 `&mut [u8]`，该前置条件是维护初始化边界的关键。
         #[cfg_attr(feature = "fs", allow(dead_code))]
         pub(crate) unsafe fn new(inner: T) -> Blocking<T> {
             Blocking {
@@ -74,7 +77,8 @@ where
 
                     let max_buf_size = cmp::min(dst.remaining(), DEFAULT_MAX_BUF_SIZE);
                     self.state = State::Busy(sys::run(move || {
-                        // SAFETY: the requirements are satisfied by `Blocking::new`.
+                        // 安全性：`Blocking::new` 的调用方保证底层 `Read` 不读取未初始化字节，
+                        // 且会正确报告已经初始化的长度。
                         let res = unsafe { buf.read_from(&mut inner, max_buf_size) };
                         (res, buf, inner)
                     }));
@@ -136,7 +140,7 @@ where
                     self.state = State::Idle(Some(buf));
                     self.inner = Some(inner);
 
-                    // If error, return
+                    // 若阻塞线程返回错误，先恢复内部对象和缓冲区，再把错误交给调用方。
                     res?;
                 }
             }
@@ -147,7 +151,7 @@ where
         loop {
             let need_flush = self.need_flush;
             match self.state {
-                // The buffer is not used here
+                // flush 不使用缓冲区内容，但仍把缓冲区随任务一起移动，保持状态机所有权完整。
                 State::Idle(ref mut buf_cell) => {
                     if need_flush {
                         let buf = buf_cell.take().unwrap();
@@ -168,7 +172,7 @@ where
                     self.state = State::Idle(Some(buf));
                     self.inner = Some(inner);
 
-                    // If error, return
+                    // 若 flush 失败，恢复状态后立即返回错误。
                     res?;
                 }
             }
@@ -180,7 +184,7 @@ where
     }
 }
 
-/// Repeats operations that are interrupted.
+/// 重试被 `Interrupted` 中断的同步 I/O 操作。
 macro_rules! uninterruptibly {
     ($e:expr) => {{
         loop {
@@ -234,10 +238,10 @@ impl Buf {
         &self.buf[self.pos..]
     }
 
-    /// # Safety
+    /// # 安全性
     ///
-    /// `rd` must not read from the buffer `read` is borrowing and must correctly
-    /// report the length of the data written into the buffer.
+    /// `rd` 只能向本函数借出的缓冲区写入，不能读取其中尚未初始化的内容；
+    /// 同时必须准确返回写入的字节数。返回的长度会被用于更新 `Vec` 的初始化长度。
     pub(crate) unsafe fn read_from<T: Read>(
         &mut self,
         rd: &mut T,
@@ -247,16 +251,14 @@ impl Buf {
         self.buf.reserve(max_buf_size);
 
         let buf = &mut self.buf.spare_capacity_mut()[..max_buf_size];
-        // SAFETY: The memory may be uninitialized, but `rd.read` will only write to the buffer.
+        // 安全性：这段内存可能尚未初始化；调用方保证 `rd.read` 只会写入缓冲区，
+        // 不会读取其中的旧内容。
         let buf = unsafe { &mut *(buf as *mut [MaybeUninit<u8>] as *mut [u8]) };
         let res = uninterruptibly!(rd.read(buf));
 
         if let Ok(n) = res {
-            // SAFETY: the caller promises that `rd.read` initializes
-            // a section of `buf` and correctly reports that length.
-            // The `self.is_empty()` assertion verifies that `n`
-            // equals the length of the `buf` capacity that was written
-            // to (and that `buf` isn't being shrunk).
+            // 安全性：调用方承诺 `rd.read` 初始化了 `buf` 的前 `n` 字节并正确返回该长度。
+            // `self.is_empty()` 断言保证当前没有未消费数据，也不会在已有缓冲内容上收缩长度。
             unsafe { self.buf.set_len(n) }
         } else {
             self.buf.clear();
@@ -270,7 +272,7 @@ impl Buf {
     pub(crate) fn write_to<T: Write>(&mut self, wr: &mut T) -> io::Result<()> {
         assert_eq!(self.pos, 0);
 
-        // `write_all` already ignores interrupts
+        // `write_all` 已经会处理 `Interrupted`，这里无需额外重试。
         let res = wr.write_all(&self.buf);
         self.buf.clear();
         res
@@ -279,10 +281,10 @@ impl Buf {
 
 cfg_io_uring! {
     impl Buf {
-        /// Prepare the internal buffer for an io-uring read operation.
+        /// 为 io-uring 读操作准备内部缓冲区。
         ///
-        /// Returns a pointer to the spare capacity and the length available
-        /// for the kernel to write into.
+        /// 返回指向 spare capacity 的指针，以及允许内核写入的字节数。
+        /// 调用方必须在提交完成后通过 `complete_uring_read` 标记实际初始化的长度。
         pub(crate) fn prepare_uring_read(&mut self, max_buf_size: usize) -> (*mut u8, u32) {
             assert!(self.is_empty());
             self.buf.reserve(max_buf_size);
@@ -292,19 +294,17 @@ cfg_io_uring! {
             (ptr, len as u32)
         }
 
-        /// Complete an io-uring read operation.
+        /// 完成一次 io-uring 读操作。
         ///
-        /// # Safety
+        /// # 安全性
         ///
-        /// The caller must ensure that the kernel wrote exactly `n` bytes
-        /// into the buffer that was returned by `prepare_uring_read`.
+        /// 调用方必须保证内核恰好向 `prepare_uring_read` 返回的缓冲区写入了 `n` 字节。
+        /// 这些字节随后会被标记为已初始化并暴露给安全 Rust 代码。
         pub(crate) unsafe fn complete_uring_read(&mut self, n: usize) {
             assert_eq!(self.pos, 0);
-            // SAFETY: `prepare_uring_read` handed out a pointer to
-            // `self.buf.spare_capacity_mut()` after asserting it's empty.
-            // The caller guarantees the kernel initialised exactly `n` bytes
-            // starting at that pointer, so bytes `0..n` are now initialised and
-            // it is sound to set the Vec length to `n`.
+            // 安全性：`prepare_uring_read` 在确认缓冲区为空后，才借出指向
+            // `self.buf.spare_capacity_mut()` 的指针。调用方保证内核从该指针开始正好初始化
+            // `n` 字节，因此可以把 `Vec` 长度设置为 `n`。
             unsafe { self.buf.set_len(n) };
         }
     }

@@ -1,87 +1,76 @@
 #![cfg_attr(not(feature = "sync"), allow(dead_code, unreachable_pub))]
 
-//! A multi-producer, multi-consumer channel that only retains the *last* sent
-//! value.
+//! 多生产者、多消费者通道，只保留*最后一次*发送的值。
 //!
-//! This channel is useful for watching for changes to a value from multiple
-//! points in the code base, for example, changes to configuration values.
+//! 该通道适合从代码中的多个位置观察某个值的变化，例如配置值更新。
 //!
-//! # Usage
+//! # 用法
 //!
-//! [`channel`] returns a [`Sender`] / [`Receiver`] pair. These are the producer
-//! and consumer halves of the channel. The channel is created with an initial
-//! value.
+//! [`channel`] 返回一对 [`Sender`] / [`Receiver`]。它们分别是通道的生产者半边和消费者半边。
+//! 通道创建时需要提供初始值。
 //!
-//! Each [`Receiver`] independently tracks the last value *seen* by its caller.
+//! 每个 [`Receiver`] 都会独立跟踪其调用者最后一次*已看见*的值。
 //!
-//! To access the **current** value stored in the channel and mark it as *seen*
-//! by a given [`Receiver`], use [`Receiver::borrow_and_update()`].
+//! 如需访问通道中存储的**当前**值，并把它标记为给定 [`Receiver`] 已看见，
+//! 请使用 [`Receiver::borrow_and_update()`]。
 //!
-//! To access the current value **without** marking it as *seen*, use
-//! [`Receiver::borrow()`]. (If the value has already been marked *seen*,
-//! [`Receiver::borrow()`] is equivalent to [`Receiver::borrow_and_update()`].)
+//! 如需访问当前值但**不**将其标记为已看见，请使用 [`Receiver::borrow()`]。
+//! 如果该值已经标记为已看见，则 [`Receiver::borrow()`] 等价于
+//! [`Receiver::borrow_and_update()`]。
 //!
-//! For more information on when to use these methods, see
-//! [here](#borrow_and_update-versus-borrow).
+//! 关于何时使用这些方法，请参见
+//! [`borrow_and_update` 与 `borrow`](#borrow_and_update-versus-borrow)。
 //!
-//! ## Change notifications
+//! <a id="change-notifications"></a>
+//! ## 变更通知
 //!
-//! The [`Receiver`] half provides an asynchronous [`changed`] method. This
-//! method is ready when a new, *unseen* value is sent via the [`Sender`] half.
+//! [`Receiver`] 半边提供异步 [`changed`] 方法。当 [`Sender`] 半边发送一个新的、
+//! *未看见*的值时，该方法变为就绪。
 //!
-//! * [`Receiver::changed()`] returns:
-//!     * `Ok(())` on receiving a new value.
-//!     * `Err(`[`RecvError`](error::RecvError)`)` if the
-//!       channel has been closed __AND__ the current value is *seen*.
-//! * If the current value is *unseen* when calling [`changed`], then
-//!   [`changed`] will return immediately. If the current value is *seen*, then
-//!   it will sleep until either a new message is sent via the [`Sender`] half,
-//!   or the [`Sender`] is dropped.
-//! * On completion, the [`changed`] method marks the new value as *seen*.
-//! * At creation, the initial value is considered *seen*. In other words,
-//!   [`Receiver::changed()`] will not return until a subsequent value is sent.
-//! * New [`Receiver`] instances can be created with [`Sender::subscribe()`].
-//!   The current value at the time the [`Receiver`] is created is considered
-//!   *seen*.
+//! * [`Receiver::changed()`] 返回：
+//!     * 收到新值时返回 `Ok(())`。
+//!     * 如果通道已经关闭**并且**当前值已看见，则返回
+//!       `Err(`[`RecvError`](error::RecvError)`)`。
+//! * 调用 [`changed`] 时，如果当前值*未看见*，则 [`changed`] 会立即返回。
+//!   如果当前值*已看见*，它会休眠，直到 [`Sender`] 半边发送新消息，或 [`Sender`] 被丢弃。
+//! * [`changed`] 完成时，会把新值标记为*已看见*。
+//! * 创建通道时，初始值视为*已看见*。换句话说，只有后续发送新值后，
+//!   [`Receiver::changed()`] 才会返回。
+//! * 可以通过 [`Sender::subscribe()`] 创建新的 [`Receiver`] 实例。
+//!   创建 [`Receiver`] 时的当前值视为*已看见*。
 //!
-//! ## [`changed`] versus [`has_changed`]
+//! ## [`changed`] 与 [`has_changed`]
 //!
-//! The [`Receiver`] half provides two methods for checking for changes
-//! in the channel, [`has_changed`] and [`changed`].
+//! [`Receiver`] 半边提供两个用于检查通道变更的方法：[`has_changed`] 和 [`changed`]。
 //!
-//! * [`has_changed`] is a *synchronous* method that checks whether the current
-//!   value is seen or not and returns a boolean. This method does __not__ mark the
-//!   value as seen.
+//! * [`has_changed`] 是*同步*方法，用于检查当前值是否已看见并返回布尔值。
+//!   该方法**不会**把值标记为已看见。
 //!
-//! * [`changed`] is an *asynchronous* method that will return once an unseen
-//!   value is in the channel. This method does mark the value as seen.
+//! * [`changed`] 是*异步*方法，只要通道中存在未看见的值就会返回。
+//!   该方法会把值标记为已看见。
 //!
-//! Note there are two behavioral differences on when these two methods return
-//! an error.
+//! 注意，这两个方法返回错误的条件不同。
 //!
-//! - [`has_changed`] errors if and only if the channel is closed.
-//! - [`changed`] errors if the channel has been closed __AND__
-//!   the current value is seen.
+//! - 当且仅当通道关闭时，[`has_changed`] 返回错误。
+//! - 当通道已经关闭**并且**当前值已看见时，[`changed`] 返回错误。
 //!
-//! See the example below that shows how these methods have different fallibility.
+//! 下面的示例展示了这两个方法的可失败性差异。
 //!
-//! ## [`borrow_and_update`] versus [`borrow`]
+//! <a id="borrow_and_update-versus-borrow"></a>
+//! ## [`borrow_and_update`] 与 [`borrow`]
 //!
-//! If the receiver intends to await notifications from [`changed`] in a loop,
-//! [`Receiver::borrow_and_update()`] should be preferred over
-//! [`Receiver::borrow()`].  This avoids a potential race where a new value is
-//! sent between [`changed`] being ready and the value being read. (If
-//! [`Receiver::borrow()`] is used, the loop may run twice with the same value.)
+//! 如果接收端准备在循环中等待 [`changed`] 的通知，应优先使用
+//! [`Receiver::borrow_and_update()`] 而不是 [`Receiver::borrow()`]。
+//! 这样可以避免一种潜在竞态：[`changed`] 就绪后、读取值前，可能又发送了新值。
+//! 如果使用 [`Receiver::borrow()`]，循环可能会用同一个值运行两次。
 //!
-//! If the receiver is only interested in the current value, and does not intend
-//! to wait for changes, then [`Receiver::borrow()`] can be used. It may be more
-//! convenient to use [`borrow`](Receiver::borrow) since it's an `&self`
-//! method---[`borrow_and_update`](Receiver::borrow_and_update) requires `&mut
-//! self`.
+//! 如果接收端只关心当前值，不打算等待后续变更，则可以使用 [`Receiver::borrow()`]。
+//! [`borrow`](Receiver::borrow) 是 `&self` 方法，使用起来可能更方便；
+//! [`borrow_and_update`](Receiver::borrow_and_update) 需要 `&mut self`。
 //!
-//! # Examples
+//! # 示例
 //!
-//! The following example prints `hello! world! `.
+//! 下面的示例会打印 `hello! world! `。
 //!
 //! ```
 //! use tokio::sync::watch;
@@ -91,8 +80,7 @@
 //! let (tx, mut rx) = watch::channel("hello");
 //!
 //! tokio::spawn(async move {
-//!     // Use the equivalent of a "do-while" loop so the initial value is
-//!     // processed before awaiting the `changed()` future.
+//!     // 使用等价于 do-while 的循环，先处理初始值，再等待 `changed()` future。
 //!     loop {
 //!         println!("{}! ", *rx.borrow_and_update());
 //!         if rx.changed().await.is_err() {
@@ -107,7 +95,7 @@
 //! # }
 //! ```
 //!
-//! Difference on fallibility of [`changed`] versus [`has_changed`].
+//! [`changed`] 与 [`has_changed`] 在可失败性上的差异：
 //! ```
 //! use tokio::sync::watch;
 //!
@@ -117,35 +105,29 @@
 //! tx.send("goodbye").unwrap();
 //! drop(tx);
 //!
-//! // `has_changed` does not mark the value as seen and errors
-//! // since the channel is closed.
+//! // `has_changed` 不会把值标记为已看见；由于通道已关闭，它会返回错误。
 //! assert!(rx.has_changed().is_err());
 //!
-//! // `changed` returns Ok since the value is not already marked as seen
-//! // even if the channel is closed.
+//! // 即使通道已关闭，只要该值尚未标记为已看见，`changed` 就会返回 Ok。
 //! assert!(rx.changed().await.is_ok());
 //!
-//! // The `changed` call above marks the value as seen.
-//! // The next `changed` call now returns an error as the channel is closed
-//! // AND the current value is seen.
+//! // 上面的 `changed` 调用会把值标记为已看见。
+//! // 下一次 `changed` 调用会返回错误，因为通道已关闭，且当前值已看见。
 //! assert!(rx.changed().await.is_err());
 //! # }
 //! ```
 //!
-//! # Closing
+//! # 关闭
 //!
-//! [`Sender::is_closed`] and [`Sender::closed`] allow the producer to detect
-//! when all [`Receiver`] handles have been dropped. This indicates that there
-//! is no further interest in the values being produced and work can be stopped.
+//! [`Sender::is_closed`] 和 [`Sender::closed`] 允许生产者检测所有 [`Receiver`]
+//! 句柄是否都已丢弃。这表示不再有消费者关心生产出的值，可以停止工作。
 //!
-//! The value in the channel will not be dropped until all senders and all
-//! receivers have been dropped.
+//! 通道中的值会等到所有 sender 和所有 receiver 都被丢弃后才会被丢弃。
 //!
-//! # Thread safety
+//! # 线程安全
 //!
-//! Both [`Sender`] and [`Receiver`] are thread safe. They can be moved to other
-//! threads and can be used in a concurrent environment. Clones of [`Receiver`]
-//! handles may be moved to separate threads and also used concurrently.
+//! [`Sender`] 和 [`Receiver`] 都是线程安全的。它们可以移动到其它线程，
+//! 也可以在并发环境中使用。[`Receiver`] 句柄的克隆也可以移动到不同线程并并发使用。
 //!
 //! [`Sender`]: crate::sync::watch::Sender
 //! [`Receiver`]: crate::sync::watch::Receiver
@@ -173,26 +155,25 @@ use std::mem;
 use std::ops;
 use std::panic;
 
-/// Receives values from the associated [`Sender`](struct@Sender).
+/// 从关联的 [`Sender`](struct@Sender) 接收值。
 ///
-/// Instances are created by the [`channel`](fn@channel) function.
+/// 实例由 [`channel`](fn@channel) 函数创建。
 ///
-/// To turn this receiver into a `Stream`, you can use the [`WatchStream`]
-/// wrapper.
+/// 如需将此 receiver 转换为 `Stream`，可以使用 [`WatchStream`] 包装器。
 ///
 /// [`WatchStream`]: https://docs.rs/tokio-stream/0.1/tokio_stream/wrappers/struct.WatchStream.html
 #[derive(Debug)]
 pub struct Receiver<T> {
-    /// Pointer to the shared state
+    /// 指向共享状态的指针。
     shared: Arc<Shared<T>>,
 
-    /// Last observed version
+    /// 当前 receiver 最后观察到的版本。
     version: Version,
 }
 
-/// Sends values to the associated [`Receiver`](struct@Receiver).
+/// 向关联的 [`Receiver`](struct@Receiver) 发送值。
 ///
-/// Instances are created by the [`channel`](fn@channel) function.
+/// 实例由 [`channel`](fn@channel) 函数创建。
 #[derive(Debug)]
 pub struct Sender<T> {
     shared: Arc<Shared<T>>,
@@ -214,28 +195,23 @@ impl<T: Default> Default for Sender<T> {
     }
 }
 
-/// Returns a reference to the inner value.
+/// 返回内部值的引用。
 ///
-/// Outstanding borrows hold a read lock on the inner value. This means that
-/// long-lived borrows could cause the producer half to block. It is recommended
-/// to keep the borrow as short-lived as possible. Additionally, if you are
-/// running in an environment that allows `!Send` futures, you must ensure that
-/// the returned `Ref` type is never held alive across an `.await` point,
-/// otherwise, it can lead to a deadlock.
+/// 尚未释放的借用会持有内部值的读锁。这意味着长生命周期借用可能导致生产者半边阻塞。
+/// 建议尽量缩短借用存活时间。此外，如果运行环境允许 `!Send` future，必须确保返回的
+/// `Ref` 类型不会跨 `.await` 点存活，否则可能导致死锁。
 ///
-/// The priority policy of the lock is dependent on the underlying lock
-/// implementation, and this type does not guarantee that any particular policy
-/// will be used. In particular, a producer which is waiting to acquire the lock
-/// in `send` might or might not block concurrent calls to `borrow`, e.g.:
+/// 锁的优先级策略取决于底层锁实现，该类型不保证采用任何特定策略。
+/// 尤其是，在 `send` 中等待获取锁的生产者，可能会也可能不会阻塞并发的 `borrow` 调用，例如：
 ///
-/// <details><summary>Potential deadlock example</summary>
+/// <details><summary>潜在死锁示例</summary>
 ///
 /// ```text
-/// // Task 1 (on thread A)    |  // Task 2 (on thread B)
+/// // 任务 1（在线程 A 上）   |  // 任务 2（在线程 B 上）
 /// let _ref1 = rx.borrow();   |
-///                            |  // will block
+///                            |  // 将阻塞。
 ///                            |  let _ = tx.send(());
-/// // may deadlock            |
+/// // 可能死锁。              |
 /// let _ref2 = rx.borrow();   |
 /// ```
 /// </details>
@@ -246,14 +222,13 @@ pub struct Ref<'a, T> {
 }
 
 impl<'a, T> Ref<'a, T> {
-    /// Indicates if the borrowed value is considered as _changed_ since the last
-    /// time it has been marked as seen.
+    /// 表示借用到的值自上次标记为已看见以来是否视为_已变更_。
     ///
-    /// Unlike [`Receiver::has_changed()`], this method does not fail if the channel is closed.
+    /// 与 [`Receiver::has_changed()`] 不同，即使通道已经关闭，该方法也不会失败。
     ///
-    /// When borrowed from the [`Sender`] this function will always return `false`.
+    /// 如果借用来自 [`Sender`]，该函数总是返回 `false`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::watch;
@@ -263,28 +238,27 @@ impl<'a, T> Ref<'a, T> {
     /// let (tx, mut rx) = watch::channel("hello");
     ///
     /// tx.send("goodbye").unwrap();
-    /// // The sender does never consider the value as changed.
+    /// // 发送端永远不会认为该值已变更。
     /// assert!(!tx.borrow().has_changed());
     ///
-    /// // Drop the sender immediately, just for testing purposes.
+    /// // 立即丢弃发送端，仅用于测试。
     /// drop(tx);
     ///
-    /// // Even if the sender has already been dropped...
+    /// // 即使发送端已经丢弃……
     /// assert!(rx.has_changed().is_err());
-    /// // ...the modified value is still readable and detected as changed.
+    /// // ……修改后的值仍可读取，且会被检测为已变更。
     /// assert_eq!(*rx.borrow(), "goodbye");
     /// assert!(rx.borrow().has_changed());
     ///
-    /// // Read the changed value and mark it as seen.
+    /// // 读取已变更值，并把它标记为已看见。
     /// {
     ///     let received = rx.borrow_and_update();
     ///     assert_eq!(*received, "goodbye");
     ///     assert!(received.has_changed());
-    ///     // Release the read lock when leaving this scope.
+    ///     // 离开该作用域时释放读锁。
     /// }
     ///
-    /// // Now the value has already been marked as seen and could
-    /// // never be modified again (after the sender has been dropped).
+    /// // 现在该值已经标记为已看见，并且发送端已丢弃，之后不可能再被修改。
     /// assert!(!rx.borrow().has_changed());
     /// # }
     /// ```
@@ -294,25 +268,24 @@ impl<'a, T> Ref<'a, T> {
 }
 
 struct Shared<T> {
-    /// The most recent value.
+    /// 最近一次发送的值。
     value: RwLock<T>,
 
-    /// The current version.
+    /// 当前版本与关闭位。
     ///
-    /// The lowest bit represents a "closed" state. The rest of the bits
-    /// represent the current version.
+    /// 最低位表示“已关闭”状态，其余位表示当前版本。
     state: AtomicState,
 
-    /// Tracks the number of `Receiver` instances.
+    /// 跟踪 `Receiver` 实例数量。
     ref_count_rx: AtomicUsize,
 
-    /// Tracks the number of `Sender` instances.
+    /// 跟踪 `Sender` 实例数量。
     ref_count_tx: AtomicUsize,
 
-    /// Notifies waiting receivers that the value changed.
+    /// 通知等待中的 receiver：值已经变更。
     notify_rx: big_notify::BigNotify,
 
-    /// Notifies any task listening for `Receiver` dropped events.
+    /// 通知监听 `Receiver` 丢弃事件的任务。
     notify_tx: Notify,
 }
 
@@ -329,16 +302,16 @@ impl<T: fmt::Debug> fmt::Debug for Shared<T> {
 }
 
 pub mod error {
-    //! Watch error types.
+    //! watch 错误类型。
 
     use std::error::Error;
     use std::fmt;
 
-    /// Error produced when sending a value fails.
+    /// 发送值失败时产生的错误。
     #[derive(PartialEq, Eq, Clone, Copy)]
     pub struct SendError<T>(pub T);
 
-    // ===== impl SendError =====
+    // ===== SendError 实现 =====
 
     impl<T> fmt::Debug for SendError<T> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -354,11 +327,11 @@ pub mod error {
 
     impl<T> Error for SendError<T> {}
 
-    /// Error produced when receiving a change notification.
+    /// 接收变更通知时产生的错误。
     #[derive(Debug, Clone)]
     pub struct RecvError(pub(super) ());
 
-    // ===== impl RecvError =====
+    // ===== RecvError 实现 =====
 
     impl fmt::Display for RecvError {
         fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -373,16 +346,13 @@ mod big_notify {
     use super::Notify;
     use crate::sync::notify::Notified;
 
-    // To avoid contention on the lock inside the `Notify`, we store multiple
-    // copies of it. Then, we use either circular access or randomness to spread
-    // out threads over different `Notify` objects.
+    // 为避免争用 `Notify` 内部的锁，这里保存多个 `Notify` 副本。
+    // 随后通过循环访问或随机选择，把线程分散到不同的 `Notify` 对象上。
     //
-    // Some simple benchmarks show that randomness performs slightly better than
-    // circular access (probably due to contention on `next`), so we prefer to
-    // use randomness when Tokio is compiled with a random number generator.
+    // 简单基准显示，随机选择比循环访问略快（可能是因为 `next` 上存在争用），
+    // 因此当 Tokio 编译时带有随机数生成器时，优先使用随机选择。
     //
-    // When the random number generator is not available, we fall back to
-    // circular access.
+    // 没有随机数生成器时，退回到循环访问。
 
     pub(super) struct BigNotify {
         #[cfg(not(all(not(loom), feature = "sync", any(feature = "rt", feature = "macros"))))]
@@ -409,14 +379,14 @@ mod big_notify {
             }
         }
 
-        /// This function implements the case where randomness is not available.
+        /// 实现没有随机性的路径。
         #[cfg(not(all(not(loom), feature = "sync", any(feature = "rt", feature = "macros"))))]
         pub(super) fn notified(&self) -> Notified<'_> {
             let i = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 8;
             self.inner[i].notified()
         }
 
-        /// This function implements the case where randomness is available.
+        /// 实现可使用随机性的路径。
         #[cfg(all(not(loom), feature = "sync", any(feature = "rt", feature = "macros")))]
         pub(super) fn notified(&self) -> Notified<'_> {
             let i = crate::runtime::context::thread_rng_n(8) as usize;
@@ -432,36 +402,31 @@ mod state {
 
     const CLOSED_BIT: usize = 1;
 
-    // Using 2 as the step size preserves the `CLOSED_BIT`.
+    // 步长使用 2 可以保留最低位的 `CLOSED_BIT`。
     const STEP_SIZE: usize = 2;
 
-    /// The version part of the state. The lowest bit is always zero.
+    /// 状态中的版本部分，最低位始终为零。
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     pub(super) struct Version(usize);
 
-    /// Snapshot of the state. The first bit is used as the CLOSED bit.
-    /// The remaining bits are used as the version.
+    /// 状态快照。第一位用作 CLOSED 位，其余位用作版本号。
     ///
-    /// The CLOSED bit tracks whether all senders have been dropped. Dropping all
-    /// receivers does not set it.
+    /// CLOSED 位跟踪是否所有 sender 都已丢弃。丢弃所有 receiver 不会设置该位。
     #[derive(Copy, Clone, Debug)]
     pub(super) struct StateSnapshot(usize);
 
-    /// The state stored in an atomic integer.
+    /// 存储在原子整数中的状态。
     ///
-    /// The `Sender` uses `Release` ordering for storing a new state
-    /// and the `Receiver`s use `Acquire` ordering for loading the
-    /// current state. This ensures that written values are seen by
-    /// the `Receiver`s for a proper handover.
+    /// `Sender` 存储新状态时使用 `Release` 内存序，`Receiver` 加载当前状态时使用
+    /// `Acquire` 内存序。这样可以保证写入的值在移交给 `Receiver` 时可见。
     #[derive(Debug)]
     pub(super) struct AtomicState(AtomicUsize);
 
     impl Version {
-        /// Decrements the version.
+        /// 递减版本号。
         pub(super) fn decrement(&mut self) {
-            // Using a wrapping decrement here is required to ensure that the
-            // operation is consistent with `std::sync::atomic::AtomicUsize::fetch_add()`
-            // which wraps on overflow.
+            // 这里必须使用 wrapping decrement，确保该操作与
+            // `std::sync::atomic::AtomicUsize::fetch_add()` 的溢出回绕行为一致。
             self.0 = self.0.wrapping_sub(STEP_SIZE);
         }
 
@@ -469,61 +434,55 @@ mod state {
     }
 
     impl StateSnapshot {
-        /// Extract the version from the state.
+        /// 从状态中提取版本号。
         pub(super) fn version(self) -> Version {
             Version(self.0 & !CLOSED_BIT)
         }
 
-        /// Is the closed bit set?
+        /// 关闭位是否已经设置？
         pub(super) fn is_closed(self) -> bool {
             (self.0 & CLOSED_BIT) == CLOSED_BIT
         }
     }
 
     impl AtomicState {
-        /// Create a new `AtomicState` that is not closed and which has the
-        /// version set to `Version::INITIAL`.
+        /// 创建未关闭、且版本为 `Version::INITIAL` 的新 `AtomicState`。
         pub(super) fn new() -> Self {
             AtomicState(AtomicUsize::new(Version::INITIAL.0))
         }
 
-        /// Load the current value of the state.
+        /// 加载当前状态值。
         ///
-        /// Only used by the receiver and for debugging purposes.
+        /// 仅由接收端和调试逻辑使用。
         ///
-        /// The receiver side (read-only) uses `Acquire` ordering for a proper handover
-        /// of the shared value with the sender side (single writer). The state is always
-        /// updated after modifying and before releasing the (exclusive) lock on the
-        /// shared value.
+        /// 接收端（只读）使用 `Acquire` 内存序，以便与发送端（单写者）正确移交共享值。
+        /// 状态总是在修改共享值之后、释放该值的独占锁之前更新。
         pub(super) fn load(&self) -> StateSnapshot {
             StateSnapshot(self.0.load(Ordering::Acquire))
         }
 
-        /// Increment the version counter.
+        /// 递增版本计数器。
         pub(super) fn increment_version_while_locked(&self) {
-            // Use `Release` ordering to ensure that the shared value
-            // has been written before updating the version. The shared
-            // value is still protected by an exclusive lock during this
-            // method.
+            // 使用 `Release` 内存序，确保共享值的写入发生在版本更新之前。
+            // 本方法执行期间，共享值仍受独占锁保护。
             self.0.fetch_add(STEP_SIZE, Ordering::Release);
         }
 
-        /// Set the closed bit in the state.
+        /// 在状态中设置关闭位。
         pub(super) fn set_closed(&self) {
             self.0.fetch_or(CLOSED_BIT, Ordering::Release);
         }
     }
 }
 
-/// Creates a new watch channel, returning the "send" and "receive" handles.
+/// 创建新的 watch 通道，并返回发送和接收句柄。
 ///
-/// All values sent by [`Sender`] will become visible to the [`Receiver`] handles.
-/// Only the last value sent is made available to the [`Receiver`] half. All
-/// intermediate values are dropped.
+/// [`Sender`] 发送的所有值都会对 [`Receiver`] 句柄可见，但接收半边只能取得最后一次发送的值。
+/// 所有中间值都会被丢弃。
 ///
-/// # Examples
+/// # 示例
 ///
-/// The following example prints `hello! world! `.
+/// 下面的示例会打印 `hello! world! `。
 ///
 /// ```
 /// use tokio::sync::watch;
@@ -533,8 +492,7 @@ mod state {
 /// let (tx, mut rx) = watch::channel("hello");
 ///
 /// tokio::spawn(async move {
-///     // Use the equivalent of a "do-while" loop so the initial value is
-///     // processed before awaiting the `changed()` future.
+    ///     // 使用等价于 do-while 的循环，先处理初始值，再等待 `changed()` future。
 ///     loop {
 ///         println!("{}! ", *rx.borrow_and_update());
 ///         if rx.changed().await.is_err() {
@@ -575,50 +533,43 @@ pub fn channel<T>(init: T) -> (Sender<T>, Receiver<T>) {
 
 impl<T> Receiver<T> {
     fn from_shared(version: Version, shared: Arc<Shared<T>>) -> Self {
-        // No synchronization necessary as this is only used as a counter and
-        // not memory access.
+        // 该字段只作为计数器使用，不参与内存访问，因此不需要额外同步。
         shared.ref_count_rx.fetch_add(1, Relaxed);
 
         Self { shared, version }
     }
 
-    /// Returns a reference to the most recently sent value.
+    /// 返回最近一次发送的值的引用。
     ///
-    /// This method does not mark the returned value as seen, so future calls to
-    /// [`changed`] may return immediately even if you have already seen the
-    /// value with a call to `borrow`.
+    /// 该方法不会把返回的值标记为已看见，因此即使你已经通过 `borrow` 看过该值，
+    /// 后续调用 [`changed`] 仍可能立即返回。
     ///
-    /// Outstanding borrows hold a read lock on the inner value. This means that
-    /// long-lived borrows could cause the producer half to block. It is recommended
-    /// to keep the borrow as short-lived as possible. Additionally, if you are
-    /// running in an environment that allows `!Send` futures, you must ensure that
-    /// the returned `Ref` type is never held alive across an `.await` point,
-    /// otherwise, it can lead to a deadlock.
+    /// 尚未释放的借用会持有内部值的读锁。这意味着长生命周期借用可能导致生产者半边阻塞。
+    /// 建议尽量缩短借用存活时间。此外，如果运行环境允许 `!Send` future，必须确保返回的
+    /// `Ref` 类型不会跨 `.await` 点存活，否则可能导致死锁。
     ///
-    /// The priority policy of the lock is dependent on the underlying lock
-    /// implementation, and this type does not guarantee that any particular policy
-    /// will be used. In particular, a producer which is waiting to acquire the lock
-    /// in `send` might or might not block concurrent calls to `borrow`, e.g.:
+    /// 锁的优先级策略取决于底层锁实现，该类型不保证采用任何特定策略。
+    /// 尤其是，在 `send` 中等待获取锁的生产者，可能会也可能不会阻塞并发的 `borrow` 调用，例如：
     ///
-    /// <details><summary>Potential deadlock example</summary>
+    /// <details><summary>潜在死锁示例</summary>
     ///
     /// ```text
-    /// // Task 1 (on thread A)    |  // Task 2 (on thread B)
+    /// // 任务 1（在线程 A 上）   |  // 任务 2（在线程 B 上）
     /// let _ref1 = rx.borrow();   |
-    ///                            |  // will block
+    ///                            |  // 将阻塞。
     ///                            |  let _ = tx.send(());
-    /// // may deadlock            |
+    /// // 可能死锁。              |
     /// let _ref2 = rx.borrow();   |
     /// ```
     /// </details>
     ///
-    /// For more information on when to use this method versus
-    /// [`borrow_and_update`], see [here](self#borrow_and_update-versus-borrow).
+    /// 关于何时使用该方法以及何时使用 [`borrow_and_update`]，请参见
+    /// [`borrow_and_update` 与 `borrow`](self#borrow_and_update-versus-borrow)。
     ///
     /// [`changed`]: Receiver::changed
     /// [`borrow_and_update`]: Receiver::borrow_and_update
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::watch;
@@ -629,78 +580,69 @@ impl<T> Receiver<T> {
     pub fn borrow(&self) -> Ref<'_, T> {
         let inner = self.shared.value.read();
 
-        // After obtaining a read-lock no concurrent writes could occur
-        // and the loaded version matches that of the borrowed reference.
+        // 取得读锁后不会发生并发写入，因此加载到的版本与借用引用对应。
         let new_version = self.shared.state.load().version();
         let has_changed = self.version != new_version;
 
         Ref { inner, has_changed }
     }
 
-    /// Returns a reference to the most recently sent value and marks that value
-    /// as seen.
+    /// 返回最近一次发送的值的引用，并把该值标记为已看见。
     ///
-    /// This method marks the current value as seen. Subsequent calls to [`changed`]
-    /// will not return immediately until the [`Sender`] has modified the shared
-    /// value again.
+    /// 该方法会把当前值标记为已看见。后续 [`changed`] 调用不会立即返回，
+    /// 直到 [`Sender`] 再次修改共享值。
     ///
-    /// Outstanding borrows hold a read lock on the inner value. This means that
-    /// long-lived borrows could cause the producer half to block. It is recommended
-    /// to keep the borrow as short-lived as possible. Additionally, if you are
-    /// running in an environment that allows `!Send` futures, you must ensure that
-    /// the returned `Ref` type is never held alive across an `.await` point,
-    /// otherwise, it can lead to a deadlock.
+    /// 尚未释放的借用会持有内部值的读锁。这意味着长生命周期借用可能导致生产者半边阻塞。
+    /// 建议尽量缩短借用存活时间。此外，如果运行环境允许 `!Send` future，必须确保返回的
+    /// `Ref` 类型不会跨 `.await` 点存活，否则可能导致死锁。
     ///
-    /// The priority policy of the lock is dependent on the underlying lock
-    /// implementation, and this type does not guarantee that any particular policy
-    /// will be used. In particular, a producer which is waiting to acquire the lock
-    /// in `send` might or might not block concurrent calls to `borrow`, e.g.:
+    /// 锁的优先级策略取决于底层锁实现，该类型不保证采用任何特定策略。
+    /// 尤其是，在 `send` 中等待获取锁的生产者，可能会也可能不会阻塞并发的 `borrow` 调用，例如：
     ///
-    /// <details><summary>Potential deadlock example</summary>
+    /// <details><summary>潜在死锁示例</summary>
     ///
     /// ```text
-    /// // Task 1 (on thread A)                |  // Task 2 (on thread B)
+    /// // 任务 1（在线程 A 上）               |  // 任务 2（在线程 B 上）
     /// let _ref1 = rx1.borrow_and_update();   |
-    ///                                        |  // will block
+    ///                                        |  // 将阻塞。
     ///                                        |  let _ = tx.send(());
-    /// // may deadlock                        |
+    /// // 可能死锁。                          |
     /// let _ref2 = rx2.borrow_and_update();   |
     /// ```
     /// </details>
     ///
-    /// For more information on when to use this method versus [`borrow`], see
-    /// [here](self#borrow_and_update-versus-borrow).
+    /// 关于何时使用该方法以及何时使用 [`borrow`]，请参见
+    /// [`borrow_and_update` 与 `borrow`](self#borrow_and_update-versus-borrow)。
     ///
     /// [`changed`]: Receiver::changed
     /// [`borrow`]: Receiver::borrow
     pub fn borrow_and_update(&mut self) -> Ref<'_, T> {
         let inner = self.shared.value.read();
 
-        // After obtaining a read-lock no concurrent writes could occur
-        // and the loaded version matches that of the borrowed reference.
+        // 取得读锁后不会发生并发写入，因此加载到的版本与借用引用对应。
         let new_version = self.shared.state.load().version();
         let has_changed = self.version != new_version;
 
-        // Mark the shared value as seen by updating the version
+        // 通过更新版本，把共享值标记为已看见。
         self.version = new_version;
 
         Ref { inner, has_changed }
     }
 
-    /// Checks if this channel contains a message that this receiver has not yet
-    /// seen. The current value will not be marked as seen.
+    /// 检查此通道是否包含当前 receiver 尚未看见的消息。
     ///
-    /// Although this method is called `has_changed`, it does not check
-    /// messages for equality, so this call will return true even if the current
-    /// message is equal to the previous message.
+    /// 当前值不会被标记为已看见。
     ///
-    /// # Errors
+    /// 虽然该方法名为 `has_changed`，但它不会检查消息是否相等；
+    /// 因此，即使当前消息与上一条消息相等，只要版本更新，本调用也会返回 true。
     ///
-    /// Returns a [`RecvError`](error::RecvError) if and only if the channel has been closed.
+    /// # 错误
     ///
-    /// # Examples
+    /// 当且仅当通道已经关闭时，返回 [`RecvError`](error::RecvError)。
     ///
-    /// ## Basic usage
+    /// # 示例
+    ///
+    /// ## 基本用法
     ///
     /// ```
     /// use tokio::sync::watch;
@@ -714,12 +656,12 @@ impl<T> Receiver<T> {
     /// assert!(rx.has_changed().unwrap());
     /// assert_eq!(*rx.borrow_and_update(), "goodbye");
     ///
-    /// // The value has been marked as seen
+    /// // 该值已经标记为已看见。
     /// assert!(!rx.has_changed().unwrap());
     /// # }
     /// ```
     ///
-    /// ## Closed channel example
+    /// ## 已关闭通道示例
     ///
     /// ```
     /// use tokio::sync::watch;
@@ -731,15 +673,15 @@ impl<T> Receiver<T> {
     ///
     /// drop(tx);
     ///
-    /// // The channel is closed
+    /// // 通道已经关闭。
     /// assert!(rx.has_changed().is_err());
     /// # }
     /// ```
     pub fn has_changed(&self) -> Result<bool, error::RecvError> {
-        // Load the version from the state
+        // 从状态中加载版本。
         let state = self.shared.state.load();
         if state.is_closed() {
-            // All senders have dropped.
+            // 所有 sender 都已经丢弃。
             return Err(error::RecvError(()));
         }
         let new_version = state.version();
@@ -747,55 +689,46 @@ impl<T> Receiver<T> {
         Ok(self.version != new_version)
     }
 
-    /// Marks the state as changed.
+    /// 将当前状态标记为已变更。
     ///
-    /// After invoking this method [`has_changed()`](Self::has_changed)
-    /// returns `true` and [`changed()`](Self::changed) returns
-    /// immediately, regardless of whether a new value has been sent.
+    /// 调用该方法后，无论是否发送了新值，[`has_changed()`](Self::has_changed)
+    /// 都会返回 `true`，[`changed()`](Self::changed) 也会立即返回。
     ///
-    /// This is useful for triggering an initial change notification after
-    /// subscribing to synchronize new receivers.
+    /// 这适合在订阅后触发初始变更通知，用于同步新的 receiver。
     pub fn mark_changed(&mut self) {
         self.version.decrement();
     }
 
-    /// Marks the state as unchanged.
+    /// 将当前状态标记为未变更。
     ///
-    /// The current value will be considered seen by the receiver.
+    /// 当前值会被该 receiver 视为已看见。
     ///
-    /// This is useful if you are not interested in the current value
-    /// visible in the receiver.
+    /// 如果不关心 receiver 当前可见的值，该方法很有用。
     pub fn mark_unchanged(&mut self) {
         let current_version = self.shared.state.load().version();
         self.version = current_version;
     }
 
-    /// Waits for a change notification, then marks the current value as seen.
+    /// 等待变更通知，然后把当前值标记为已看见。
     ///
-    /// If the current value in the channel has not yet been marked seen when
-    /// this method is called, the method marks that value seen and returns
-    /// immediately. If the newest value has already been marked seen, then the
-    /// method sleeps until a new message is sent by a [`Sender`] connected to
-    /// this `Receiver`, or until all [`Sender`]s are dropped.
+    /// 调用该方法时，如果通道中的当前值尚未标记为已看见，本方法会把该值标记为已看见并立即返回。
+    /// 如果最新值已经标记为已看见，本方法会休眠，直到连接到此 `Receiver` 的 [`Sender`]
+    /// 发送新消息，或所有 [`Sender`] 都被丢弃。
     ///
-    /// For more information, see
-    /// [*Change notifications*](self#change-notifications) in the module-level documentation.
+    /// 更多信息请参见模块级文档中的[*变更通知*](self#change-notifications)。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// Returns a [`RecvError`](error::RecvError) if the channel has been closed __AND__
-    /// the current value is seen.
+    /// 如果通道已经关闭**并且**当前值已看见，则返回 [`RecvError`](error::RecvError)。
     ///
-    /// # Cancel safety
+    /// # 取消安全
     ///
-    /// This method is cancel safe. If you use it as the event in a
-    /// [`tokio::select!`](crate::select) statement and some other branch
-    /// completes first, then it is guaranteed that no values have been marked
-    /// seen by this call to `changed`.
+    /// 该方法是取消安全的。如果把它作为 [`tokio::select!`](crate::select) 的分支使用，
+    /// 而其他分支先完成，则可以保证本次 `changed` 调用不会把任何值标记为已看见。
     ///
     /// [`Sender`]: struct@Sender
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::watch;
@@ -811,7 +744,7 @@ impl<T> Receiver<T> {
     /// assert!(rx.changed().await.is_ok());
     /// assert_eq!(*rx.borrow_and_update(), "goodbye");
     ///
-    /// // The `tx` handle has been dropped
+    /// // `tx` 句柄已经丢弃。
     /// assert!(rx.changed().await.is_err());
     /// # }
     /// ```
@@ -819,55 +752,43 @@ impl<T> Receiver<T> {
         cooperative(changed_impl(&self.shared, &mut self.version)).await
     }
 
-    /// Waits for a value that satisfies the provided condition.
+    /// 等待满足给定条件的值。
     ///
-    /// This method will call the provided closure whenever something is sent on
-    /// the channel. Once the closure returns `true`, this method will return a
-    /// reference to the value that was passed to the closure.
+    /// 每当通道上发送了内容，本方法都会调用提供的闭包。
+    /// 一旦闭包返回 `true`，本方法会返回传给闭包的那个值的引用。
     ///
-    /// Before `wait_for` starts waiting for changes, it will call the closure
-    /// on the current value. If the closure returns `true` when given the
-    /// current value, then `wait_for` will immediately return a reference to
-    /// the current value. This is the case even if the current value is already
-    /// considered seen.
+    /// 在 `wait_for` 开始等待变更之前，它会先用当前值调用闭包。
+    /// 如果闭包对当前值返回 `true`，`wait_for` 会立即返回当前值的引用；
+    /// 即使当前值已经被视为已看见，也是如此。
     ///
-    /// The watch channel only keeps track of the most recent value, so if
-    /// several messages are sent faster than `wait_for` is able to call the
-    /// closure, then it may skip some updates. Whenever the closure is called,
-    /// it will be called with the most recent value.
+    /// watch 通道只跟踪最新值。因此，如果连续发送多条消息的速度快于 `wait_for`
+    /// 调用闭包的速度，它可能跳过某些更新。每次闭包被调用时，都会传入最新值。
     ///
-    /// When this function returns, the value that was passed to the closure
-    /// when it returned `true` will be considered seen.
+    /// 本函数返回时，闭包返回 `true` 时接收到的那个值会被视为已看见。
     ///
-    /// If the channel is closed, then `wait_for` will return a [`RecvError`].
-    /// Once this happens, no more messages can ever be sent on the channel.
-    /// When an error is returned, it is guaranteed that the closure has been
-    /// called on the last value, and that it returned `false` for that value.
-    /// (If the closure returned `true`, then the last value would have been
-    /// returned instead of the error.)
+    /// 如果通道关闭，`wait_for` 会返回 [`RecvError`]。一旦发生这种情况，
+    /// 该通道上永远不会再发送消息。返回错误时，可以保证闭包已经用最后一个值调用过，
+    /// 且闭包对该值返回了 `false`。如果闭包返回 `true`，则会返回最后一个值而不是错误。
     ///
-    /// Like the [`borrow`] method, the returned borrow holds a read lock on the
-    /// inner value. This means that long-lived borrows could cause the producer
-    /// half to block. It is recommended to keep the borrow as short-lived as
-    /// possible. See the documentation of `borrow` for more information on
-    /// this.
+    /// 与 [`borrow`] 方法一样，返回的借用会持有内部值的读锁。
+    /// 这意味着长生命周期借用可能导致生产者半边阻塞。建议尽量缩短借用存活时间。
+    /// 更多信息请参见 `borrow` 的文档。
     ///
     /// [`borrow`]: Receiver::borrow
     /// [`RecvError`]: error::RecvError
     ///
-    /// # Cancel safety
+    /// # 取消安全
     ///
-    /// This method is cancel safe. If you use it as the event in a
-    /// [`tokio::select!`](crate::select) statement and some other branch
-    /// completes first, then it is guaranteed that the last seen value `val`
-    /// (if any) satisfies `f(val) == false`.
+    /// 该方法是取消安全的。如果把它作为 [`tokio::select!`](crate::select) 的分支使用，
+    /// 而其他分支先完成，则可以保证最后一个已看见的值 `val`（如果存在）满足
+    /// `f(val) == false`。
     ///
-    /// # Panics
+    /// # 触发 panic 的条件
     ///
-    /// If and only if the closure `f` panics. In that case, no resource owned
-    /// or shared by this [`Receiver`] will be poisoned.
+    /// 当且仅当闭包 `f` panic 时，本方法才会 panic。在这种情况下，此 [`Receiver`]
+    /// 拥有或共享的资源不会被 poison。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::watch;
@@ -913,14 +834,14 @@ impl<T> Receiver<T> {
                             return Ok(Ref { inner, has_changed });
                         }
                         Ok(false) => {
-                            // Skip the value.
+                            // 跳过该值。
                         }
                         Err(panicked) => {
-                            // Drop the read-lock to avoid poisoning it.
+                            // 先释放读锁，避免 poison。
                             drop(inner);
-                            // Forward the panic to the caller.
+                            // 将 panic 继续转发给调用者。
                             panic::resume_unwind(panicked);
-                            // Unreachable
+                            // 不可达。
                         }
                     };
                 }
@@ -930,14 +851,14 @@ impl<T> Receiver<T> {
                 return Err(error::RecvError(()));
             }
 
-            // Wait for the value to change.
+            // 等待值发生变化。
             closed = changed_impl(&self.shared, &mut self.version).await.is_err();
         }
     }
 
-    /// Returns `true` if receivers belong to the same channel.
+    /// 如果两个 receiver 属于同一个通道，则返回 `true`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// let (tx, rx) = tokio::sync::watch::channel(true);
@@ -962,18 +883,18 @@ fn maybe_changed<T>(
     shared: &Shared<T>,
     version: &mut Version,
 ) -> Option<Result<(), error::RecvError>> {
-    // Load the version from the state
+    // 从状态中加载版本。
     let state = shared.state.load();
     let new_version = state.version();
 
     if *version != new_version {
-        // Observe the new version and return
+        // 记录新版本并返回。
         *version = new_version;
         return Some(Ok(()));
     }
 
     if state.is_closed() {
-        // All senders have been dropped.
+        // 所有 sender 都已经丢弃。
         return Some(Err(error::RecvError(())));
     }
 
@@ -987,9 +908,8 @@ async fn changed_impl<T>(
     crate::trace::async_trace_leaf().await;
 
     loop {
-        // In order to avoid a race condition, we first request a notification,
-        // **then** check the current value's version. If a new version exists,
-        // the notification request is dropped.
+        // 为避免竞态，先请求通知，**再**检查当前值的版本。
+        // 如果已经存在新版本，则丢弃通知请求。
         let notified = shared.notify_rx.notified();
 
         if let Some(ret) = maybe_changed(shared, version) {
@@ -997,7 +917,7 @@ async fn changed_impl<T>(
         }
 
         notified.await;
-        // loop around again in case the wake-up was spurious
+        // 再次循环，以处理伪唤醒。
     }
 }
 
@@ -1012,26 +932,24 @@ impl<T> Clone for Receiver<T> {
 
 impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
-        // No synchronization necessary as this is only used as a counter and
-        // not memory access.
+        // 该字段只作为计数器使用，不参与内存访问，因此不需要额外同步。
         if 1 == self.shared.ref_count_rx.fetch_sub(1, Relaxed) {
-            // This is the last `Receiver` handle, tasks waiting on `Sender::closed()`
+            // 这是最后一个 `Receiver` 句柄，唤醒等待 `Sender::closed()` 的任务。
             self.shared.notify_tx.notify_waiters();
         }
     }
 }
 
 impl<T> Sender<T> {
-    /// Creates the sending-half of the [`watch`] channel.
+    /// 创建 [`watch`] 通道的发送半边。
     ///
-    /// See documentation of [`watch::channel`] for errors when calling this function.
-    /// Beware that attempting to send a value when there are no receivers will
-    /// return an error.
+    /// 调用该函数时的错误语义请参见 [`watch::channel`] 文档。
+    /// 注意，没有 receiver 时尝试发送值会返回错误。
     ///
     /// [`watch`]: crate::sync::watch
     /// [`watch::channel`]: crate::sync::watch
     ///
-    /// # Examples
+    /// # 示例
     /// ```
     /// let sender = tokio::sync::watch::Sender::new(0u8);
     /// assert!(sender.send(3).is_err());
@@ -1043,18 +961,14 @@ impl<T> Sender<T> {
         tx
     }
 
-    /// Sends a new value via the channel, notifying all receivers.
+    /// 通过通道发送新值，并通知所有 receiver。
     ///
-    /// This method fails if the channel is closed, which is the case when
-    /// every receiver has been dropped. It is possible to reopen the channel
-    /// using the [`subscribe`] method. However, when `send` fails, the value
-    /// isn't made available for future receivers (but returned with the
-    /// [`SendError`]).
+    /// 如果通道已经关闭，也就是所有 receiver 都已丢弃，该方法会失败。
+    /// 可以使用 [`subscribe`] 方法重新打开通道。不过，当 `send` 失败时，
+    /// 该值不会对未来的 receiver 可用，而是随 [`SendError`] 返回。
     ///
-    /// To always make a new value available for future receivers, even if no
-    /// receiver currently exists, one of the other send methods
-    /// ([`send_if_modified`], [`send_modify`], or [`send_replace`]) can be
-    /// used instead.
+    /// 如果希望即使当前没有 receiver，也始终让新值对未来 receiver 可用，
+    /// 请改用其它发送方法之一：[`send_if_modified`]、[`send_modify`] 或 [`send_replace`]。
     ///
     /// [`subscribe`]: Sender::subscribe
     /// [`SendError`]: error::SendError
@@ -1062,7 +976,7 @@ impl<T> Sender<T> {
     /// [`send_modify`]: Sender::send_modify
     /// [`send_replace`]: Sender::send_replace
     pub fn send(&self, value: T) -> Result<(), error::SendError<T>> {
-        // This is pretty much only useful as a hint anyway, so synchronization isn't critical.
+        // 这里基本只作为提示使用，因此同步精确性并不关键。
         if 0 == self.receiver_count() {
             return Err(error::SendError(value));
         }
@@ -1071,25 +985,21 @@ impl<T> Sender<T> {
         Ok(())
     }
 
-    /// Modifies the watched value **unconditionally** in-place,
-    /// notifying all receivers.
+    /// **无条件地**就地修改被观察值，并通知所有 receiver。
     ///
-    /// This can be useful for modifying the watched value, without
-    /// having to allocate a new instance. Additionally, this
-    /// method permits sending values even when there are no receivers.
+    /// 该方法可以在不分配新实例的情况下修改被观察值。
+    /// 此外，即使没有 receiver，该方法也允许发送值。
     ///
-    /// Prefer to use the more versatile function [`Self::send_if_modified()`]
-    /// if the value is only modified conditionally during the mutable borrow
-    /// to prevent unneeded change notifications for unmodified values.
+    /// 如果只会在可变借用期间有条件地修改值，优先使用更通用的
+    /// [`Self::send_if_modified()`]，以避免未修改值产生不必要的变更通知。
     ///
-    /// # Panics
+    /// # 触发 panic 的条件
     ///
-    /// This function panics when the invocation of the `modify` closure panics.
-    /// No receivers are notified when panicking. All changes of the watched
-    /// value applied by the closure before panicking will be visible in
-    /// subsequent calls to `borrow`.
+    /// 如果调用 `modify` 闭包时发生 panic，本函数也会 panic。
+    /// panic 时不会通知任何 receiver。闭包在 panic 前对被观察值所做的全部更改，
+    /// 会在后续 `borrow` 调用中可见。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::watch;
@@ -1111,35 +1021,27 @@ impl<T> Sender<T> {
         });
     }
 
-    /// Modifies the watched value **conditionally** in-place,
-    /// notifying all receivers only if modified.
+    /// **有条件地**就地修改被观察值，并且只在实际修改时通知所有 receiver。
     ///
-    /// This can be useful for modifying the watched value, without
-    /// having to allocate a new instance. Additionally, this
-    /// method permits sending values even when there are no receivers.
+    /// 该方法可以在不分配新实例的情况下修改被观察值。
+    /// 此外，即使没有 receiver，该方法也允许发送值。
     ///
-    /// The `modify` closure must return `true` if the value has actually
-    /// been modified during the mutable borrow. It should only return `false`
-    /// if the value is guaranteed to be unmodified despite the mutable
-    /// borrow.
+    /// 如果值在可变借用期间确实被修改，`modify` 闭包必须返回 `true`。
+    /// 只有在可以保证值未被修改时，才应返回 `false`。
     ///
-    /// Receivers are only notified if the closure returned `true`. If the
-    /// closure has modified the value but returned `false` this results
-    /// in a *silent modification*, i.e. the modified value will be visible
-    /// in subsequent calls to `borrow`, but receivers will not receive
-    /// a change notification.
+    /// 只有闭包返回 `true` 时才会通知 receiver。如果闭包修改了值但返回 `false`，
+    /// 会产生一次*静默修改*：修改后的值会在后续 `borrow` 调用中可见，
+    /// 但 receiver 不会收到变更通知。
     ///
-    /// Returns the result of the closure, i.e. `true` if the value has
-    /// been modified and `false` otherwise.
+    /// 返回闭包的结果：值已修改时为 `true`，否则为 `false`。
     ///
-    /// # Panics
+    /// # 触发 panic 的条件
     ///
-    /// This function panics when the invocation of the `modify` closure panics.
-    /// No receivers are notified when panicking. All changes of the watched
-    /// value applied by the closure before panicking will be visible in
-    /// subsequent calls to `borrow`.
+    /// 如果调用 `modify` 闭包时发生 panic，本函数也会 panic。
+    /// panic 时不会通知任何 receiver。闭包在 panic 前对被观察值所做的全部更改，
+    /// 会在后续 `borrow` 调用中可见。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::watch;
@@ -1173,35 +1075,33 @@ impl<T> Sender<T> {
         F: FnOnce(&mut T) -> bool,
     {
         {
-            // Acquire the write lock and update the value.
+            // 获取写锁并更新值。
             let mut lock = self.shared.value.write();
 
-            // Update the value and catch possible panic inside func.
+            // 更新值，并捕获函数内部可能发生的 panic。
             let result = panic::catch_unwind(panic::AssertUnwindSafe(|| modify(&mut lock)));
             match result {
                 Ok(modified) => {
                     if !modified {
-                        // Abort, i.e. don't notify receivers if unmodified
+                        // 未修改时提前退出，不通知 receiver。
                         return false;
                     }
-                    // Continue if modified
+                    // 已修改则继续发布新版本。
                 }
                 Err(panicked) => {
-                    // Drop the lock to avoid poisoning it.
+                    // 先释放锁，避免 poison。
                     drop(lock);
-                    // Forward the panic to the caller.
+                    // 将 panic 继续转发给调用者。
                     panic::resume_unwind(panicked);
-                    // Unreachable
+                    // 不可达。
                 }
             };
 
             self.shared.state.increment_version_while_locked();
 
-            // Release the write lock.
+            // 释放写锁。
             //
-            // Incrementing the version counter while holding the lock ensures
-            // that receivers are able to figure out the version number of the
-            // value they are currently looking at.
+            // 持锁递增版本计数器，可以保证 receiver 能判断当前正在查看的值对应哪个版本号。
             drop(lock);
         }
 
@@ -1210,14 +1110,12 @@ impl<T> Sender<T> {
         true
     }
 
-    /// Sends a new value via the channel, notifying all receivers and returning
-    /// the previous value in the channel.
+    /// 通过通道发送新值，通知所有 receiver，并返回通道中的前一个值。
     ///
-    /// This can be useful for reusing the buffers inside a watched value.
-    /// Additionally, this method permits sending values even when there are no
-    /// receivers.
+    /// 该方法适合复用被观察值内部的缓冲区。
+    /// 此外，即使没有 receiver，该方法也允许发送值。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::watch;
@@ -1227,22 +1125,19 @@ impl<T> Sender<T> {
     /// assert_eq!(tx.send_replace(3), 2);
     /// ```
     pub fn send_replace(&self, mut value: T) -> T {
-        // swap old watched value with the new one
+        // 将旧的被观察值与新值交换。
         self.send_modify(|old| mem::swap(old, &mut value));
 
         value
     }
 
-    /// Returns a reference to the most recently sent value
+    /// 返回最近一次发送的值的引用。
     ///
-    /// Outstanding borrows hold a read lock on the inner value. This means that
-    /// long-lived borrows could cause the producer half to block. It is recommended
-    /// to keep the borrow as short-lived as possible. Additionally, if you are
-    /// running in an environment that allows `!Send` futures, you must ensure that
-    /// the returned `Ref` type is never held alive across an `.await` point,
-    /// otherwise, it can lead to a deadlock.
+    /// 尚未释放的借用会持有内部值的读锁。这意味着长生命周期借用可能导致生产者半边阻塞。
+    /// 建议尽量缩短借用存活时间。此外，如果运行环境允许 `!Send` future，必须确保返回的
+    /// `Ref` 类型不会跨 `.await` 点存活，否则可能导致死锁。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::watch;
@@ -1253,16 +1148,17 @@ impl<T> Sender<T> {
     pub fn borrow(&self) -> Ref<'_, T> {
         let inner = self.shared.value.read();
 
-        // The sender/producer always sees the current version
+        // sender/producer 总是看见当前版本。
         let has_changed = false;
 
         Ref { inner, has_changed }
     }
 
-    /// Checks if the channel has been closed. This happens when all receivers
-    /// have dropped.
+    /// 检查通道是否已经关闭。
     ///
-    /// # Examples
+    /// 当所有 receiver 都已丢弃时，通道会关闭。
+    ///
+    /// # 示例
     ///
     /// ```
     /// let (tx, rx) = tokio::sync::watch::channel(());
@@ -1275,23 +1171,19 @@ impl<T> Sender<T> {
         self.receiver_count() == 0
     }
 
-    /// Completes when all receivers have dropped.
+    /// 在所有 receiver 都已丢弃时完成。
     ///
-    /// This allows the producer to get notified when interest in the produced
-    /// values is canceled and immediately stop doing work. Once a channel is
-    /// closed, the only way to reopen it is to call [`Sender::subscribe`] to
-    /// get a new receiver.
+    /// 这允许生产者在已生产值不再被消费时收到通知，并立即停止后续工作。
+    /// 通道关闭后，唯一的重新打开方式是调用 [`Sender::subscribe`] 获取新的 receiver。
     ///
-    /// If the channel becomes closed for a brief amount of time (e.g., the last
-    /// receiver is dropped and then `subscribe` is called), then this call to
-    /// `closed` might return, but it is also possible that it does not "notice"
-    /// that the channel was closed for a brief amount of time.
+    /// 如果通道只是短暂关闭（例如最后一个 receiver 被丢弃后又调用了 `subscribe`），
+    /// 那么本次 `closed` 调用可能返回，也可能没有“观察到”这段短暂关闭。
     ///
-    /// # Cancel safety
+    /// # 取消安全
     ///
-    /// This method is cancel safe.
+    /// 该方法是取消安全的。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::watch;
@@ -1301,11 +1193,11 @@ impl<T> Sender<T> {
     /// let (tx, rx) = watch::channel("hello");
     ///
     /// tokio::spawn(async move {
-    ///     // use `rx`
+    ///     // 使用 `rx`。
     ///     drop(rx);
     /// });
     ///
-    /// // Waits for `rx` to drop
+    /// // 等待 `rx` 被丢弃。
     /// tx.closed().await;
     /// println!("the `rx` handles dropped")
     /// # }
@@ -1322,24 +1214,21 @@ impl<T> Sender<T> {
                 }
 
                 notified.await;
-                // The channel could have been reopened in the meantime by calling
-                // `subscribe`, so we loop again.
+                // 期间通道可能已经通过调用 `subscribe` 重新打开，因此继续循环检查。
             }
         })
         .await;
     }
 
-    /// Creates a new [`Receiver`] connected to this `Sender`.
+    /// 创建一个连接到此 `Sender` 的新 [`Receiver`]。
     ///
-    /// All messages sent before this call to `subscribe` are initially marked
-    /// as seen by the new `Receiver`.
+    /// 调用 `subscribe` 前发送的所有消息，都会在新的 `Receiver` 中初始标记为已看见。
     ///
-    /// This method can be called even if there are no other receivers. In this
-    /// case, the channel is reopened.
+    /// 即使当前没有其它 receiver，也可以调用此方法；在这种情况下，通道会重新打开。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// The new channel will receive messages sent on this `Sender`.
+    /// 新通道会接收此 `Sender` 上发送的消息。
     ///
     /// ```
     /// use tokio::sync::watch;
@@ -1358,8 +1247,7 @@ impl<T> Sender<T> {
     /// # }
     /// ```
     ///
-    /// The most recent message is considered seen by the channel, so this test
-    /// is guaranteed to pass.
+    /// 最新消息会被新通道视为已看见，因此该测试保证会通过。
     ///
     /// ```
     /// use tokio::sync::watch;
@@ -1372,8 +1260,7 @@ impl<T> Sender<T> {
     /// let mut rx = tx.subscribe();
     ///
     /// tokio::spawn(async move {
-    ///     // by spawning and sleeping, the message is sent after `main`
-    ///     // hits the call to `changed`.
+    ///     // 通过 spawn 和 sleep，确保消息在 `main` 调用 `changed` 后才发送。
     ///     # if false {
     ///     tokio::time::sleep(Duration::from_millis(10)).await;
     ///     # }
@@ -1388,14 +1275,14 @@ impl<T> Sender<T> {
         let shared = self.shared.clone();
         let version = shared.state.load().version();
 
-        // The CLOSED bit in the state tracks only whether the sender is
-        // dropped, so we do not need to unset it if this reopens the channel.
+        // 状态里的 CLOSED 位只跟踪 sender 是否已丢弃；因此即使这里重新打开通道，
+        // 也不需要清除该位。
         Receiver::from_shared(version, shared)
     }
 
-    /// Returns the number of receivers that currently exist.
+    /// 返回当前存在的 receiver 数量。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::watch;
@@ -1415,9 +1302,9 @@ impl<T> Sender<T> {
         self.shared.ref_count_rx.load(Relaxed)
     }
 
-    /// Returns the number of senders that currently exist.
+    /// 返回当前存在的 sender 数量。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::watch;
@@ -1438,9 +1325,9 @@ impl<T> Sender<T> {
         self.shared.ref_count_tx.load(Relaxed)
     }
 
-    /// Returns `true` if senders belong to the same channel.
+    /// 如果两个 sender 属于同一个通道，则返回 `true`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// let (tx, rx) = tokio::sync::watch::channel(true);
@@ -1464,7 +1351,7 @@ impl<T> Drop for Sender<T> {
     }
 }
 
-// ===== impl Ref =====
+// ===== Ref 实现 =====
 
 impl<T> ops::Deref for Ref<'_, T> {
     type Target = T;
@@ -1479,7 +1366,7 @@ mod tests {
     use futures::future::FutureExt;
     use loom::thread;
 
-    // test for https://github.com/tokio-rs/tokio/issues/3168
+    // 针对 https://github.com/tokio-rs/tokio/issues/3168 的回归测试。
     #[test]
     fn watch_spurious_wakeup() {
         loom::model(|| {

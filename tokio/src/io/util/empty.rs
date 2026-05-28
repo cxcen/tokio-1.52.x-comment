@@ -7,13 +7,13 @@ use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 
 cfg_io_util! {
-    /// `Empty` ignores any data written via [`AsyncWrite`], and will always be empty
-    /// (returning zero bytes) when read via [`AsyncRead`].
+    /// `Empty` 会忽略通过 [`AsyncWrite`] 写入的所有数据，并在通过 [`AsyncRead`]
+    /// 读取时始终表现为空（返回 0 字节）。
     ///
-    /// This struct is generally created by calling [`empty`]. Please see
-    /// the documentation of [`empty()`][`empty`] for more details.
+    /// 该结构体通常由 [`empty`] 创建。它同时实现读、缓冲读、写和 seek，
+    /// 可作为测试或占位 I/O 对象使用。
     ///
-    /// This is an asynchronous version of [`std::io::empty`][std].
+    /// 这是 [`std::io::empty`][std] 的异步版本。
     ///
     /// [`empty`]: fn@empty
     /// [std]: std::io::empty
@@ -21,20 +21,21 @@ cfg_io_util! {
         _p: (),
     }
 
-    /// Creates a value that is always at EOF for reads, and ignores all data written.
+    /// 创建一个读取时始终处于 EOF、写入时忽略所有数据的值。
     ///
-    /// All writes on the returned instance will return `Poll::Ready(Ok(buf.len()))`
-    /// and the contents of the buffer will not be inspected.
+    /// 对返回值执行写入会返回 `Poll::Ready(Ok(buf.len()))`，并且不会检查缓冲区内容。
+    /// 分散写入会返回所有切片长度之和。
     ///
-    /// All reads from the returned instance will return `Poll::Ready(Ok(0))`.
+    /// 对返回值执行读取会返回 `Poll::Ready(Ok(()))`，但不会填充任何字节，因此表现为 EOF。
+    /// seek 操作也会立即完成，并报告位置 0。
     ///
-    /// This is an asynchronous version of [`std::io::empty`][std].
+    /// 这是 [`std::io::empty`][std] 的异步版本。
     ///
     /// [std]: std::io::empty
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// A slightly sad example of not reading anything into a buffer:
+    /// 下面示例展示读取端不会向缓冲区写入任何内容：
     ///
     /// ```
     /// use tokio::io::{self, AsyncReadExt};
@@ -47,7 +48,7 @@ cfg_io_util! {
     /// # }
     /// ```
     ///
-    /// A convoluted way of getting the length of a buffer:
+    /// 下面示例利用写入返回值获得缓冲区长度：
     ///
     /// ```
     /// use tokio::io::{self, AsyncWriteExt};

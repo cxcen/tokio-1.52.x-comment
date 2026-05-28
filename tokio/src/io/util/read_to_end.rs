@@ -15,10 +15,10 @@ pin_project! {
     pub struct ReadToEnd<'a, R: ?Sized> {
         reader: &'a mut R,
         buf: VecWithInitialized<&'a mut Vec<u8>>,
-        // The number of bytes appended to buf. This can be less than buf.len() if
-        // the buffer was not empty when the operation was started.
+        // 本次操作追加到 `buf` 的字节数；如果调用开始前 `buf` 已有内容，
+        // 该值会小于 `buf.len()`。
         read: usize,
-        // Make this future `!Unpin` for compatibility with async trait methods.
+        // 让该异步值保持 `!Unpin`，与异步特征方法生成的 `Future` 行为兼容。
         #[pin]
         _pin: PhantomPinned,
     }
@@ -54,40 +54,36 @@ pub(super) fn read_to_end_internal<V: VecU8, R: AsyncRead + ?Sized>(
     }
 }
 
-/// Tries to read from the provided [`AsyncRead`].
+/// 尝试从给定 [`AsyncRead`] 读取更多数据。
 ///
-/// The length of the buffer is increased by the number of bytes read.
+/// 读取成功时，缓冲区长度会按实际读取字节数增长；即使本轮返回 `Pending`，
+/// 也会保留底层 `poll_read` 可能已经初始化过的备用容量信息。
 fn poll_read_to_end<V: VecU8, R: AsyncRead + ?Sized>(
     buf: &mut VecWithInitialized<V>,
     read: Pin<&mut R>,
     cx: &mut Context<'_>,
 ) -> Poll<io::Result<usize>> {
-    // This uses an adaptive system to extend the vector when it fills. We want to
-    // avoid paying to allocate and zero a huge chunk of memory if the reader only
-    // has 4 bytes while still making large reads if the reader does have a ton
-    // of data to return. Simply tacking on an extra DEFAULT_BUF_SIZE space every
-    // time is 4,500 times (!) slower than this if the reader has a very small
-    // amount of data to return. When the vector is full with its starting
-    // capacity, we first try to read into a small buffer to see if we reached
-    // an EOF. This only happens when the starting capacity is >= NUM_BYTES, since
-    // we allocate at least NUM_BYTES each time. This avoids the unnecessary
-    // allocation that we attempt before reading into the vector.
+    // 这里使用自适应扩容策略。目标是在读取端只有很少数据时，避免为了探测 EOF
+    // 分配并清零大块内存；同时在读取端确实有大量数据时，仍能进行大块读取。
+    // 如果每次简单追加 DEFAULT_BUF_SIZE，在小输入场景下会显著变慢。
+    // 当 Vec 已填满且容量足够时，先读入小栈缓冲区以判断是否已到 EOF；
+    // 只有确实还有数据时才扩容 Vec，避免读入 Vec 之前的无谓分配。
 
     const NUM_BYTES: usize = 32;
     let try_small_read = buf.try_small_read_first(NUM_BYTES);
 
-    // Get a ReadBuf into the vector.
+    // 构造指向 Vec 备用容量的 ReadBuf。
     let mut read_buf;
     let poll_result;
 
     let n = if try_small_read {
-        // Read some bytes using a small read.
+        // 先用小缓冲区做一次探测读取。
         let mut small_buf: [MaybeUninit<u8>; NUM_BYTES] = [MaybeUninit::uninit(); NUM_BYTES];
         let mut small_read_buf = ReadBuf::uninit(&mut small_buf);
         poll_result = read.poll_read(cx, &mut small_read_buf);
         let to_write = small_read_buf.filled();
 
-        // Ensure we have enough space to fill our vector with what we read.
+        // 确保 Vec 有足够空间接收刚刚探测读到的字节。
         read_buf = buf.get_read_buf();
         if to_write.len() > read_buf.remaining() {
             buf.reserve(NUM_BYTES);
@@ -97,27 +93,26 @@ fn poll_read_to_end<V: VecU8, R: AsyncRead + ?Sized>(
 
         to_write.len()
     } else {
-        // Ensure we have enough space for reading.
+        // 确保 Vec 有足够备用容量可供底层读取端写入。
         buf.reserve(NUM_BYTES);
         read_buf = buf.get_read_buf();
 
-        // Read data directly into vector.
+        // 直接读入 Vec 的备用容量。
         let filled_before = read_buf.filled().len();
         poll_result = read.poll_read(cx, &mut read_buf);
 
-        // Compute the number of bytes read.
+        // 根据 filled 长度增量计算本轮读取字节数。
         read_buf.filled().len() - filled_before
     };
 
-    // Update the length of the vector using the result of poll_read.
+    // 根据 poll_read 后的 ReadBuf 状态更新 Vec 长度和已初始化边界。
     let read_buf_parts = into_read_buf_parts(read_buf);
     buf.apply_read_buf(read_buf_parts);
 
     match poll_result {
         Poll::Pending => {
-            // In this case, nothing should have been read. However we still
-            // update the vector in case the poll_read call initialized parts of
-            // the vector's unused capacity.
+            // Pending 分支不应读取任何字节；仍然更新 Vec 状态，是为了保留
+            // poll_read 可能初始化过但尚未填充的备用容量信息。
             debug_assert_eq!(n, 0);
             Poll::Pending
         }

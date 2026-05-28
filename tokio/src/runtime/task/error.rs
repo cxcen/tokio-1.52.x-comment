@@ -1,17 +1,18 @@
-// JoinError — 任务执行失败的错误类型
+// # `JoinError`：任务执行失败的错误类型
 //
-// JoinHandle::await 返回 Result<T, JoinError>，JoinError 有两种情况：
-//   1. Cancelled：任务被取消（通过 abort() 或运行时关闭）
-//   2. Panic：任务 poll 时发生了 panic（捕获后包装为 JoinError）
+// `JoinHandle::await` 返回 `Result<T, JoinError>`，`JoinError` 有两种情况：
+//
+// 1. `Cancelled`：任务被取消（通过 `abort()` 或运行时关闭）。
+// 2. `Panic`：任务 `poll` 时发生了 panic，捕获后包装为 `JoinError`。
 //
 // # 设计要点
 //
-// panic 的载体是 Box<dyn Any + Send + 'static>，通过 SyncWrapper 包装使其 Sync。
-// 这允许 JoinError 在线程间传递（Send + Sync），即使 panic 值本身不是 Sync。
+// panic 的载体是 `Box<dyn Any + Send + 'static>`，通过 `SyncWrapper` 包装使其 `Sync`。
+// 这允许 `JoinError` 在线程间传递（`Send + Sync`），即使 panic 值本身不是 `Sync`。
 //
 // # 任务 ID
 //
-// JoinError 携带任务 ID，用于调试（可以通过 id() 方法获取）。
+// `JoinError` 携带任务 ID，用于调试（可以通过 `id()` 方法获取）。
 
 use std::any::Any;
 use std::fmt;
@@ -23,22 +24,23 @@ use crate::util::SyncWrapper;
 cfg_rt! {
     /// 任务执行失败的错误（取消或 panic）。
     ///
-    /// 通过 JoinHandle::await 获取，有两种情况：
-    ///   - `is_cancelled()`：任务被取消（abort() 或运行时关闭）
-    ///   - `is_panic()`：任务 poll 时发生了 panic
+    /// 通过 `JoinHandle::await` 获取，有两种情况：
+    ///
+    /// - `is_cancelled()`：任务被取消（`abort()` 或运行时关闭）。
+    /// - `is_panic()`：任务 `poll` 时发生了 panic。
     pub struct JoinError {
-        /// 错误类型（取消或 panic）
+        /// 错误类型（取消或 panic）。
         repr: Repr,
-        /// 发生错误的任务 ID（用于调试）
+        /// 发生错误的任务 ID（用于调试）。
         id: Id,
     }
 }
 
-/// JoinError 的内部表示
+/// `JoinError` 的内部表示。
 enum Repr {
-    /// 任务被取消
+    /// 任务被取消。
     Cancelled,
-    /// 任务 panic（SyncWrapper 使 Box<dyn Any + Send> 变为 Sync）
+    /// 任务 panic（`SyncWrapper` 使 `Box<dyn Any + Send>` 变为 `Sync`）。
     Panic(SyncWrapper<Box<dyn Any + Send + 'static>>),
 }
 
@@ -57,16 +59,16 @@ impl JoinError {
         }
     }
 
-    /// Returns true if the error was caused by the task being cancelled.
+    /// 如果错误由任务取消导致，则返回 `true`。
     ///
-    /// See [the module level docs] for more information on cancellation.
+    /// 更多取消语义见[模块级文档]。
     ///
-    /// [the module level docs]: crate::task#cancellation
+    /// [模块级文档]: crate::task#cancellation
     pub fn is_cancelled(&self) -> bool {
         matches!(&self.repr, Repr::Cancelled)
     }
 
-    /// Returns true if the error was caused by the task panicking.
+    /// 如果错误由任务 panic 导致，则返回 `true`。
     ///
     /// # Examples
     ///
@@ -89,13 +91,12 @@ impl JoinError {
         matches!(&self.repr, Repr::Panic(_))
     }
 
-    /// Consumes the join error, returning the object with which the task panicked.
+    /// 消费此 join error，并返回任务 panic 时携带的对象。
     ///
     /// # Panics
     ///
-    /// `into_panic()` panics if the `Error` does not represent the underlying
-    /// task terminating with a panic. Use `is_panic` to check the error reason
-    /// or `try_into_panic` for a variant that does not panic.
+    /// 如果底层任务不是因为 panic 而结束，`into_panic()` 会 panic。
+    /// 调用者可以先用 `is_panic` 检查错误原因，或改用不会 panic 的 `try_into_panic`。
     ///
     /// # Examples
     ///
@@ -109,7 +110,7 @@ impl JoinError {
     ///     }).await.unwrap_err();
     ///
     ///     if err.is_panic() {
-    ///         // Resume the panic on the main task
+    ///         // 在主任务上恢复该 panic
     ///         panic::resume_unwind(err.into_panic());
     ///     }
     /// }
@@ -120,9 +121,9 @@ impl JoinError {
             .expect("`JoinError` reason is not a panic.")
     }
 
-    /// Consumes the join error, returning the object with which the task
-    /// panicked if the task terminated due to a panic. Otherwise, `self` is
-    /// returned.
+    /// 消费此 join error。
+    ///
+    /// 若任务因 panic 终止，则返回 panic 对象；否则返回 `self`。
     ///
     /// # Examples
     ///
@@ -136,7 +137,7 @@ impl JoinError {
     ///     }).await.unwrap_err();
     ///
     ///     if let Ok(reason) = err.try_into_panic() {
-    ///         // Resume the panic on the main task
+    ///         // 在主任务上恢复该 panic
     ///         panic::resume_unwind(reason);
     ///     }
     /// }
@@ -148,8 +149,9 @@ impl JoinError {
         }
     }
 
-    /// Returns a [task ID] that identifies the task which errored relative to
-    /// other currently spawned tasks.
+    /// 返回出错任务的 [task ID]。
+    ///
+    /// 该 ID 相对于其它当前已 spawn 的任务唯一。
     ///
     /// [task ID]: crate::task::Id
     pub fn id(&self) -> Id {
@@ -206,11 +208,9 @@ impl From<JoinError> for io::Error {
 }
 
 fn panic_payload_as_str(payload: &SyncWrapper<Box<dyn Any + Send>>) -> Option<&str> {
-    // Panic payloads are almost always `String` (if invoked with formatting arguments)
-    // or `&'static str` (if invoked with a string literal).
+    // Panic payload 通常是 `String`（带格式化参数时）或 `&'static str`（字符串字面量时）。
     //
-    // Non-string panic payloads have niche use-cases,
-    // so we don't really need to worry about those.
+    // 非字符串 panic payload 只覆盖少数场景，这里不需要特殊展示。
     if let Some(s) = payload.downcast_ref_sync::<String>() {
         return Some(s);
     }

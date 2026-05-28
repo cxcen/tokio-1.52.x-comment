@@ -58,8 +58,8 @@ cfg_io_driver! {
     /// 违反此约束不会导致内存不安全，但会造成通知丢失和任务永久挂起。
     ///
     /// [`new_with_interest_and_handle`]: method@Self::new_with_interest_and_handle
-    /// [`poll_read_ready`]: method@Self::poll_read_ready`
-    /// [`poll_write_ready`]: method@Self::poll_write_ready`
+    /// [`poll_read_ready`]: method@Self::poll_read_ready
+    /// [`poll_write_ready`]: method@Self::poll_write_ready
     #[derive(Debug)]
     pub(crate) struct Registration {
         /// 关联的运行时调度器句柄。
@@ -81,9 +81,8 @@ cfg_io_driver! {
     }
 }
 
-// 手动实现 Send 和 Sync。
-// 虽然 Arc<ScheduledIo> 本身是 Send + Sync，但 scheduler::Handle 可能不是，
-// 因此需要手动声明这些 trait 实现，由调用者保证线程安全。
+// Safety: `Registration` 的共享状态在 `Arc<ScheduledIo>` 中，内部通过原子和锁同步；
+// `scheduler::Handle` 这里只用于访问 I/O driver handle，不把非线程安全借用暴露给调用方。
 unsafe impl Send for Registration {}
 unsafe impl Sync for Registration {}
 
@@ -199,8 +198,6 @@ impl Registration {
     /// # 互斥要求
     ///
     /// 使用 poll 路径要求调用者保证互斥性——同一时刻只能有一个任务调用此方法。
-    // Uses the poll path, requiring the caller to ensure mutual exclusion for
-    // correctness. Only the last task to call this function is notified.
     #[cfg(not(all(target_os = "wasi", target_env = "p1")))]
     pub(crate) fn poll_read_io<R>(
         &self,
@@ -217,8 +214,6 @@ impl Registration {
     /// # 互斥要求
     ///
     /// 使用 poll 路径要求调用者保证互斥性——同一时刻只能有一个任务调用此方法。
-    // Uses the poll path, requiring the caller to ensure mutual exclusion for
-    // correctness. Only the last task to call this function is notified.
     pub(crate) fn poll_write_io<R>(
         &self,
         cx: &mut Context<'_>,
@@ -453,13 +448,6 @@ impl Drop for Registration {
     /// 这是一个不完美的解决方案：如果用户将 `Registration` 存储在 Waker 中，
     /// 循环引用仍然存在。详见 tokio-rs/tokio#3481。
     fn drop(&mut self) {
-        // It is possible for a cycle to be created between wakers stored in
-        // `ScheduledIo` instances and `Arc<driver::Inner>`. To break this
-        // cycle, wakers are cleared. This is an imperfect solution as it is
-        // possible to store a `Registration` in a waker. In this case, the
-        // cycle would remain.
-        //
-        // See tokio-rs/tokio#3481 for more details.
         self.shared.clear_wakers();
     }
 }

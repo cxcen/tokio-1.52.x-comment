@@ -9,68 +9,61 @@ use std::io;
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::task::{ready, Context, Poll};
 
-/// Associates an IO object backed by a Unix file descriptor with the tokio
-/// reactor, allowing for readiness to be polled. The file descriptor must be of
-/// a type that can be used with the OS polling facilities (ie, `poll`, `epoll`,
-/// `kqueue`, etc), such as a network socket or pipe, and the file descriptor
-/// must have the nonblocking mode set to true.
+/// 将由 Unix 文件描述符支撑的 I/O 对象接入 Tokio 反应器，使运行时可以等待
+/// “可读”“可写”等就绪状态。
 ///
-/// Creating an [`AsyncFd`] registers the file descriptor with the current tokio
-/// Reactor, allowing you to directly await the file descriptor being readable
-/// or writable. Once registered, the file descriptor remains registered until
-/// the [`AsyncFd`] is dropped.
+/// 文件描述符必须满足两个前提：
 ///
-/// The [`AsyncFd`] takes ownership of an arbitrary object to represent the IO
-/// object. It is intended that the inner object will handle closing the file
-/// descriptor when it is dropped, avoiding resource leaks and ensuring that the
-/// [`AsyncFd`] can clean up the registration before closing the file descriptor.
-/// The [`AsyncFd::into_inner`] function can be used to extract the inner object
-/// to retake control from the tokio IO reactor. The [`OwnedFd`] type is often
-/// used as the inner object, as it is the simplest type that closes the fd on
-/// drop.
+/// - 它能被操作系统的轮询设施使用，例如 `poll`、`epoll` 或 `kqueue`。
+///   典型对象包括网络套接字、管道以及其他可轮询的 Unix 句柄。
+/// - 它已经被设置为非阻塞模式。`AsyncFd` 只负责等待就绪通知，不会把阻塞
+///   系统调用自动变成可取消的异步操作。
 ///
-/// The inner object is required to implement [`AsRawFd`]. This file descriptor
-/// must not change while [`AsyncFd`] owns the inner object, i.e. the
-/// [`AsRawFd::as_raw_fd`] method on the inner type must always return the same
-/// file descriptor when called multiple times. Failure to uphold this results
-/// in unspecified behavior in the IO driver, which may include breaking
-/// notifications for other sockets/etc.
+/// 创建 [`AsyncFd`] 会把当前的文件描述符注册到当前 Tokio 运行时的 I/O
+/// 驱动中。注册成功后，调用者可以直接等待描述符进入可读或可写状态；注册关系
+/// 会持续到 [`AsyncFd`] 被丢弃，或者通过 [`AsyncFd::into_inner`] 取回内部对象。
 ///
-/// Polling for readiness is done by calling the async functions [`readable`]
-/// and [`writable`]. These functions complete when the associated readiness
-/// condition is observed. Any number of tasks can query the same `AsyncFd` in
-/// parallel, on the same or different conditions.
+/// [`AsyncFd`] 拥有一个由调用者提供的内部对象，并把这个对象视为实际 I/O
+/// 资源的所有者。通常内部对象应在 `Drop` 时关闭文件描述符，这样
+/// [`AsyncFd`] 可以先从运行时注销，再让内部对象关闭底层资源，避免 I/O 驱动
+/// 继续持有已经关闭或被复用的描述符。若需要从 Tokio I/O 驱动中取回控制权，
+/// 可以调用 [`AsyncFd::into_inner`]；只想表达“拥有并在丢弃时关闭文件描述符”时，
+/// [`OwnedFd`] 通常是最直接的内部类型。
 ///
-/// On some platforms, the readiness detecting mechanism relies on
-/// edge-triggered notifications. This means that the OS will only notify Tokio
-/// when the file descriptor transitions from not-ready to ready. For this to
-/// work you should first try to read or write and only poll for readiness
-/// if that fails with an error of [`std::io::ErrorKind::WouldBlock`].
+/// 内部对象必须实现 [`AsRawFd`]，并且在 [`AsyncFd`] 持有期间
+/// [`AsRawFd::as_raw_fd`] 必须始终返回同一个文件描述符。运行时会在创建时缓存
+/// 这个描述符并据此管理注册关系；如果内部对象后续换成了另一个文件描述符，I/O 驱动
+/// 看到的注册目标和实际操作目标就会分离，可能导致当前对象收不到通知，也可能
+/// 影响同一驱动中其他套接字或管道的通知。
 ///
-/// Tokio internally tracks when it has received a ready notification, and when
-/// readiness checking functions like [`readable`] and [`writable`] are called,
-/// if the readiness flag is set, these async functions will complete
-/// immediately. This however does mean that it is critical to ensure that this
-/// ready flag is cleared when (and only when) the file descriptor ceases to be
-/// ready. The [`AsyncFdReadyGuard`] returned from readiness checking functions
-/// serves this function; after calling a readiness-checking async function,
-/// you must use this [`AsyncFdReadyGuard`] to signal to tokio whether the file
-/// descriptor is no longer in a ready state.
+/// 等待就绪状态通常通过 [`readable`] 和 [`writable`] 完成。它们在 Tokio 观察到
+/// 对应状态后返回守卫；多个任务可以同时等待同一个 `AsyncFd`，也可以分别等待
+/// 不同方向。返回守卫后，调用者仍然要实际执行一次底层 I/O 操作，因为
+/// 就绪通知只表示“值得尝试”，不保证系统调用一定成功。
 ///
-/// ## Use with to a poll-based API
+/// 某些平台依赖边沿触发通知：操作系统只在描述符从未就绪变为就绪时通知 Tokio。
+/// 因此推荐的顺序是先尝试读写，只有底层操作返回
+/// [`std::io::ErrorKind::WouldBlock`] 时才等待新的就绪事件。Tokio 内部也会记录
+/// 已收到的就绪位；只要这个位还没有被清除，后续 [`readable`] 或 [`writable`]
+/// 会立即完成。正因为如此，只有在代码真正观察到 `WouldBlock` 或等价的
+/// “当前不再就绪”结果时，才能通过 [`AsyncFdReadyGuard`] 清除对应就绪位。
+/// 过早清除会丢掉仍可使用的通知；忘记清除则可能让后续任务在没有真实进展的
+/// 情况下反复被唤醒。
 ///
-/// In some cases it may be desirable to use `AsyncFd` from APIs similar to
-/// [`TcpStream::poll_read_ready`]. The [`AsyncFd::poll_read_ready`] and
-/// [`AsyncFd::poll_write_ready`] functions are provided for this purpose.
-/// Because these functions don't create a future to hold their state, they have
-/// the limitation that only one task can wait on each direction (read or write)
-/// at a time.
+/// ## 与基于 `poll` 的接口配合
 ///
-/// # Examples
+/// 某些调用点需要实现类似 [`TcpStream::poll_read_ready`] 的接口，而不是创建并
+/// 固定一个 `Future`。为此提供了 [`AsyncFd::poll_read_ready`] 和
+/// [`AsyncFd::poll_write_ready`]。这组方法把等待状态保存在 I/O 注册项中，因此
+/// 每个方向同一时间只保留最近一次调用提供的 `Waker`；需要多个任务并发等待同一
+/// 方向时，应优先使用 [`readable`] 或 [`writable`]。
 ///
-/// This example shows how to turn [`std::net::TcpStream`] asynchronous using
-/// `AsyncFd`.  It implements the read/write operations both as an `async fn`
-/// and using the IO traits [`AsyncRead`] and [`AsyncWrite`].
+/// # 示例
+///
+/// 下面的示例展示如何用 `AsyncFd` 包装 [`std::net::TcpStream`]。示例同时给出
+/// `async fn` 风格和 [`AsyncRead`] / [`AsyncWrite`] 特征风格的实现，重点是：
+/// 每次收到就绪通知后都立即尝试底层非阻塞读写，并只在底层操作返回
+/// `WouldBlock` 时清除守卫中记录的就绪状态。
 ///
 /// ```no_run
 /// use std::io::{self, Read, Write};
@@ -157,7 +150,7 @@ use std::task::{ready, Context, Poll};
 ///         self: Pin<&mut Self>,
 ///         cx: &mut Context<'_>,
 ///     ) -> Poll<io::Result<()>> {
-///         // tcp flush is a no-op
+///         // TCP 流没有用户态缓冲需要刷新，这里直接完成。
 ///         Poll::Ready(Ok(()))
 ///     }
 ///
@@ -180,27 +173,31 @@ use std::task::{ready, Context, Poll};
 /// [`OwnedFd`]: struct@std::os::fd::OwnedFd
 pub struct AsyncFd<T: AsRawFd> {
     registration: Registration,
-    // The inner value is always present. the Option is required for `drop` and `into_inner`.
-    // In all other methods `unwrap` is valid, and will never panic.
+    // 内部对象在正常方法调用期间始终存在；`Option` 只用于在 `drop`
+    // 和 `into_inner` 中安全转移所有权。其他路径中的 `unwrap` 依赖这个不变式。
     inner: Option<T>,
 }
 
-/// Represents an IO-ready event detected on a particular file descriptor that
-/// has not yet been acknowledged. This is a `must_use` structure to help ensure
-/// that you do not forget to explicitly clear (or not clear) the event.
+/// 表示某个文件描述符上已经被 Tokio 观察到、但尚未由调用者确认处理的 I/O
+/// 就绪事件。
 ///
-/// This type exposes an immutable reference to the underlying IO object.
+/// 该守卫是 `must_use` 类型：调用者必须显式选择清除就绪位、保留就绪位，
+/// 或执行一次 `try_io`。这种设计把“底层系统调用是否真的阻塞”与 Tokio 内部的
+/// 就绪缓存绑定在一起，避免运行时过早丢失边沿触发通知。
+///
+/// 该类型只暴露底层 I/O 对象的共享访问。
 #[must_use = "You must explicitly choose whether to clear the readiness state by calling a method on ReadyGuard"]
 pub struct AsyncFdReadyGuard<'a, T: AsRawFd> {
     async_fd: &'a AsyncFd<T>,
     event: Option<ReadyEvent>,
 }
 
-/// Represents an IO-ready event detected on a particular file descriptor that
-/// has not yet been acknowledged. This is a `must_use` structure to help ensure
-/// that you do not forget to explicitly clear (or not clear) the event.
+/// 表示某个文件描述符上已经被 Tokio 观察到、但尚未由调用者确认处理的 I/O
+/// 就绪事件，并允许在处理期间可变访问内部对象。
 ///
-/// This type exposes a mutable reference to the underlying IO object.
+/// 与 [`AsyncFdReadyGuard`] 一样，该守卫必须被显式处理。区别在于它由
+/// `&mut AsyncFd` 创建，因此适合底层类型的读写方法需要可变引用，或者一次
+/// 就绪处理需要同步更新内部状态的场景。
 #[must_use = "You must explicitly choose whether to clear the readiness state by calling a method on ReadyGuard"]
 pub struct AsyncFdReadyMutGuard<'a, T: AsRawFd> {
     async_fd: &'a mut AsyncFd<T>,
@@ -208,19 +205,19 @@ pub struct AsyncFdReadyMutGuard<'a, T: AsRawFd> {
 }
 
 impl<T: AsRawFd> AsyncFd<T> {
-    /// Creates an [`AsyncFd`] backed by (and taking ownership of) an object
-    /// implementing [`AsRawFd`]. The backing file descriptor is cached at the
-    /// time of creation.
+    /// 创建一个拥有内部对象的 [`AsyncFd`]。
     ///
-    /// Only configures the [`Interest::READABLE`] and [`Interest::WRITABLE`] interests. For more
-    /// control, use [`AsyncFd::with_interest`].
+    /// 创建时会立即读取并缓存 [`AsRawFd`] 返回的文件描述符，然后把它注册到当前
+    /// 运行时的 I/O 驱动中。该方法默认同时关注 [`Interest::READABLE`] 和
+    /// [`Interest::WRITABLE`]；如果只需要某个方向，或需要更明确地表达关注集合，
+    /// 请使用 [`AsyncFd::with_interest`]。
     ///
-    /// This method must be called in the context of a tokio runtime.
+    /// 该方法必须在 Tokio 运行时上下文中调用，因为注册需要访问当前调度器的
+    /// I/O 驱动句柄。
     ///
-    /// # Panics
+    /// # 可能 panic 的情况
     ///
-    /// This function panics if there is no current reactor set, or if the `rt`
-    /// feature flag is not enabled.
+    /// 如果当前线程没有可用的反应器，或者没有启用 `rt` 功能，该函数会 `panic`。
     #[inline]
     #[track_caller]
     pub fn new(inner: T) -> io::Result<Self>
@@ -230,14 +227,15 @@ impl<T: AsRawFd> AsyncFd<T> {
         Self::with_interest(inner, Interest::READABLE | Interest::WRITABLE)
     }
 
-    /// Creates an [`AsyncFd`] backed by (and taking ownership of) an object
-    /// implementing [`AsRawFd`], with a specific [`Interest`]. The backing
-    /// file descriptor is cached at the time of creation.
+    /// 创建一个拥有内部对象、并只注册指定 [`Interest`] 的 [`AsyncFd`]。
     ///
-    /// # Panics
+    /// 该方法适用于调用者已经知道只需要可读、只需要可写，或需要平台特定就绪位
+    /// 的场景。创建时同样会缓存 [`AsRawFd`] 返回的文件描述符；内部对象之后不得
+    /// 再让 `as_raw_fd` 指向其他文件描述符。
     ///
-    /// This function panics if there is no current reactor set, or if the `rt`
-    /// feature flag is not enabled.
+    /// # 可能 panic 的情况
+    ///
+    /// 如果当前线程没有可用的反应器，或者没有启用 `rt` 功能，该函数会 `panic`。
     #[inline]
     #[track_caller]
     pub fn with_interest(inner: T, interest: Interest) -> io::Result<Self>
@@ -256,22 +254,20 @@ impl<T: AsRawFd> AsyncFd<T> {
         Self::try_new_with_handle_and_interest(inner, handle, interest).map_err(Into::into)
     }
 
-    /// Creates an [`AsyncFd`] backed by (and taking ownership of) an object
-    /// implementing [`AsRawFd`]. The backing file descriptor is cached at the
-    /// time of creation.
+    /// 尝试创建一个拥有内部对象的 [`AsyncFd`]。
     ///
-    /// Only configures the [`Interest::READABLE`] and [`Interest::WRITABLE`] interests. For more
-    /// control, use [`AsyncFd::try_with_interest`].
+    /// 该方法与 [`AsyncFd::new`] 注册相同的默认关注集合：
+    /// [`Interest::READABLE`] 和 [`Interest::WRITABLE`]。区别在于注册失败时不会丢弃
+    /// 调用者传入的对象，而是把对象和具体错误一起放入 [`AsyncFdTryNewError`]，
+    /// 方便调用者关闭、重试或改用其他路径。
     ///
-    /// This method must be called in the context of a tokio runtime.
+    /// 该方法必须在 Tokio 运行时上下文中调用。
     ///
-    /// In the case of failure, it returns [`AsyncFdTryNewError`] that contains the original object
-    /// passed to this function.
+    /// 需要更精确控制关注集合时，请使用 [`AsyncFd::try_with_interest`]。
     ///
-    /// # Panics
+    /// # 可能 panic 的情况
     ///
-    /// This function panics if there is no current reactor set, or if the `rt`
-    /// feature flag is not enabled.
+    /// 如果当前线程没有可用的反应器，或者没有启用 `rt` 功能，该函数会 `panic`。
     #[inline]
     #[track_caller]
     pub fn try_new(inner: T) -> Result<Self, AsyncFdTryNewError<T>>
@@ -281,17 +277,15 @@ impl<T: AsRawFd> AsyncFd<T> {
         Self::try_with_interest(inner, Interest::READABLE | Interest::WRITABLE)
     }
 
-    /// Creates an [`AsyncFd`] backed by (and taking ownership of) an object
-    /// implementing [`AsRawFd`], with a specific [`Interest`]. The backing
-    /// file descriptor is cached at the time of creation.
+    /// 尝试创建一个拥有内部对象、并只注册指定 [`Interest`] 的 [`AsyncFd`]。
     ///
-    /// In the case of failure, it returns [`AsyncFdTryNewError`] that contains the original object
-    /// passed to this function.
+    /// 注册失败时返回的 [`AsyncFdTryNewError`] 会保留原始对象和失败原因，因此该
+    /// 接口适合需要严格管理文件描述符所有权的封装类型：即使运行时无法注册，调用者仍可
+    /// 决定如何关闭或转移底层资源。
     ///
-    /// # Panics
+    /// # 可能 panic 的情况
     ///
-    /// This function panics if there is no current reactor set, or if the `rt`
-    /// feature flag is not enabled.
+    /// 如果当前线程没有可用的反应器，或者没有启用 `rt` 功能，该函数会 `panic`。
     #[inline]
     #[track_caller]
     pub fn try_with_interest(inner: T, interest: Interest) -> Result<Self, AsyncFdTryNewError<T>>
@@ -318,13 +312,19 @@ impl<T: AsRawFd> AsyncFd<T> {
         }
     }
 
-    /// Returns a shared reference to the backing object of this [`AsyncFd`].
+    /// 返回该 [`AsyncFd`] 持有的内部对象共享引用。
+    ///
+    /// 通过该引用执行底层 I/O 时，调用者仍需遵守 `AsyncFd` 的就绪协议：
+    /// 如果系统调用返回 `WouldBlock`，应通过对应守卫清除已经消费失败的就绪位。
     #[inline]
     pub fn get_ref(&self) -> &T {
         self.inner.as_ref().unwrap()
     }
 
-    /// Returns a mutable reference to the backing object of this [`AsyncFd`].
+    /// 返回该 [`AsyncFd`] 持有的内部对象可变引用。
+    ///
+    /// 该方法不会重新注册文件描述符，也不会重新读取 [`AsRawFd`]。因此可变访问不得改变
+    /// 内部对象返回的文件描述符，否则运行时注册关系会指向错误资源。
     #[inline]
     pub fn get_mut(&mut self) -> &mut T {
         self.inner.as_mut().unwrap()
@@ -339,31 +339,30 @@ impl<T: AsRawFd> AsyncFd<T> {
         Some(inner)
     }
 
-    /// Deregisters this file descriptor and returns ownership of the backing
-    /// object.
+    /// 注销文件描述符，并把内部对象的所有权还给调用者。
+    ///
+    /// 调用后 Tokio 不再跟踪该文件描述符的就绪状态；后续关闭、重新设置阻塞模式或交给
+    /// 其他轮询器都由返回对象的所有者负责。
     pub fn into_inner(mut self) -> T {
         self.take_inner().unwrap()
     }
 
-    /// Polls for read readiness.
+    /// 轮询读方向的就绪状态。
     ///
-    /// If the file descriptor is not currently ready for reading, this method
-    /// will store a clone of the [`Waker`] from the provided [`Context`]. When the
-    /// file descriptor becomes ready for reading, [`Waker::wake`] will be called.
+    /// 如果文件描述符当前不可读，该方法会保存传入 [`Context`] 中 [`Waker`] 的克隆；
+    /// 当 I/O 驱动随后观察到读就绪时，会调用 [`Waker::wake`] 唤醒任务。
     ///
-    /// Note that on multiple calls to [`poll_read_ready`] or
-    /// [`poll_read_ready_mut`], only the `Waker` from the `Context` passed to the
-    /// most recent call is scheduled to receive a wakeup. (However,
-    /// [`poll_write_ready`] retains a second, independent waker).
+    /// 多次调用 [`poll_read_ready`] 或 [`poll_read_ready_mut`] 时，读方向只保留最近
+    /// 一次调用传入的 `Waker`。写方向使用独立槽位，因此 [`poll_write_ready`] 的
+    /// 等待者不会被读方向覆盖。
     ///
-    /// This method is intended for cases where creating and pinning a future
-    /// via [`readable`] is not feasible. Where possible, using [`readable`] is
-    /// preferred, as this supports polling from multiple tasks at once.
+    /// 该方法适合实现手写 `poll_*` 接口，或无法通过 [`readable`] 创建并固定 `Future`
+    /// 的封装层。只要调用场景允许，应优先使用 [`readable`]，因为它支持多个任务
+    /// 同时等待同一方向。
     ///
-    /// This method takes `&self`, so it is possible to call this method
-    /// concurrently with other methods on this struct. This method only
-    /// provides shared access to the inner IO resource when handling the
-    /// [`AsyncFdReadyGuard`].
+    /// 该方法接收 `&self`，因此可以和该结构体的其他共享方法并发调用。返回的
+    /// [`AsyncFdReadyGuard`] 只提供内部 I/O 资源的共享访问；如果底层操作需要可变
+    /// 访问，请使用 [`poll_read_ready_mut`]。
     ///
     /// [`poll_read_ready`]: method@Self::poll_read_ready
     /// [`poll_read_ready_mut`]: method@Self::poll_read_ready_mut
@@ -384,23 +383,20 @@ impl<T: AsRawFd> AsyncFd<T> {
         }))
     }
 
-    /// Polls for read readiness.
+    /// 轮询读方向的就绪状态，并在守卫中提供可变访问。
     ///
-    /// If the file descriptor is not currently ready for reading, this method
-    /// will store a clone of the [`Waker`] from the provided [`Context`]. When the
-    /// file descriptor becomes ready for reading, [`Waker::wake`] will be called.
+    /// 如果文件描述符当前不可读，该方法会保存传入 [`Context`] 中 [`Waker`] 的克隆；
+    /// 当 I/O 驱动随后观察到读就绪时，会调用 [`Waker::wake`] 唤醒任务。
     ///
-    /// Note that on multiple calls to [`poll_read_ready`] or
-    /// [`poll_read_ready_mut`], only the `Waker` from the `Context` passed to the
-    /// most recent call is scheduled to receive a wakeup. (However,
-    /// [`poll_write_ready`] retains a second, independent waker).
+    /// 多次调用 [`poll_read_ready`] 或 [`poll_read_ready_mut`] 时，读方向只保留最近
+    /// 一次调用传入的 `Waker`。写方向使用独立槽位，因此 [`poll_write_ready`] 的
+    /// 等待者不会被读方向覆盖。
     ///
-    /// This method is intended for cases where creating and pinning a future
-    /// via [`readable`] is not feasible. Where possible, using [`readable`] is
-    /// preferred, as this supports polling from multiple tasks at once.
+    /// 该方法适合实现需要 `&mut self` 的手写 `poll_*` 接口。只要调用场景允许，
+    /// 应优先使用 [`readable`]，因为它支持多个任务同时等待同一方向。
     ///
-    /// This method takes `&mut self`, so it is possible to access the inner IO
-    /// resource mutably when handling the [`AsyncFdReadyMutGuard`].
+    /// 该方法接收 `&mut self`，返回的 [`AsyncFdReadyMutGuard`] 可以在处理就绪事件
+    /// 时可变访问内部 I/O 资源。
     ///
     /// [`poll_read_ready`]: method@Self::poll_read_ready
     /// [`poll_read_ready_mut`]: method@Self::poll_read_ready_mut
@@ -421,30 +417,27 @@ impl<T: AsRawFd> AsyncFd<T> {
         }))
     }
 
-    /// Polls for write readiness.
+    /// 轮询写方向的就绪状态。
     ///
-    /// If the file descriptor is not currently ready for writing, this method
-    /// will store a clone of the [`Waker`] from the provided [`Context`]. When the
-    /// file descriptor becomes ready for writing, [`Waker::wake`] will be called.
+    /// 如果文件描述符当前不可写，该方法会保存传入 [`Context`] 中 [`Waker`] 的克隆；
+    /// 当 I/O 驱动随后观察到写就绪时，会调用 [`Waker::wake`] 唤醒任务。
     ///
-    /// Note that on multiple calls to [`poll_write_ready`] or
-    /// [`poll_write_ready_mut`], only the `Waker` from the `Context` passed to the
-    /// most recent call is scheduled to receive a wakeup. (However,
-    /// [`poll_read_ready`] retains a second, independent waker).
+    /// 多次调用 [`poll_write_ready`] 或 [`poll_write_ready_mut`] 时，写方向只保留最近
+    /// 一次调用传入的 `Waker`。读方向使用独立槽位，因此 [`poll_read_ready`] 的
+    /// 等待者不会被写方向覆盖。
     ///
-    /// This method is intended for cases where creating and pinning a future
-    /// via [`writable`] is not feasible. Where possible, using [`writable`] is
-    /// preferred, as this supports polling from multiple tasks at once.
+    /// 该方法适合实现手写 `poll_*` 接口，或无法通过 [`writable`] 创建并固定 `Future`
+    /// 的封装层。只要调用场景允许，应优先使用 [`writable`]，因为它支持多个任务
+    /// 同时等待同一方向。
     ///
-    /// This method takes `&self`, so it is possible to call this method
-    /// concurrently with other methods on this struct. This method only
-    /// provides shared access to the inner IO resource when handling the
-    /// [`AsyncFdReadyGuard`].
+    /// 该方法接收 `&self`，因此可以和该结构体的其他共享方法并发调用。返回的
+    /// [`AsyncFdReadyGuard`] 只提供内部 I/O 资源的共享访问；如果底层操作需要可变
+    /// 访问，请使用 [`poll_write_ready_mut`]。
     ///
     /// [`poll_read_ready`]: method@Self::poll_read_ready
     /// [`poll_write_ready`]: method@Self::poll_write_ready
     /// [`poll_write_ready_mut`]: method@Self::poll_write_ready_mut
-    /// [`writable`]: method@Self::readable
+    /// [`writable`]: method@Self::writable
     /// [`Context`]: struct@std::task::Context
     /// [`Waker`]: struct@std::task::Waker
     /// [`Waker::wake`]: method@std::task::Waker::wake
@@ -460,28 +453,25 @@ impl<T: AsRawFd> AsyncFd<T> {
         }))
     }
 
-    /// Polls for write readiness.
+    /// 轮询写方向的就绪状态，并在守卫中提供可变访问。
     ///
-    /// If the file descriptor is not currently ready for writing, this method
-    /// will store a clone of the [`Waker`] from the provided [`Context`]. When the
-    /// file descriptor becomes ready for writing, [`Waker::wake`] will be called.
+    /// 如果文件描述符当前不可写，该方法会保存传入 [`Context`] 中 [`Waker`] 的克隆；
+    /// 当 I/O 驱动随后观察到写就绪时，会调用 [`Waker::wake`] 唤醒任务。
     ///
-    /// Note that on multiple calls to [`poll_write_ready`] or
-    /// [`poll_write_ready_mut`], only the `Waker` from the `Context` passed to the
-    /// most recent call is scheduled to receive a wakeup. (However,
-    /// [`poll_read_ready`] retains a second, independent waker).
+    /// 多次调用 [`poll_write_ready`] 或 [`poll_write_ready_mut`] 时，写方向只保留最近
+    /// 一次调用传入的 `Waker`。读方向使用独立槽位，因此 [`poll_read_ready`] 的
+    /// 等待者不会被写方向覆盖。
     ///
-    /// This method is intended for cases where creating and pinning a future
-    /// via [`writable`] is not feasible. Where possible, using [`writable`] is
-    /// preferred, as this supports polling from multiple tasks at once.
+    /// 该方法适合实现需要 `&mut self` 的手写 `poll_*` 接口。只要调用场景允许，
+    /// 应优先使用 [`writable`]，因为它支持多个任务同时等待同一方向。
     ///
-    /// This method takes `&mut self`, so it is possible to access the inner IO
-    /// resource mutably when handling the [`AsyncFdReadyMutGuard`].
+    /// 该方法接收 `&mut self`，返回的 [`AsyncFdReadyMutGuard`] 可以在处理就绪事件
+    /// 时可变访问内部 I/O 资源。
     ///
     /// [`poll_read_ready`]: method@Self::poll_read_ready
     /// [`poll_write_ready`]: method@Self::poll_write_ready
     /// [`poll_write_ready_mut`]: method@Self::poll_write_ready_mut
-    /// [`writable`]: method@Self::readable
+    /// [`writable`]: method@Self::writable
     /// [`Context`]: struct@std::task::Context
     /// [`Waker`]: struct@std::task::Waker
     /// [`Waker::wake`]: method@std::task::Waker::wake
@@ -497,34 +487,26 @@ impl<T: AsRawFd> AsyncFd<T> {
         }))
     }
 
-    /// Waits for any of the requested ready states, returning a
-    /// [`AsyncFdReadyGuard`] that must be dropped to resume
-    /// polling for the requested ready states.
+    /// 等待请求集合中的任意就绪状态，并返回必须显式处理的
+    /// [`AsyncFdReadyGuard`]。
     ///
-    /// The function may complete without the file descriptor being ready. This is a
-    /// false-positive and attempting an operation will return with
-    /// `io::ErrorKind::WouldBlock`. The function can also return with an empty
-    /// [`Ready`] set, so you should always check the returned value and possibly
-    /// wait again if the requested states are not set.
+    /// 该函数可能在文件描述符并未真正就绪时完成。这种假阳性会在后续底层操作中
+    /// 表现为 `io::ErrorKind::WouldBlock`。返回的 [`Ready`] 集合也可能为空，
+    /// 因此调用者必须检查守卫中的状态；如果请求的位没有出现，应继续等待。
     ///
-    /// When an IO operation does return `io::ErrorKind::WouldBlock`, the readiness must be cleared.
-    /// When a combined interest is used, it is important to clear only the readiness
-    /// that is actually observed to block. For instance when the combined
-    /// interest `Interest::READABLE | Interest::WRITABLE` is used, and a read blocks, only
-    /// read readiness should be cleared using the [`AsyncFdReadyGuard::clear_ready_matching`] method:
-    /// `guard.clear_ready_matching(Ready::READABLE)`.
-    /// Also clearing the write readiness in this case would be incorrect. The [`AsyncFdReadyGuard::clear_ready`]
-    /// method clears all readiness flags.
+    /// 当底层 I/O 操作返回 `io::ErrorKind::WouldBlock` 时，必须清除已经被证明不可用
+    /// 的就绪位。使用组合关注集合时尤其要精确：例如等待
+    /// `Interest::READABLE | Interest::WRITABLE` 后，如果读操作阻塞，只能通过
+    /// [`AsyncFdReadyGuard::clear_ready_matching`] 清除读就绪：
+    /// `guard.clear_ready_matching(Ready::READABLE)`。此时写方向可能仍可继续推进，
+    /// 一并调用 [`AsyncFdReadyGuard::clear_ready`] 会错误地清掉写就绪。
     ///
-    /// This method takes `&self`, so it is possible to call this method
-    /// concurrently with other methods on this struct. This method only
-    /// provides shared access to the inner IO resource when handling the
-    /// [`AsyncFdReadyGuard`].
+    /// 该方法接收 `&self`，因此可以和其他共享方法并发调用。返回的守卫只提供
+    /// 内部 I/O 资源的共享访问。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Concurrently read and write to a [`std::net::TcpStream`] on the same task without
-    /// splitting.
+    /// 在同一个任务中不拆分 [`std::net::TcpStream`]，同时处理读方向和写方向。
     ///
     /// ```no_run
     /// use std::error::Error;
@@ -547,15 +529,14 @@ impl<T: AsRawFd> AsyncFd<T> {
     ///
     ///         if guard.ready().is_readable() {
     ///             let mut data = vec![0; 1024];
-    ///             // Try to read data, this may still fail with `WouldBlock`
-    ///             // if the readiness event is a false positive.
+    ///             // 收到读就绪后仍要真正尝试读；假阳性会在这里表现为 `WouldBlock`。
     ///             match stream.get_ref().read(&mut data) {
     ///                 Ok(n) => {
     ///                     println!("read {} bytes", n);
     ///                 }
     ///                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-    ///                     // a read has blocked, but a write might still succeed.
-    ///                     // clear only the read readiness.
+    ///                     // 读方向已经被证明暂时不可用，但写方向可能仍可推进。
+    ///                     // 因此只清除读就绪。
     ///                     guard.clear_ready_matching(Ready::READABLE);
     ///                     continue;
     ///                 }
@@ -566,15 +547,14 @@ impl<T: AsRawFd> AsyncFd<T> {
     ///         }
     ///
     ///         if guard.ready().is_writable() {
-    ///             // Try to write data, this may still fail with `WouldBlock`
-    ///             // if the readiness event is a false positive.
+    ///             // 收到写就绪后仍要真正尝试写；假阳性会在这里表现为 `WouldBlock`。
     ///             match stream.get_ref().write(b"hello world") {
     ///                 Ok(n) => {
     ///                     println!("write {} bytes", n);
     ///                 }
     ///                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-    ///                     // a write has blocked, but a read might still succeed.
-    ///                     // clear only the write readiness.
+    ///                     // 写方向已经被证明暂时不可用，但读方向可能仍可推进。
+    ///                     // 因此只清除写就绪。
     ///                     guard.clear_ready_matching(Ready::WRITABLE);
     ///                     continue;
     ///                 }
@@ -595,32 +575,26 @@ impl<T: AsRawFd> AsyncFd<T> {
         })
     }
 
-    /// Waits for any of the requested ready states, returning a
-    /// [`AsyncFdReadyMutGuard`] that must be dropped to resume
-    /// polling for the requested ready states.
+    /// 等待请求集合中的任意就绪状态，并返回允许可变访问的
+    /// [`AsyncFdReadyMutGuard`]。
     ///
-    /// The function may complete without the file descriptor being ready. This is a
-    /// false-positive and attempting an operation will return with
-    /// `io::ErrorKind::WouldBlock`. The function can also return with an empty
-    /// [`Ready`] set, so you should always check the returned value and possibly
-    /// wait again if the requested states are not set.
+    /// 该函数可能在文件描述符并未真正就绪时完成。这种假阳性会在后续底层操作中
+    /// 表现为 `io::ErrorKind::WouldBlock`。返回的 [`Ready`] 集合也可能为空，
+    /// 因此调用者必须检查守卫中的状态；如果请求的位没有出现，应继续等待。
     ///
-    /// When an IO operation does return `io::ErrorKind::WouldBlock`, the readiness must be cleared.
-    /// When a combined interest is used, it is important to clear only the readiness
-    /// that is actually observed to block. For instance when the combined
-    /// interest `Interest::READABLE | Interest::WRITABLE` is used, and a read blocks, only
-    /// read readiness should be cleared using the [`AsyncFdReadyMutGuard::clear_ready_matching`] method:
-    /// `guard.clear_ready_matching(Ready::READABLE)`.
-    /// Also clearing the write readiness in this case would be incorrect.
-    /// The [`AsyncFdReadyMutGuard::clear_ready`] method clears all readiness flags.
+    /// 当底层 I/O 操作返回 `io::ErrorKind::WouldBlock` 时，必须清除已经被证明不可用
+    /// 的就绪位。使用组合关注集合时应只清除实际阻塞的方向：例如等待
+    /// `Interest::READABLE | Interest::WRITABLE` 后，如果读操作阻塞，只能调用
+    /// `guard.clear_ready_matching(Ready::READABLE)`；写方向仍可能成功，不应被一起
+    /// 清除。需要一次性清空所有已记录就绪位时才使用
+    /// [`AsyncFdReadyMutGuard::clear_ready`]。
     ///
-    /// This method takes `&mut self`, so it is possible to access the inner IO
-    /// resource mutably when handling the [`AsyncFdReadyMutGuard`].
+    /// 该方法接收 `&mut self`，返回的守卫可以在处理就绪事件时可变访问内部 I/O
+    /// 资源。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Concurrently read and write to a [`std::net::TcpStream`] on the same task without
-    /// splitting.
+    /// 在同一个任务中不拆分 [`std::net::TcpStream`]，同时处理读方向和写方向。
     ///
     /// ```no_run
     /// use std::error::Error;
@@ -643,15 +617,14 @@ impl<T: AsRawFd> AsyncFd<T> {
     ///
     ///         if guard.ready().is_readable() {
     ///             let mut data = vec![0; 1024];
-    ///             // Try to read data, this may still fail with `WouldBlock`
-    ///             // if the readiness event is a false positive.
+    ///             // 收到读就绪后仍要真正尝试读；假阳性会在这里表现为 `WouldBlock`。
     ///             match guard.get_inner_mut().read(&mut data) {
     ///                 Ok(n) => {
     ///                     println!("read {} bytes", n);
     ///                 }
     ///                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-    ///                     // a read has blocked, but a write might still succeed.
-    ///                     // clear only the read readiness.
+    ///                     // 读方向已经被证明暂时不可用，但写方向可能仍可推进。
+    ///                     // 因此只清除读就绪。
     ///                     guard.clear_ready_matching(Ready::READABLE);
     ///                     continue;
     ///                 }
@@ -662,15 +635,14 @@ impl<T: AsRawFd> AsyncFd<T> {
     ///         }
     ///
     ///         if guard.ready().is_writable() {
-    ///             // Try to write data, this may still fail with `WouldBlock`
-    ///             // if the readiness event is a false positive.
+    ///             // 收到写就绪后仍要真正尝试写；假阳性会在这里表现为 `WouldBlock`。
     ///             match guard.get_inner_mut().write(b"hello world") {
     ///                 Ok(n) => {
     ///                     println!("write {} bytes", n);
     ///                 }
     ///                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-    ///                     // a write has blocked, but a read might still succeed.
-    ///                     // clear only the write readiness.
+    ///                     // 写方向已经被证明暂时不可用，但读方向可能仍可推进。
+    ///                     // 因此只清除写就绪。
     ///                     guard.clear_ready_matching(Ready::WRITABLE);
     ///                     continue;
     ///                 }
@@ -694,89 +666,74 @@ impl<T: AsRawFd> AsyncFd<T> {
         })
     }
 
-    /// Waits for the file descriptor to become readable, returning a
-    /// [`AsyncFdReadyGuard`] that must be dropped to resume read-readiness
-    /// polling.
+    /// 等待文件描述符进入读就绪，并返回必须显式处理的 [`AsyncFdReadyGuard`]。
     ///
-    /// This method takes `&self`, so it is possible to call this method
-    /// concurrently with other methods on this struct. This method only
-    /// provides shared access to the inner IO resource when handling the
-    /// [`AsyncFdReadyGuard`].
+    /// 该方法接收 `&self`，因此可以和该结构体的其他共享方法并发调用。返回的守卫
+    /// 只提供内部 I/O 资源的共享访问。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. Once a readiness event occurs, the method
-    /// will continue to return immediately until the readiness event is
-    /// consumed by an attempt to read or write that fails with `WouldBlock` or
-    /// `Poll::Pending`.
-    #[allow(clippy::needless_lifetimes)] // The lifetime improves rustdoc rendering.
+    /// 该方法是取消安全的。就绪事件一旦被记录，即使等待该方法的 `Future` 被取消，
+    /// 事件也会保留在注册项中；后续再次等待会立即返回，直到某次读写尝试以
+    /// `WouldBlock` 或 `Poll::Pending` 证明该就绪位已被消费失败。
+    #[allow(clippy::needless_lifetimes)] // 显式生命周期能让 rustdoc 更准确展示返回 guard 的借用关系。
     pub async fn readable<'a>(&'a self) -> io::Result<AsyncFdReadyGuard<'a, T>> {
         self.ready(Interest::READABLE).await
     }
 
-    /// Waits for the file descriptor to become readable, returning a
-    /// [`AsyncFdReadyMutGuard`] that must be dropped to resume read-readiness
-    /// polling.
+    /// 等待文件描述符进入读就绪，并返回允许可变访问的
+    /// [`AsyncFdReadyMutGuard`]。
     ///
-    /// This method takes `&mut self`, so it is possible to access the inner IO
-    /// resource mutably when handling the [`AsyncFdReadyMutGuard`].
+    /// 该方法接收 `&mut self`，适合底层读操作需要可变引用或需要同步维护内部状态的
+    /// 封装类型。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. Once a readiness event occurs, the method
-    /// will continue to return immediately until the readiness event is
-    /// consumed by an attempt to read or write that fails with `WouldBlock` or
-    /// `Poll::Pending`.
-    #[allow(clippy::needless_lifetimes)] // The lifetime improves rustdoc rendering.
+    /// 该方法是取消安全的。就绪事件一旦被记录，即使等待该方法的 `Future` 被取消，
+    /// 事件也会保留在注册项中；后续再次等待会立即返回，直到某次读写尝试以
+    /// `WouldBlock` 或 `Poll::Pending` 证明该就绪位已被消费失败。
+    #[allow(clippy::needless_lifetimes)] // 显式生命周期能让 rustdoc 更准确展示返回 guard 的借用关系。
     pub async fn readable_mut<'a>(&'a mut self) -> io::Result<AsyncFdReadyMutGuard<'a, T>> {
         self.ready_mut(Interest::READABLE).await
     }
 
-    /// Waits for the file descriptor to become writable, returning a
-    /// [`AsyncFdReadyGuard`] that must be dropped to resume write-readiness
-    /// polling.
+    /// 等待文件描述符进入写就绪，并返回必须显式处理的 [`AsyncFdReadyGuard`]。
     ///
-    /// This method takes `&self`, so it is possible to call this method
-    /// concurrently with other methods on this struct. This method only
-    /// provides shared access to the inner IO resource when handling the
-    /// [`AsyncFdReadyGuard`].
+    /// 该方法接收 `&self`，因此可以和该结构体的其他共享方法并发调用。返回的守卫
+    /// 只提供内部 I/O 资源的共享访问。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. Once a readiness event occurs, the method
-    /// will continue to return immediately until the readiness event is
-    /// consumed by an attempt to read or write that fails with `WouldBlock` or
-    /// `Poll::Pending`.
-    #[allow(clippy::needless_lifetimes)] // The lifetime improves rustdoc rendering.
+    /// 该方法是取消安全的。就绪事件一旦被记录，即使等待该方法的 `Future` 被取消，
+    /// 事件也会保留在注册项中；后续再次等待会立即返回，直到某次读写尝试以
+    /// `WouldBlock` 或 `Poll::Pending` 证明该就绪位已被消费失败。
+    #[allow(clippy::needless_lifetimes)] // 显式生命周期能让 rustdoc 更准确展示返回 guard 的借用关系。
     pub async fn writable<'a>(&'a self) -> io::Result<AsyncFdReadyGuard<'a, T>> {
         self.ready(Interest::WRITABLE).await
     }
 
-    /// Waits for the file descriptor to become writable, returning a
-    /// [`AsyncFdReadyMutGuard`] that must be dropped to resume write-readiness
-    /// polling.
+    /// 等待文件描述符进入写就绪，并返回允许可变访问的
+    /// [`AsyncFdReadyMutGuard`]。
     ///
-    /// This method takes `&mut self`, so it is possible to access the inner IO
-    /// resource mutably when handling the [`AsyncFdReadyMutGuard`].
+    /// 该方法接收 `&mut self`，适合底层写操作需要可变引用或需要同步维护内部状态的
+    /// 封装类型。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. Once a readiness event occurs, the method
-    /// will continue to return immediately until the readiness event is
-    /// consumed by an attempt to read or write that fails with `WouldBlock` or
-    /// `Poll::Pending`.
-    #[allow(clippy::needless_lifetimes)] // The lifetime improves rustdoc rendering.
+    /// 该方法是取消安全的。就绪事件一旦被记录，即使等待该方法的 `Future` 被取消，
+    /// 事件也会保留在注册项中；后续再次等待会立即返回，直到某次读写尝试以
+    /// `WouldBlock` 或 `Poll::Pending` 证明该就绪位已被消费失败。
+    #[allow(clippy::needless_lifetimes)] // 显式生命周期能让 rustdoc 更准确展示返回 guard 的借用关系。
     pub async fn writable_mut<'a>(&'a mut self) -> io::Result<AsyncFdReadyMutGuard<'a, T>> {
         self.ready_mut(Interest::WRITABLE).await
     }
 
-    /// Reads or writes from the file descriptor using a user-provided IO operation.
+    /// 使用调用者提供的 I/O 操作读写文件描述符。
     ///
-    /// The `async_io` method is a convenience utility that waits for the file
-    /// descriptor to become ready, and then executes the provided IO operation.
-    /// Since file descriptors may be marked ready spuriously, the closure will
-    /// be called repeatedly until it returns something other than a
-    /// [`WouldBlock`] error. This is done using the following loop:
+    /// `async_io` 会先等待文件描述符满足指定 [`Interest`]，然后执行闭包中的底层
+    /// I/O 操作。由于就绪通知可能是假阳性，或者在多个任务竞争时被其他任务先
+    /// 消费，闭包返回 [`WouldBlock`] 时该方法会清除相应就绪位并重新等待。逻辑
+    /// 等价于下面的循环：
     ///
     /// ```no_run
     /// # use std::io::{self, Result};
@@ -790,7 +747,7 @@ impl<T: AsRawFd> AsyncFd<T> {
     /// #     }
     /// async fn async_io<R>(&self, mut f: impl FnMut(&T) -> io::Result<R>) -> io::Result<R> {
     ///     loop {
-    ///         // or `readable` if called with the read interest.
+    ///         // 如果等待的是读方向，这里对应调用 `readable`。
     ///         let guard = self.writable().await?;
     ///
     ///         match guard.try_io(&mut f) {
@@ -802,26 +759,24 @@ impl<T: AsRawFd> AsyncFd<T> {
     /// # }
     /// ```
     ///
-    /// The closure should only return a [`WouldBlock`] error if it has performed
-    /// an IO operation on the file descriptor that failed due to the file descriptor not being
-    /// ready. Returning a [`WouldBlock`] error in any other situation will
-    /// incorrectly clear the readiness flag, which can cause the file descriptor to
-    /// behave incorrectly.
+    /// 闭包只有在已经对这个文件描述符执行过底层 I/O 操作，并且该操作因为描述符
+    /// 暂不可用而失败时，才应该返回 [`WouldBlock`]。在其他情况下返回
+    /// [`WouldBlock`] 会错误清除 Tokio 记录的就绪位，可能导致后续任务错过本来
+    /// 仍然有效的通知。
     ///
-    /// The closure should not perform the IO operation using any of the methods
-    /// defined on the Tokio [`AsyncFd`] type, as this will mess with the
-    /// readiness flag and can cause the file descriptor to behave incorrectly.
+    /// 闭包中应直接调用底层对象的非阻塞系统调用或等价方法，不应再调用 Tokio
+    /// [`AsyncFd`] 自身提供的等待或 `try_io` 方法。嵌套操作会让同一就绪位被多层
+    /// 逻辑同时消费，破坏运行时就绪状态与真实文件描述符状态之间的对应关系。
     ///
-    /// This method is not intended to be used with combined interests.
-    /// The closure should perform only one type of IO operation, so it should not
-    /// require more than one ready state. This method may panic or sleep forever
-    /// if it is called with a combined interest.
+    /// 该方法不适合组合关注集合。闭包应该只执行一种方向的 I/O 操作，因此也只应
+    /// 依赖一个就绪状态。传入组合关注集合可能使运行时无法判断应清除哪个方向，
+    /// 进而导致 `panic` 或永久等待。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// This example sends some bytes on the inner [`std::net::UdpSocket`]. The `async_io`
-    /// method waits for readiness, and retries if the send operation does block. This example
-    /// is equivalent to the one given for [`try_io`].
+    /// 下面的示例向内部 [`std::net::UdpSocket`] 发送字节。`async_io` 会等待写就绪，
+    /// 并在发送操作实际返回 `WouldBlock` 时自动重新等待；它与 [`try_io`] 示例中的
+    /// 手写循环等价。
     ///
     /// ```no_run
     /// use tokio::io::{Interest, unix::AsyncFd};
@@ -857,10 +812,10 @@ impl<T: AsRawFd> AsyncFd<T> {
             .await
     }
 
-    /// Reads or writes from the file descriptor using a user-provided IO operation.
+    /// 使用调用者提供的 I/O 操作读写文件描述符，并允许闭包可变访问内部对象。
     ///
-    /// The behavior is the same as [`async_io`], except that the closure can mutate the inner
-    /// value of the [`AsyncFd`].
+    /// 行为与 [`async_io`] 相同；区别是闭包接收 `&mut T`，适合底层类型需要在每次
+    /// 系统调用后同步更新缓冲区、游标或其他内部状态的封装。
     ///
     /// [`async_io`]: AsyncFd::async_io
     pub async fn async_io_mut<R>(
@@ -873,32 +828,25 @@ impl<T: AsRawFd> AsyncFd<T> {
             .await
     }
 
-    /// Tries to read or write from the file descriptor using a user-provided IO operation.
+    /// 在当前已记录就绪的前提下，尝试执行调用者提供的 I/O 操作。
     ///
-    /// If the file descriptor is ready, the provided closure is called. The closure
-    /// should attempt to perform IO operation on the file descriptor by manually
-    /// calling the appropriate syscall. If the operation fails because the
-    /// file descriptor is not actually ready, then the closure should return a
-    /// `WouldBlock` error and the readiness flag is cleared. The return value
-    /// of the closure is then returned by `try_io`.
+    /// 如果指定方向当前有就绪位，闭包会被调用。闭包应直接执行底层非阻塞 I/O；
+    /// 如果操作发现描述符实际上还不可用，应返回 `WouldBlock`，此时 `try_io` 会
+    /// 清除该方向的就绪位。闭包的其他返回值会原样作为该方法的结果。
     ///
-    /// If the file descriptor is not ready, then the closure is not called
-    /// and a `WouldBlock` error is returned.
+    /// 如果指定方向没有已记录的就绪位，闭包不会被调用，并直接返回
+    /// `WouldBlock` 错误。
     ///
-    /// The closure should only return a `WouldBlock` error if it has performed
-    /// an IO operation on the file descriptor that failed due to the file descriptor not being
-    /// ready. Returning a `WouldBlock` error in any other situation will
-    /// incorrectly clear the readiness flag, which can cause the file descriptor to
-    /// behave incorrectly.
+    /// 闭包只有在已经对该文件描述符执行过底层 I/O，且系统调用因为暂不可用失败时，
+    /// 才应该返回 `WouldBlock`。把业务层面的重试、协议状态不足或其他错误伪装成
+    /// `WouldBlock`，会错误清除 Tokio 侧就绪位并造成后续等待行为异常。
     ///
-    /// The closure should not perform the IO operation using any of the methods
-    /// defined on the Tokio `AsyncFd` type, as this will mess with the
-    /// readiness flag and can cause the file descriptor to behave incorrectly.
+    /// 闭包中不应再调用 Tokio `AsyncFd` 类型自身的方法执行 I/O；应只触碰内部对象
+    /// 或直接系统调用。这样才能保证只有这一层逻辑负责消费和清理就绪状态。
     ///
-    /// This method is not intended to be used with combined interests.
-    /// The closure should perform only one type of IO operation, so it should not
-    /// require more than one ready state. This method may panic or sleep forever
-    /// if it is called with a combined interest.
+    /// 该方法不适合组合关注集合。闭包应只执行一种方向的 I/O 操作，也只依赖一个
+    /// 就绪状态；组合关注集合会让“哪个方向需要清除”变得不明确，可能导致 `panic`
+    /// 或永久等待。
     pub fn try_io<R>(
         &self,
         interest: Interest,
@@ -908,10 +856,10 @@ impl<T: AsRawFd> AsyncFd<T> {
             .try_io(interest, || f(self.inner.as_ref().unwrap()))
     }
 
-    /// Tries to read or write from the file descriptor using a user-provided IO operation.
+    /// 在当前已记录就绪的前提下，尝试执行调用者提供的可变 I/O 操作。
     ///
-    /// The behavior is the same as [`try_io`], except that the closure can mutate the inner
-    /// value of the [`AsyncFd`].
+    /// 行为与 [`try_io`] 相同；区别是闭包接收 `&mut T`，可在一次非阻塞系统调用
+    /// 前后同步更新内部对象状态。
     ///
     /// [`try_io`]: AsyncFd::try_io
     pub fn try_io_mut<R>(
@@ -951,49 +899,44 @@ impl<T: AsRawFd> Drop for AsyncFd<T> {
 }
 
 impl<'a, Inner: AsRawFd> AsyncFdReadyGuard<'a, Inner> {
-    /// Indicates to tokio that the file descriptor is no longer ready. All
-    /// internal readiness flags will be cleared, and tokio will wait for the
-    /// next edge-triggered readiness notification from the OS.
+    /// 告诉 Tokio：该文件描述符已经不再满足当前守卫记录的就绪状态。
     ///
-    /// This function is commonly used with guards returned by [`AsyncFd::readable`] and
-    /// [`AsyncFd::writable`].
+    /// 调用后，守卫中保存的所有就绪位都会被清除，Tokio 会重新等待操作系统下一次
+    /// 边沿触发通知。该方法通常配合 [`AsyncFd::readable`] 和
+    /// [`AsyncFd::writable`] 返回的守卫使用。
     ///
-    /// It is critical that this function not be called unless your code
-    /// _actually observes_ that the file descriptor is _not_ ready. Do not call
-    /// it simply because, for example, a read succeeded; it should be called
-    /// when a read is observed to block.
+    /// 只有代码已经实际观察到文件描述符不再就绪时才能调用它。例如读操作成功并不意味着
+    /// 读就绪已经耗尽；只有读操作返回 `WouldBlock` 或等价的“当前无法继续”结果时，
+    /// 才应清除读就绪。
     ///
-    /// This method only clears readiness events that happened before the creation of this guard.
-    /// In other words, if the IO resource becomes ready between the creation of the guard and
-    /// this call to `clear_ready`, then the readiness is not actually cleared.
+    /// 该方法只清除创建当前守卫之前已经记录到守卫内的就绪事件。如果 I/O
+    /// 资源在守卫创建之后、调用 `clear_ready` 之前再次变为就绪，新的事件不会被
+    /// 这次清理误删。
     pub fn clear_ready(&mut self) {
         if let Some(event) = self.event.take() {
             self.async_fd.registration.clear_readiness(event);
         }
     }
 
-    /// Indicates to tokio that the file descriptor no longer has a specific readiness.
-    /// The internal readiness flag will be cleared, and tokio will wait for the
-    /// next edge-triggered readiness notification from the OS.
+    /// 告诉 Tokio：该文件描述符已经不再满足指定的就绪状态。
     ///
-    /// This function is useful in combination with the [`AsyncFd::ready`] method when a
-    /// combined interest like `Interest::READABLE | Interest::WRITABLE` is used.
+    /// 该方法会只清除与 `ready` 参数匹配的内部就绪位，并保留守卫中其他仍可能
+    /// 有效的就绪位。使用 [`AsyncFd::ready`] 等待
+    /// `Interest::READABLE | Interest::WRITABLE` 这类组合关注集合时，它比
+    /// [`clear_ready`](Self::clear_ready) 更精确。
     ///
-    /// It is critical that this function not be called unless your code
-    /// _actually observes_ that the file descriptor is _not_ ready for the provided `Ready`.
-    /// Do not call it simply because, for example, a read succeeded; it should be called
-    /// when a read is observed to block. Only clear the specific readiness that is observed to
-    /// block. For example when a read blocks when using a combined interest,
-    /// only clear `Ready::READABLE`.
+    /// 只有代码实际观察到指定方向不再就绪时才能调用它。不要因为一次读成功就清除
+    /// `Ready::READABLE`；只有读返回 `WouldBlock` 时才说明读就绪被耗尽。组合
+    /// 组合关注集合下应只清除已经阻塞的方向，例如读阻塞时只清除 `Ready::READABLE`，
+    /// 保留可能仍可用的 `Ready::WRITABLE`。
     ///
-    /// This method only clears readiness events that happened before the creation of this guard.
-    /// In other words, if the IO resource becomes ready between the creation of the guard and
-    /// this call to `clear_ready_matching`, then the readiness is not actually cleared.
+    /// 该方法只清除创建当前守卫之前已经记录到守卫内的匹配事件。如果 I/O
+    /// 资源在守卫创建之后、调用 `clear_ready_matching` 之前再次变为就绪，新的
+    /// 事件不会被这次清理误删。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Concurrently read and write to a [`std::net::TcpStream`] on the same task without
-    /// splitting.
+    /// 在同一个任务中不拆分 [`std::net::TcpStream`]，同时处理读方向和写方向。
     ///
     /// ```no_run
     /// use std::error::Error;
@@ -1016,15 +959,14 @@ impl<'a, Inner: AsRawFd> AsyncFdReadyGuard<'a, Inner> {
     ///
     ///         if guard.ready().is_readable() {
     ///             let mut data = vec![0; 1024];
-    ///             // Try to read data, this may still fail with `WouldBlock`
-    ///             // if the readiness event is a false positive.
+    ///             // 收到读就绪后仍要真正尝试读；假阳性会在这里表现为 `WouldBlock`。
     ///             match stream.get_ref().read(&mut data) {
     ///                 Ok(n) => {
     ///                     println!("read {} bytes", n);
     ///                 }
     ///                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-    ///                     // a read has blocked, but a write might still succeed.
-    ///                     // clear only the read readiness.
+    ///                     // 读方向已经被证明暂时不可用，但写方向可能仍可推进。
+    ///                     // 因此只清除读就绪。
     ///                     guard.clear_ready_matching(Ready::READABLE);
     ///                     continue;
     ///                 }
@@ -1035,15 +977,14 @@ impl<'a, Inner: AsRawFd> AsyncFdReadyGuard<'a, Inner> {
     ///         }
     ///
     ///         if guard.ready().is_writable() {
-    ///             // Try to write data, this may still fail with `WouldBlock`
-    ///             // if the readiness event is a false positive.
+    ///             // 收到写就绪后仍要真正尝试写；假阳性会在这里表现为 `WouldBlock`。
     ///             match stream.get_ref().write(b"hello world") {
     ///                 Ok(n) => {
     ///                     println!("write {} bytes", n);
     ///                 }
     ///                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-    ///                     // a write has blocked, but a read might still succeed.
-    ///                     // clear only the write readiness.
+    ///                     // 写方向已经被证明暂时不可用，但读方向可能仍可推进。
+    ///                     // 因此只清除写就绪。
     ///                     guard.clear_ready_matching(Ready::WRITABLE);
     ///                     continue;
     ///                 }
@@ -1061,7 +1002,7 @@ impl<'a, Inner: AsRawFd> AsyncFdReadyGuard<'a, Inner> {
                 .registration
                 .clear_readiness(event.with_ready(ready));
 
-            // the event is no longer ready for the readiness that was just cleared
+            // 刚清除的就绪位已经失效；保留事件中尚未被证明失效的其他方向。
             event.ready = event.ready - ready;
 
             if !event.ready.is_empty() {
@@ -1070,20 +1011,19 @@ impl<'a, Inner: AsRawFd> AsyncFdReadyGuard<'a, Inner> {
         }
     }
 
-    /// This method should be invoked when you intentionally want to keep the
-    /// ready flag asserted.
+    /// 在调用者明确希望保留当前就绪位时调用。
     ///
-    /// While this function is itself a no-op, it satisfies the `#[must_use]`
-    /// constraint on the [`AsyncFdReadyGuard`] type.
+    /// 该方法本身不做任何状态修改，但它让 `#[must_use]` 的语义变得明确：
+    /// 调用者已经检查过守卫，并决定当前就绪通知仍应留给后续操作或其他任务使用。
     pub fn retain_ready(&mut self) {
-        // no-op
+        // 保留就绪位，不修改运行时中的就绪缓存。
     }
 
-    /// Get the [`Ready`] value associated with this guard.
+    /// 返回该守卫当前关联的 [`Ready`] 值。
     ///
-    /// This method will return the empty readiness state if
-    /// [`AsyncFdReadyGuard::clear_ready`] has been called on
-    /// the guard.
+    /// 如果已经对该守卫调用过 [`AsyncFdReadyGuard::clear_ready`]，则返回空就绪
+    /// 集合。调用 [`AsyncFdReadyGuard::clear_ready_matching`] 后，只会移除被指定
+    /// 清除的位，其他位仍可从这里观察到。
     ///
     /// [`Ready`]: crate::io::Ready
     pub fn ready(&self) -> Ready {
@@ -1093,26 +1033,23 @@ impl<'a, Inner: AsRawFd> AsyncFdReadyGuard<'a, Inner> {
         }
     }
 
-    /// Performs the provided IO operation.
+    /// 执行调用者提供的 I/O 操作，并根据 `WouldBlock` 结果维护就绪状态。
     ///
-    /// If `f` returns a [`WouldBlock`] error, the readiness state associated
-    /// with this file descriptor is cleared, and the method returns
-    /// `Err(TryIoError::WouldBlock)`. You will typically need to poll the
-    /// `AsyncFd` again when this happens.
+    /// 如果 `f` 返回 [`WouldBlock`]，该守卫关联的就绪状态会被清除，方法返回
+    /// `Err(TryIoError)`。这表示刚才观察到的通知已经不足以推进操作，调用者通常
+    /// 需要再次等待 [`AsyncFd`]。
     ///
-    /// This method helps ensure that the readiness state of the underlying file
-    /// descriptor remains in sync with the tokio-side readiness state, by
-    /// clearing the tokio-side state only when a [`WouldBlock`] condition
-    /// occurs. It is the responsibility of the caller to ensure that `f`
-    /// returns [`WouldBlock`] only if the file descriptor that originated this
-    /// `AsyncFdReadyGuard` no longer expresses the readiness state that was queried to
-    /// create this `AsyncFdReadyGuard`.
+    /// 该方法的核心价值是把底层文件描述符的真实状态与 Tokio 侧就绪缓存保持同步：只有
+    /// 闭包实际执行底层 I/O 并得到 [`WouldBlock`] 时，才清理 Tokio 侧状态。
+    /// 调用者必须保证 `f` 中操作的是产生当前 [`AsyncFdReadyGuard`] 的同一个
+    /// 文件描述符，并且只有在该文件描述符不再满足本次等待的就绪条件时才返回
+    /// [`WouldBlock`]。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// This example sends some bytes to the inner [`std::net::UdpSocket`]. Waiting
-    /// for write-readiness and retrying when the send operation does block are explicit.
-    /// This example can be written more succinctly using [`AsyncFd::async_io`].
+    /// 下面的示例向内部 [`std::net::UdpSocket`] 发送字节。示例显式展示了等待写就绪、
+    /// 执行发送、在发送返回 `WouldBlock` 时重新等待的完整循环。相同逻辑也可以用
+    /// [`AsyncFd::async_io`] 写得更短。
     ///
     /// ```no_run
     /// use tokio::io::unix::AsyncFd;
@@ -1133,7 +1070,7 @@ impl<'a, Inner: AsRawFd> AsyncFdReadyGuard<'a, Inner> {
     ///                 break result?;
     ///             }
     ///             Err(_would_block) => {
-    ///                 // try_io already cleared the file descriptor's readiness state
+    ///                 // `try_io` 已经清除了文件描述符对应的就绪位。
     ///                 continue;
     ///             }
     ///         }
@@ -1146,7 +1083,7 @@ impl<'a, Inner: AsRawFd> AsyncFdReadyGuard<'a, Inner> {
     /// ```
     ///
     /// [`WouldBlock`]: std::io::ErrorKind::WouldBlock
-    // Alias for old name in 0.x
+    // 兼容 0.x 时代的旧名称，便于 rustdoc 搜索旧接口。
     #[cfg_attr(docsrs, doc(alias = "with_io"))]
     pub fn try_io<R>(
         &mut self,
@@ -1163,61 +1100,56 @@ impl<'a, Inner: AsRawFd> AsyncFdReadyGuard<'a, Inner> {
         }
     }
 
-    /// Returns a shared reference to the inner [`AsyncFd`].
+    /// 返回内部 [`AsyncFd`] 的共享引用。
     pub fn get_ref(&self) -> &'a AsyncFd<Inner> {
         self.async_fd
     }
 
-    /// Returns a shared reference to the backing object of the inner [`AsyncFd`].
+    /// 返回内部 [`AsyncFd`] 持有的底层对象共享引用。
     pub fn get_inner(&self) -> &'a Inner {
         self.get_ref().get_ref()
     }
 }
 
 impl<'a, Inner: AsRawFd> AsyncFdReadyMutGuard<'a, Inner> {
-    /// Indicates to tokio that the file descriptor is no longer ready. All
-    /// internal readiness flags will be cleared, and tokio will wait for the
-    /// next edge-triggered readiness notification from the OS.
+    /// 告诉 Tokio：该文件描述符已经不再满足当前守卫记录的就绪状态。
     ///
-    /// This function is commonly used with guards returned by [`AsyncFd::readable_mut`] and
-    /// [`AsyncFd::writable_mut`].
+    /// 调用后，守卫中保存的所有就绪位都会被清除，Tokio 会重新等待操作系统下一次
+    /// 边沿触发通知。该方法通常配合 [`AsyncFd::readable_mut`] 和
+    /// [`AsyncFd::writable_mut`] 返回的守卫使用。
     ///
-    /// It is critical that this function not be called unless your code
-    /// _actually observes_ that the file descriptor is _not_ ready. Do not call
-    /// it simply because, for example, a read succeeded; it should be called
-    /// when a read is observed to block.
+    /// 只有代码已经实际观察到文件描述符不再就绪时才能调用它。例如写操作成功并不意味着
+    /// 写就绪已经耗尽；只有写操作返回 `WouldBlock` 或等价的“当前无法继续”结果时，
+    /// 才应清除写就绪。
     ///
-    /// This method only clears readiness events that happened before the creation of this guard.
-    /// In other words, if the IO resource becomes ready between the creation of the guard and
-    /// this call to `clear_ready`, then the readiness is not actually cleared.
+    /// 该方法只清除创建当前守卫之前已经记录到守卫内的就绪事件。如果 I/O
+    /// 资源在守卫创建之后、调用 `clear_ready` 之前再次变为就绪，新的事件不会被
+    /// 这次清理误删。
     pub fn clear_ready(&mut self) {
         if let Some(event) = self.event.take() {
             self.async_fd.registration.clear_readiness(event);
         }
     }
 
-    /// Indicates to tokio that the file descriptor no longer has a specific readiness.
-    /// The internal readiness flag will be cleared, and tokio will wait for the
-    /// next edge-triggered readiness notification from the OS.
+    /// 告诉 Tokio：该文件描述符已经不再满足指定的就绪状态。
     ///
-    /// This function is useful in combination with the [`AsyncFd::ready_mut`] method when a
-    /// combined interest like `Interest::READABLE | Interest::WRITABLE` is used.
+    /// 该方法会只清除与 `ready` 参数匹配的内部就绪位，并保留守卫中其他仍可能
+    /// 有效的就绪位。使用 [`AsyncFd::ready_mut`] 等待
+    /// `Interest::READABLE | Interest::WRITABLE` 这类组合关注集合时，它比
+    /// [`clear_ready`](Self::clear_ready) 更精确。
     ///
-    /// It is critical that this function not be called unless your code
-    /// _actually observes_ that the file descriptor is _not_ ready for the provided `Ready`.
-    /// Do not call it simply because, for example, a read succeeded; it should be called
-    /// when a read is observed to block. Only clear the specific readiness that is observed to
-    /// block. For example when a read blocks when using a combined interest,
-    /// only clear `Ready::READABLE`.
+    /// 只有代码实际观察到指定方向不再就绪时才能调用它。不要因为一次写成功就清除
+    /// `Ready::WRITABLE`；只有写返回 `WouldBlock` 时才说明写就绪被耗尽。组合
+    /// 组合关注集合下应只清除已经阻塞的方向，例如读阻塞时只清除 `Ready::READABLE`，
+    /// 保留可能仍可用的 `Ready::WRITABLE`。
     ///
-    /// This method only clears readiness events that happened before the creation of this guard.
-    /// In other words, if the IO resource becomes ready between the creation of the guard and
-    /// this call to `clear_ready_matching`, then the readiness is not actually cleared.
+    /// 该方法只清除创建当前守卫之前已经记录到守卫内的匹配事件。如果 I/O
+    /// 资源在守卫创建之后、调用 `clear_ready_matching` 之前再次变为就绪，新的
+    /// 事件不会被这次清理误删。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Concurrently read and write to a [`std::net::TcpStream`] on the same task without
-    /// splitting.
+    /// 在同一个任务中不拆分 [`std::net::TcpStream`]，同时处理读方向和写方向。
     ///
     /// ```no_run
     /// use std::error::Error;
@@ -1240,15 +1172,14 @@ impl<'a, Inner: AsRawFd> AsyncFdReadyMutGuard<'a, Inner> {
     ///
     ///         if guard.ready().is_readable() {
     ///             let mut data = vec![0; 1024];
-    ///             // Try to read data, this may still fail with `WouldBlock`
-    ///             // if the readiness event is a false positive.
+    ///             // 收到读就绪后仍要真正尝试读；假阳性会在这里表现为 `WouldBlock`。
     ///             match guard.get_inner_mut().read(&mut data) {
     ///                 Ok(n) => {
     ///                     println!("read {} bytes", n);
     ///                 }
     ///                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-    ///                     // a read has blocked, but a write might still succeed.
-    ///                     // clear only the read readiness.
+    ///                     // 读方向已经被证明暂时不可用，但写方向可能仍可推进。
+    ///                     // 因此只清除读就绪。
     ///                     guard.clear_ready_matching(Ready::READABLE);
     ///                     continue;
     ///                 }
@@ -1259,15 +1190,14 @@ impl<'a, Inner: AsRawFd> AsyncFdReadyMutGuard<'a, Inner> {
     ///         }
     ///
     ///         if guard.ready().is_writable() {
-    ///             // Try to write data, this may still fail with `WouldBlock`
-    ///             // if the readiness event is a false positive.
+    ///             // 收到写就绪后仍要真正尝试写；假阳性会在这里表现为 `WouldBlock`。
     ///             match guard.get_inner_mut().write(b"hello world") {
     ///                 Ok(n) => {
     ///                     println!("write {} bytes", n);
     ///                 }
     ///                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-    ///                     // a write has blocked, but a read might still succeed.
-    ///                     // clear only the write readiness.
+    ///                     // 写方向已经被证明暂时不可用，但读方向可能仍可推进。
+    ///                     // 因此只清除写就绪。
     ///                     guard.clear_ready_matching(Ready::WRITABLE);
     ///                     continue;
     ///                 }
@@ -1285,7 +1215,7 @@ impl<'a, Inner: AsRawFd> AsyncFdReadyMutGuard<'a, Inner> {
                 .registration
                 .clear_readiness(event.with_ready(ready));
 
-            // the event is no longer ready for the readiness that was just cleared
+            // 刚清除的就绪位已经失效；保留事件中尚未被证明失效的其他方向。
             event.ready = event.ready - ready;
 
             if !event.ready.is_empty() {
@@ -1294,20 +1224,19 @@ impl<'a, Inner: AsRawFd> AsyncFdReadyMutGuard<'a, Inner> {
         }
     }
 
-    /// This method should be invoked when you intentionally want to keep the
-    /// ready flag asserted.
+    /// 在调用者明确希望保留当前就绪位时调用。
     ///
-    /// While this function is itself a no-op, it satisfies the `#[must_use]`
-    /// constraint on the [`AsyncFdReadyGuard`] type.
+    /// 该方法本身不做任何状态修改，但它让 `#[must_use]` 的语义变得明确：
+    /// 调用者已经检查过守卫，并决定当前就绪通知仍应留给后续操作使用。
     pub fn retain_ready(&mut self) {
-        // no-op
+        // 保留就绪位，不修改运行时中的就绪缓存。
     }
 
-    /// Get the [`Ready`] value associated with this guard.
+    /// 返回该守卫当前关联的 [`Ready`] 值。
     ///
-    /// This method will return the empty readiness state if
-    /// [`AsyncFdReadyGuard::clear_ready`] has been called on
-    /// the guard.
+    /// 如果已经对该守卫调用过 [`AsyncFdReadyMutGuard::clear_ready`]，则返回空就绪
+    /// 集合。调用 [`AsyncFdReadyMutGuard::clear_ready_matching`] 后，只会移除被指定
+    /// 清除的位，其他位仍可从这里观察到。
     ///
     /// [`Ready`]: super::Ready
     pub fn ready(&self) -> Ready {
@@ -1317,20 +1246,17 @@ impl<'a, Inner: AsRawFd> AsyncFdReadyMutGuard<'a, Inner> {
         }
     }
 
-    /// Performs the provided IO operation.
+    /// 执行调用者提供的 I/O 操作，并根据 `WouldBlock` 结果维护就绪状态。
     ///
-    /// If `f` returns a [`WouldBlock`] error, the readiness state associated
-    /// with this file descriptor is cleared, and the method returns
-    /// `Err(TryIoError::WouldBlock)`. You will typically need to poll the
-    /// `AsyncFd` again when this happens.
+    /// 如果 `f` 返回 [`WouldBlock`]，该守卫关联的就绪状态会被清除，方法返回
+    /// `Err(TryIoError)`。这表示刚才观察到的通知已经不足以推进操作，调用者通常
+    /// 需要再次等待 [`AsyncFd`]。
     ///
-    /// This method helps ensure that the readiness state of the underlying file
-    /// descriptor remains in sync with the tokio-side readiness state, by
-    /// clearing the tokio-side state only when a [`WouldBlock`] condition
-    /// occurs. It is the responsibility of the caller to ensure that `f`
-    /// returns [`WouldBlock`] only if the file descriptor that originated this
-    /// `AsyncFdReadyGuard` no longer expresses the readiness state that was queried to
-    /// create this `AsyncFdReadyGuard`.
+    /// 该方法的核心价值是把底层文件描述符的真实状态与 Tokio 侧就绪缓存保持同步：只有
+    /// 闭包实际执行底层 I/O 并得到 [`WouldBlock`] 时，才清理 Tokio 侧状态。
+    /// 调用者必须保证 `f` 中操作的是产生当前 [`AsyncFdReadyMutGuard`] 的同一个
+    /// 文件描述符，并且只有在该文件描述符不再满足本次等待的就绪条件时才返回
+    /// [`WouldBlock`]。
     ///
     /// [`WouldBlock`]: std::io::ErrorKind::WouldBlock
     pub fn try_io<R>(
@@ -1348,22 +1274,22 @@ impl<'a, Inner: AsRawFd> AsyncFdReadyMutGuard<'a, Inner> {
         }
     }
 
-    /// Returns a shared reference to the inner [`AsyncFd`].
+    /// 返回内部 [`AsyncFd`] 的共享引用。
     pub fn get_ref(&self) -> &AsyncFd<Inner> {
         self.async_fd
     }
 
-    /// Returns a mutable reference to the inner [`AsyncFd`].
+    /// 返回内部 [`AsyncFd`] 的可变引用。
     pub fn get_mut(&mut self) -> &mut AsyncFd<Inner> {
         self.async_fd
     }
 
-    /// Returns a shared reference to the backing object of the inner [`AsyncFd`].
+    /// 返回内部 [`AsyncFd`] 持有的底层对象共享引用。
     pub fn get_inner(&self) -> &Inner {
         self.get_ref().get_ref()
     }
 
-    /// Returns a mutable reference to the backing object of the inner [`AsyncFd`].
+    /// 返回内部 [`AsyncFd`] 持有的底层对象可变引用。
     pub fn get_inner_mut(&mut self) -> &mut Inner {
         self.get_mut().get_mut()
     }
@@ -1385,16 +1311,21 @@ impl<'a, T: std::fmt::Debug + AsRawFd> std::fmt::Debug for AsyncFdReadyMutGuard<
     }
 }
 
-/// The error type returned by [`try_io`].
+/// [`try_io`] 在底层 I/O 操作返回 `WouldBlock` 时使用的错误类型。
 ///
-/// This error indicates that the IO resource returned a [`WouldBlock`] error.
+/// 该错误表示闭包已经尝试执行一次真实 I/O，并观察到底层资源当前不可用。
+/// 返回该错误的同时，对应守卫会清除已经被证明失效的就绪位，调用者应重新等待
+/// 文件描述符进入就绪状态。
 ///
 /// [`WouldBlock`]: std::io::ErrorKind::WouldBlock
 /// [`try_io`]: method@AsyncFdReadyGuard::try_io
 #[derive(Debug)]
 pub struct TryIoError(());
 
-/// Error returned by [`try_new`] or [`try_with_interest`].
+/// [`try_new`] 或 [`try_with_interest`] 注册失败时返回的错误。
+///
+/// 错误中同时保留原始内部对象和具体 I/O 错误，保证注册失败不会悄悄丢失文件描述符
+/// 所有权。调用者可以通过 [`AsyncFdTryNewError::into_parts`] 取回两者。
 ///
 /// [`try_new`]: AsyncFd::try_new
 /// [`try_with_interest`]: AsyncFd::try_with_interest
@@ -1404,8 +1335,11 @@ pub struct AsyncFdTryNewError<T> {
 }
 
 impl<T> AsyncFdTryNewError<T> {
-    /// Returns the original object passed to [`try_new`] or [`try_with_interest`]
-    /// alongside the error that caused these functions to fail.
+    /// 返回传给 [`try_new`] 或 [`try_with_interest`] 的原始对象，以及导致注册失败的
+    /// I/O 错误。
+    ///
+    /// 该方法用于错误恢复路径：调用者可以继续持有并关闭原始对象，也可以根据错误
+    /// 类型选择稍后重试注册。
     ///
     /// [`try_new`]: AsyncFd::try_new
     /// [`try_with_interest`]: AsyncFd::try_with_interest

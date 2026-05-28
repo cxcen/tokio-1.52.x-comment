@@ -7,39 +7,50 @@ use std::ops;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::Ordering::{self, AcqRel, Acquire, Release};
 
-/// A block in a linked list.
+/// # mpsc 块节点
 ///
-/// Each block in the list can hold up to `BLOCK_CAP` messages.
+/// `Block` 是 mpsc 链表的固定容量节点，最多保存 `BLOCK_CAP` 条消息。发送端按全局
+/// 槽位写入，接收端按相同顺序读取。每个槽位用 `ready_slots` 中的一位表示是否可读，
+/// 另外两个高位表示发送端关闭和块已释放给接收端回收。
 pub(crate) struct Block<T> {
-    /// The header fields.
+    /// 块的索引、链表指针和就绪位等元数据。
     header: BlockHeader<T>,
 
-    /// Array containing values pushed into the block. Values are stored in a
-    /// continuous array in order to improve cache line behavior when reading.
-    /// The values must be manually dropped.
+    /// 块内连续存放的消息槽位。
+    ///
+    /// # 实现说明
+    ///
+    /// 连续数组能改善接收端顺序读取时的 cache 行为；槽位通过 `MaybeUninit` 手动初始化，
+    /// 因而值也必须由接收端或回收路径手动读取和丢弃。
     values: Values<T>,
 }
 
-/// Extra fields for a `Block<T>`.
+/// `Block<T>` 的元数据字段。
 struct BlockHeader<T> {
-    /// The start index of this block.
+    /// 本块第一个槽位在全局队列中的索引。
     ///
-    /// Slots in this block have indices in `start_index .. start_index + BLOCK_CAP`.
+    /// 本块覆盖的范围是 `start_index .. start_index + BLOCK_CAP`。
     start_index: usize,
 
-    /// The next block in the linked list.
+    /// 链表中的下一个块。
     next: AtomicPtr<Block<T>>,
 
-    /// Bitfield tracking slots that are ready to have their values consumed.
+    /// 槽位就绪位图，也承载 `RELEASED` 和 `TX_CLOSED` 标记。
     ready_slots: AtomicUsize,
 
-    /// The observed `tail_position` value *after* the block has been passed by
-    /// `block_tail`.
+    /// `block_tail` 越过本块后观察到的 `tail_position`。
+    ///
+    /// # 回收语义
+    ///
+    /// 发送端推进 `block_tail` 后写入这个位置，接收端只有在自己的读游标追上该位置后，
+    /// 才能确认没有发送端仍会访问这个块。
     observed_tail_position: UnsafeCell<usize>,
 }
 
 pub(crate) enum Read<T> {
+    /// 从槽位中读到了已经完整初始化的值。
     Value(T),
+    /// 读到了发送端写入的合成关闭标记。
     Closed,
 }
 
@@ -48,32 +59,35 @@ struct Values<T>([UnsafeCell<MaybeUninit<T>>; BLOCK_CAP]);
 
 use super::BLOCK_CAP;
 
-/// Masks an index to get the block identifier.
+/// 抹去槽位偏移，得到槽位所属块的起始索引。
 const BLOCK_MASK: usize = !(BLOCK_CAP - 1);
 
-/// Masks an index to get the value offset in a block.
+/// 抹去块索引，得到槽位在块内的偏移。
 const SLOT_MASK: usize = BLOCK_CAP - 1;
 
-/// Flag tracking that a block has gone through the sender's release routine.
+/// 表示本块已经经过发送端释放流程。
 ///
-/// When this is set, the receiver may consider freeing the block.
+/// # 实现说明
+///
+/// `RELEASED` 不表示块内所有值都已读取；它只表示发送端不会再访问该块，接收端还必须
+/// 结合 `observed_tail_position` 判断是否可以回收。
 const RELEASED: usize = 1 << BLOCK_CAP;
 
-/// Flag tracking all senders dropped.
+/// 表示所有发送端都已经丢弃。
 ///
-/// When this flag is set, the send half of the channel has closed.
+/// 该标记置位时，发送半部已经关闭。
 const TX_CLOSED: usize = RELEASED << 1;
 
-/// Mask covering all bits used to track slot readiness.
+/// 覆盖所有槽位就绪位的掩码，不包含高位状态标记。
 const READY_MASK: usize = RELEASED - 1;
 
-/// Returns the index of the first slot in the block referenced by `slot_index`.
+/// 返回 `slot_index` 所属块的第一个槽位索引。
 #[inline(always)]
 pub(crate) fn start_index(slot_index: usize) -> usize {
     BLOCK_MASK & slot_index
 }
 
-/// Returns the offset into the block referenced by `slot_index`.
+/// 返回 `slot_index` 在所属块内的偏移。
 #[inline(always)]
 pub(crate) fn offset(slot_index: usize) -> usize {
     SLOT_MASK & slot_index
@@ -94,20 +108,20 @@ generate_addr_of_methods! {
 impl<T> Block<T> {
     pub(crate) fn new(start_index: usize) -> Box<Block<T>> {
         unsafe {
-            // Allocate the block on the heap.
-            // SAFETY: The size of the Block<T> is non-zero, since it is at least the size of the header.
+            // 在堆上分配块。
+            // Safety: `Block<T>` 至少包含 header，因此布局大小非零，可以直接分配。
             let block = std::alloc::alloc(Layout::new::<Block<T>>()) as *mut Block<T>;
             let block = match NonNull::new(block) {
                 Some(block) => block,
                 None => std::alloc::handle_alloc_error(Layout::new::<Block<T>>()),
             };
 
-            // Write the header to the block.
+            // 初始化块头。
             Block::addr_of_header(block).as_ptr().write(BlockHeader {
-                // The absolute index in the channel of the first slot in the block.
+                // 本块第一个槽位在通道中的绝对索引。
                 start_index,
 
-                // Pointer to the next block in the linked list.
+                // 链表中的下一个块指针，初始为空。
                 next: AtomicPtr::new(ptr::null_mut()),
 
                 ready_slots: AtomicUsize::new(0),
@@ -115,43 +129,43 @@ impl<T> Block<T> {
                 observed_tail_position: UnsafeCell::new(0),
             });
 
-            // Initialize the values array.
+            // 初始化槽位数组。
             Values::initialize(Block::addr_of_values(block));
 
-            // Convert the pointer to a `Box`.
-            // Safety: The raw pointer was allocated using the global allocator, and with
-            // the layout for a `Block<T>`, so it's valid to convert it to box.
+            // 将裸指针转换回 `Box`。
+            // Safety: 该裸指针由全局分配器按 `Block<T>` 布局分配，可以交给 `Box` 管理。
             Box::from_raw(block.as_ptr())
         }
     }
 
-    /// Returns `true` if the block matches the given index.
+    /// 判断本块是否从给定索引开始。
     pub(crate) fn is_at_index(&self, index: usize) -> bool {
         debug_assert!(offset(index) == 0);
         self.header.start_index == index
     }
 
-    /// Returns the number of blocks between `self` and the block at the
-    /// specified index.
+    /// 返回 `self` 与指定起始索引所在块之间相隔的块数。
     ///
-    /// `start_index` must represent a block *after* `self`.
+    /// `other_index` 必须表示位于 `self` 之后的块。
     pub(crate) fn distance(&self, other_index: usize) -> usize {
         debug_assert!(offset(other_index) == 0);
         other_index.wrapping_sub(self.header.start_index) / BLOCK_CAP
     }
 
-    /// Reads the value at the given offset.
+    /// 读取给定槽位中的值。
     ///
-    /// Returns `None` if the slot is empty.
+    /// 如果槽位尚未就绪，返回 `None`。
     ///
     /// # Safety
     ///
-    /// To maintain safety, the caller must ensure:
+    /// 调用方必须保证：
     ///
-    /// * No concurrent access to the slot.
+    /// - 没有其它线程并发访问该槽位。
     pub(crate) unsafe fn read(&self, slot_index: usize) -> Option<Read<T>> {
         let offset = offset(slot_index);
 
+        // `Acquire` 与 `write`、`tx_close`、`tx_release` 中的 `Release` 配对；观察到
+        // ready 位就意味着槽位值或关闭标记已经可见。
         let ready_bits = self.header.ready_slots.load(Acquire);
 
         if !is_ready(ready_bits, offset) {
@@ -162,21 +176,21 @@ impl<T> Block<T> {
             return None;
         }
 
-        // Get the value
+        // 读取槽位值。
         //
         // Safety:
         //
-        // 1. The caller guarantees that there is no concurrent access to the slot.
-        // 2. The `UnsafeCell` always give us a valid pointer to the value.
+        // 1. 调用方保证没有其它线程并发访问该槽位。
+        // 2. `UnsafeCell` 始终提供指向该槽位的有效指针。
         let value = self.values[offset].with(|ptr| unsafe { ptr::read(ptr) });
 
-        // Safety: the ready bit is set, so the value has been initialized.
+        // Safety: ready 位已经置位，说明该值已经初始化完成。
         Some(Read::Value(unsafe { value.assume_init() }))
     }
 
-    /// Returns true if *this* block has a value in the given slot.
+    /// 判断给定槽位是否在本块内且已经有值。
     ///
-    /// Always returns false when given an index from a different block.
+    /// 传入其它块的索引时始终返回 `false`。
     pub(crate) fn has_value(&self, slot_index: usize) -> bool {
         if slot_index < self.header.start_index {
             return false;
@@ -190,97 +204,100 @@ impl<T> Block<T> {
         is_ready(ready_bits, offset)
     }
 
-    /// Writes a value to the block at the given offset.
+    /// 向给定槽位写入值。
     ///
     /// # Safety
     ///
-    /// To maintain safety, the caller must ensure:
+    /// 调用方必须保证：
     ///
-    /// * The slot is empty.
-    /// * No concurrent access to the slot.
+    /// - 该槽位为空。
+    /// - 没有其它线程并发访问该槽位。
     pub(crate) unsafe fn write(&self, slot_index: usize, value: T) {
-        // Get the offset into the block
+        // 计算槽位在块内的偏移。
         let slot_offset = offset(slot_index);
 
         self.values[slot_offset].with_mut(|ptr| {
-            // Safety: the caller guarantees that there is no concurrent access to the slot
+            // Safety: 调用方保证没有其它线程并发访问该槽位。
             unsafe {
                 ptr::write(ptr, MaybeUninit::new(value));
             }
         });
 
-        // Release the value. After this point, the slot ref may no longer
-        // be used. It is possible for the receiver to free the memory at
-        // any point.
+        // # 发布槽位
+        //
+        // 设置 ready 位之后，接收端可以立即读取并最终回收块。因此发送端在这之后不能再
+        // 访问该槽位中的值。
         self.set_ready(slot_offset);
     }
 
-    /// Signal to the receiver that the sender half of the list is closed.
+    /// 通知接收端：链表发送半部已经关闭。
     pub(crate) unsafe fn tx_close(&self) {
+        // 关闭标记像 ready 槽位一样发布。接收端通过 `Acquire` 读取 `ready_slots` 后，
+        // 能观察到最后一个发送端丢弃前已经完成的发送。
         self.header.ready_slots.fetch_or(TX_CLOSED, Release);
     }
 
-    /// Resets the block to a blank state. This enables reusing blocks in the
-    /// channel.
+    /// 把块重置为空白状态，以便在通道中复用。
     ///
     /// # Safety
     ///
-    /// To maintain safety, the caller must ensure:
+    /// 调用方必须保证：
     ///
-    /// * All slots are empty.
-    /// * The caller holds a unique pointer to the block.
+    /// - 所有槽位都为空。
+    /// - 调用方持有指向该块的唯一指针。
     pub(crate) unsafe fn reclaim(&mut self) {
         self.header.start_index = 0;
         self.header.next = AtomicPtr::new(ptr::null_mut());
         self.header.ready_slots = AtomicUsize::new(0);
     }
 
-    /// Releases the block to the rx half for freeing.
+    /// 把块释放给接收半部，用于释放或复用。
     ///
-    /// This function is called by the tx half once it can be guaranteed that no
-    /// more senders will attempt to access the block.
+    /// 当发送半部确认不会再有发送端访问该块后调用此函数。
     ///
     /// # Safety
     ///
-    /// To maintain safety, the caller must ensure:
+    /// 调用方必须保证：
     ///
-    /// * The block will no longer be accessed by any sender.
+    /// - 该块不会再被任何发送端访问。
     pub(crate) unsafe fn tx_release(&self, tail_position: usize) {
-        // Track the observed tail_position. Any sender targeting a greater
-        // tail_position is guaranteed to not access this block.
+        // 记录观察到的 `tail_position`。目标位置更靠后的发送端一定不会再访问本块。
         self.header
             .observed_tail_position
             // Safety:
             //
-            // 1. The caller guarantees unique access to the block.
-            // 2. The `UnsafeCell` always gives us a valid pointer.
+            // 1. 调用方保证对该块的唯一访问权。
+            // 2. `UnsafeCell` 始终提供有效指针。
             .with_mut(|ptr| unsafe { *ptr = tail_position });
 
-        // Set the released bit, signalling to the receiver that it is safe to
-        // free the block's memory as soon as all slots **prior** to
-        // `observed_tail_position` have been filled.
+        // 设置 `RELEASED` 位，通知接收端在读游标越过 `observed_tail_position` 后可以回收。
         self.header.ready_slots.fetch_or(RELEASED, Release);
     }
 
-    /// Mark a slot as ready
+    /// 将槽位标记为可读。
+    ///
+    /// # 内存序
+    ///
+    /// `Release` 会在接收端用 `Acquire` 观察到该位之前发布槽位写入。
     fn set_ready(&self, slot: usize) {
         let mask = 1 << slot;
         self.header.ready_slots.fetch_or(mask, Release);
     }
 
-    /// Returns `true` when all slots have their `ready` bits set.
+    /// 所有槽位的 ready 位都置位时返回 `true`。
     ///
-    /// This indicates that the block is in its final state and will no longer
-    /// be mutated.
+    /// 这表示块已进入最终状态，不会再被发送端写入。
     pub(crate) fn is_final(&self) -> bool {
         self.header.ready_slots.load(Acquire) & READY_MASK == READY_MASK
     }
 
-    /// Returns the `observed_tail_position` value, if set
+    /// 如果本块已被发送端释放，返回当时观察到的 `tail_position`。
     pub(crate) fn observed_tail_position(&self) -> Option<usize> {
         if 0 == RELEASED & self.header.ready_slots.load(Acquire) {
             None
         } else {
+            // 上方已经以 `Acquire` 观察到 `RELEASED`，因此发送端写入的
+            // `observed_tail_position` 在这里可见。
             Some(
                 self.header
                     .observed_tail_position
@@ -289,7 +306,7 @@ impl<T> Block<T> {
         }
     }
 
-    /// Loads the next block
+    /// 按指定内存序加载下一个块指针。
     pub(crate) fn load_next(&self, ordering: Ordering) -> Option<NonNull<Block<T>>> {
         let ret = NonNull::new(self.header.next.load(ordering));
 
@@ -302,29 +319,29 @@ impl<T> Block<T> {
         ret
     }
 
-    /// Pushes `block` as the next block in the link.
+    /// 尝试把 `block` 作为当前块的后继块接入链表。
     ///
-    /// Returns Ok if successful, otherwise, a pointer to the next block in
-    /// the list is returned.
+    /// 成功时返回 `Ok(())`；失败时返回已经存在的后继块指针。
     ///
-    /// This requires that the next pointer is null.
+    /// 调用方期望当前块的 `next` 指针为空。
     ///
-    /// # Ordering
+    /// # 内存序
     ///
-    /// This performs a compare-and-swap on `next` using `AcqRel` ordering.
+    /// 函数会对 `next` 执行 compare-and-swap，成功路径通常使用 `AcqRel`。
     ///
     /// # Safety
     ///
-    /// To maintain safety, the caller must ensure:
+    /// 调用方必须保证：
     ///
-    /// * `block` is not freed until it has been removed from the list.
+    /// - `block` 从链表移除前不会被释放。
     pub(crate) unsafe fn try_push(
         &self,
         block: &mut NonNull<Block<T>>,
         success: Ordering,
         failure: Ordering,
     ) -> Result<(), NonNull<Block<T>>> {
-        // Safety: caller guarantees that `block` is valid.
+        // Safety: 调用方保证 `block` 有效，且尚未从其它链表可达；因此在发布前更新
+        // 起始索引是安全的。
         unsafe { block.as_mut() }.header.start_index =
             self.header.start_index.wrapping_add(BLOCK_CAP);
 
@@ -340,40 +357,30 @@ impl<T> Block<T> {
         }
     }
 
-    /// Grows the `Block` linked list by allocating and appending a new block.
+    /// 通过分配并追加新块来增长 `Block` 链表。
     ///
-    /// The next block in the linked list is returned. This may or may not be
-    /// the one allocated by the function call.
+    /// 返回链表中的下一个块；该块可能是本次调用分配的，也可能是其它线程抢先接入的。
     ///
-    /// # Implementation
+    /// # 实现说明
     ///
-    /// It is assumed that `self.next` is null. A new block is allocated with
-    /// `start_index` set to be the next block. A compare-and-swap is performed
-    /// with `AcqRel` memory ordering. If the compare-and-swap is successful, the
-    /// newly allocated block is released to other threads walking the block
-    /// linked list. If the compare-and-swap fails, the current thread acquires
-    /// the next block in the linked list, allowing the current thread to access
-    /// the slots.
+    /// 调用时假设 `self.next` 为空。新块会先按下一个块的 `start_index` 初始化，再用
+    /// `AcqRel` compare-and-swap 发布。成功时，新块对正在遍历链表的其它线程可见；
+    /// 失败时，当前线程以 `Acquire` 获取已经存在的后继块并继续遍历。
     pub(crate) fn grow(&self) -> NonNull<Block<T>> {
-        // Create the new block. It is assumed that the block will become the
-        // next one after `&self`. If this turns out to not be the case,
-        // `start_index` is updated accordingly.
+        // 创建候选新块。先假设它会成为 `self` 后继；如果之后接入更靠后的节点，
+        // `start_index` 会在 `try_push` 中调整。
         let new_block = Block::new(self.header.start_index + BLOCK_CAP);
 
         let mut new_block = unsafe { NonNull::new_unchecked(Box::into_raw(new_block)) };
 
-        // Attempt to store the block. The first compare-and-swap attempt is
-        // "unrolled" due to minor differences in logic
+        // 尝试存入新块。第一次 compare-and-swap 的逻辑略有不同，因此单独展开。
         //
-        // `AcqRel` is used as the ordering **only** when attempting the
-        // compare-and-swap on self.next.
+        // 只有尝试修改 `self.next` 的 compare-and-swap 使用 `AcqRel`。
         //
-        // If the compare-and-swap fails, then the actual value of the cell is
-        // returned from this function and accessed by the caller. Given this,
-        // the memory must be acquired.
+        // 如果 compare-and-swap 失败，实际后继指针会被返回并由调用方访问，因此失败路径
+        // 必须使用 `Acquire`。
         //
-        // `Release` ensures that the newly allocated block is available to
-        // other threads acquiring the next pointer.
+        // `Release` 保证其它线程以 `Acquire` 读取 `next` 时能看到新分配块的初始化内容。
         let next = NonNull::new(
             self.header
                 .next
@@ -384,23 +391,19 @@ impl<T> Block<T> {
         let next = match next {
             Some(next) => next,
             None => {
-                // The compare-and-swap succeeded and the newly allocated block
-                // is successfully pushed.
+                // compare-and-swap 成功，新分配块已经接入链表。
                 return new_block;
             }
         };
 
-        // There already is a next block in the linked list. The newly allocated
-        // block could be dropped and the discovered next block returned;
-        // however, that would be wasteful. Instead, the linked list is walked
-        // by repeatedly attempting to compare-and-swap the pointer into the
-        // `next` register until the compare-and-swap succeed.
+        // 链表中已经存在后继块。直接丢弃新分配块并返回已发现后继块虽然可行，但会浪费
+        // 分配；这里继续沿链表向后走，反复尝试把候选块接到某个空 `next` 上。
         //
-        // Care is taken to update new_block's start_index field as appropriate.
+        // 每次尝试前都会按目标位置更新 `new_block.start_index`。
 
         let mut curr = next;
 
-        // TODO: Should this iteration be capped?
+        // TODO: 是否需要限制这里的遍历次数？
         loop {
             let actual = unsafe { curr.as_ref().try_push(&mut new_block, AcqRel, Acquire) };
 
@@ -416,25 +419,25 @@ impl<T> Block<T> {
     }
 }
 
-/// Returns `true` if the specified slot has a value ready to be consumed.
+/// 指定槽位已有可消费值时返回 `true`。
 fn is_ready(bits: usize, slot: usize) -> bool {
     let mask = 1 << slot;
     mask == mask & bits
 }
 
-/// Returns `true` if the closed flag has been set.
+/// 发送端关闭标记已置位时返回 `true`。
 fn is_tx_closed(bits: usize) -> bool {
     TX_CLOSED == bits & TX_CLOSED
 }
 
 impl<T> Values<T> {
-    /// Initialize a `Values` struct from a pointer.
+    /// 从指针位置初始化 `Values`。
     ///
     /// # Safety
     ///
-    /// The raw pointer must be valid for writing a `Values<T>`.
+    /// 裸指针必须可用于写入一个 `Values<T>`。
     unsafe fn initialize(_value: NonNull<Values<T>>) {
-        // When fuzzing, `UnsafeCell` needs to be initialized.
+        // loom/fuzz 路径需要显式初始化每个 `UnsafeCell`。
         if_loom! {
             let p = _value.as_ptr() as *mut UnsafeCell<MaybeUninit<T>>;
             for i in 0..BLOCK_CAP {

@@ -1,6 +1,6 @@
 //! 阻塞线程池（BlockingPool）
 //!
-//! 为 `spawn_blocking` 提供专用的线程池，将阻塞操作从异步运行时线程中隔离出去。
+//! 为 `spawn_blocking` 提供专用线程池，将阻塞操作从异步 worker 中隔离出去。
 //!
 //! # 架构
 //!
@@ -23,6 +23,12 @@
 //!
 //! - NonMandatory：普通阻塞任务，关闭时可以被丢弃
 //! - Mandatory：必须执行的任务（如文件系统操作），关闭时仍会执行
+//!
+//! # 关闭语义
+//!
+//! shutdown 会先关闭队列并唤醒所有空闲线程。已经开始运行的阻塞任务不会被强制中断；
+//! 尚在队列里的普通任务会被取消，mandatory 任务仍会被取出执行。`shutdown_timeout`
+//! 只限制等待 worker 退出的时间，不改变已经运行中的操作。
 
 use crate::loom::sync::{Arc, Condvar, Mutex};
 use crate::loom::thread;
@@ -40,28 +46,39 @@ use std::io;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-/// 阻塞线程池（对外接口）
+/// 阻塞线程池的拥有者。
+///
+/// `Runtime` 持有这个类型，用它创建 [`Spawner`] 并在 runtime 关闭时等待阻塞线程退出。
 pub(crate) struct BlockingPool {
-    /// 任务提交器（可克隆，跨线程共享）
+    /// 任务提交器；内部通过 `Arc<Inner>` 共享线程池状态，可以被 runtime handle 克隆使用。
     spawner: Spawner,
-    /// 关闭信号接收端（等待所有线程退出）
+
+    /// 关闭信号接收端；当所有 worker 持有的 sender 都 drop 后，它会被唤醒。
     shutdown_rx: shutdown::Receiver,
 }
 
-/// 阻塞任务提交器（可克隆，通过 Arc<Inner> 共享状态）
+/// 阻塞任务提交器。
+///
+/// 所有 `spawn_blocking` 调用最终都会进入这里，把任务放入共享队列并决定唤醒空闲线程
+/// 还是创建新线程。
 #[derive(Clone)]
 pub(crate) struct Spawner {
     inner: Arc<Inner>,
 }
 
-/// 线程池指标（原子计数器，无锁读取）
+/// 阻塞线程池指标。
+///
+/// 这些指标是观测用计数器，不参与线程池正确性判断；线程池状态机仍以 `Shared`
+/// 锁内状态和 condvar 协议为准，因此这里使用宽松的 metric atomics。
 #[derive(Default)]
 pub(crate) struct SpawnerMetrics {
-    /// 当前活跃线程数
+    /// 当前存活 worker 线程数。
     num_threads: MetricAtomicUsize,
-    /// 当前空闲线程数
+
+    /// 当前处于空闲等待状态的 worker 线程数。
     num_idle_threads: MetricAtomicUsize,
-    /// 当前队列深度（待执行任务数）
+
+    /// 当前队列深度，也就是尚未被 worker 取走的任务数。
     queue_depth: MetricAtomicUsize,
 }
 
@@ -105,12 +122,15 @@ impl SpawnerMetrics {
     }
 }
 
-/// 线程池内部共享状态（通过 Arc 在所有 Spawner 之间共享）
+/// 线程池内部共享状态。
+///
+/// `Inner` 通过 `Arc` 被所有 [`Spawner`] 和 worker 线程共享。需要互斥访问的状态放在
+/// [`Shared`] 中，线程创建配置和指标则保存在锁外。
 struct Inner {
-    /// 需要互斥保护的状态（任务队列、线程句柄等）
+    /// 需要互斥保护的状态：任务队列、shutdown 标志、worker 句柄和唤醒计数。
     shared: Mutex<Shared>,
 
-    /// 条件变量：用于唤醒空闲线程（有新任务时调用 notify_one）
+    /// 条件变量，用于在新任务到来或 shutdown 时唤醒空闲 worker。
     condvar: Condvar,
 
     /// 线程名称生成函数（每个线程调用一次）
@@ -131,24 +151,29 @@ struct Inner {
     /// 空闲线程的存活时间（超时后线程自动退出，默认 10s）
     keep_alive: Duration,
 
-    /// 线程池指标（无锁读取）
+    /// 线程池指标；读取不需要拿 `shared` 锁。
     metrics: SpawnerMetrics,
 }
 
-/// 由互斥锁保护的共享状态
+/// 由 `Inner::shared` 互斥锁保护的状态。
 struct Shared {
     /// 待执行的阻塞任务队列（FIFO）
     queue: VecDeque<Task>,
 
     /// 待处理的唤醒通知计数。
-    /// 线程库可能产生虚假唤醒，此计数器用于区分真实唤醒和虚假唤醒。
-    /// spawn_task 时递增，线程被真实唤醒时递减。
+    ///
+    /// condvar 可能产生虚假唤醒，因此 `notify_one` 本身不足以说明有任务可取。
+    /// `spawn_task` 唤醒空闲线程时递增此计数；worker 醒来后只有看到非零值才认为
+    /// 这是真实唤醒，并递减后进入 BUSY 状态。
     num_notify: u32,
 
-    /// 线程池是否正在关闭
+    /// 线程池是否正在关闭。
     shutdown: bool,
 
-    /// 关闭信号发送端（drop 时触发关闭）
+    /// 关闭信号发送端。
+    ///
+    /// 每个 worker 创建时会克隆一份 sender；shutdown 时这里置空，worker 退出时 drop
+    /// 自己持有的 sender，最后一个 sender drop 后唤醒 `shutdown_rx`。
     shutdown_tx: Option<shutdown::Sender>,
 
     /// 最后一个超时退出的线程的 JoinHandle。
@@ -156,23 +181,27 @@ struct Shared {
     /// 确保线程资源被正确回收。
     last_exiting_thread: Option<thread::JoinHandle<()>>,
 
-    /// 所有活跃线程的 JoinHandle（线程 ID → JoinHandle）。
+    /// 所有活跃线程的 `JoinHandle`（线程 ID -> JoinHandle）。
     /// 关闭时由调用 shutdown 的线程负责 join 所有线程。
     worker_threads: HashMap<usize, thread::JoinHandle<()>>,
 
-    /// 线程 ID 计数器（用于 loom 测试中保证一致的遍历顺序）
+    /// 线程 ID 计数器；loom 测试中也用它保证 join 顺序可重复。
     worker_thread_index: usize,
 }
 
-/// 阻塞任务包装器（包含任务句柄和优先级）
+/// 阻塞队列中的任务条目。
 pub(crate) struct Task {
-    /// 任务句柄（UnownedTask，持有两个引用计数）
+    /// 任务句柄。
+    ///
+    /// 阻塞任务不进入 runtime 的 `OwnedTasks` 集合，而是作为 `UnownedTask` 由阻塞队列
+    /// 和对应 `JoinHandle` 管理生命周期。
     task: task::UnownedTask<BlockingSchedule>,
-    /// 任务优先级：Mandatory 表示关闭时仍需执行，NonMandatory 表示可以丢弃
+
+    /// 任务优先级；shutdown 时根据它决定取消还是继续执行。
     mandatory: Mandatory,
 }
 
-/// 任务优先级
+/// shutdown 阶段的任务处理策略。
 #[derive(PartialEq, Eq)]
 pub(crate) enum Mandatory {
     /// 必须执行（如文件系统操作），关闭时仍会运行
@@ -183,10 +212,10 @@ pub(crate) enum Mandatory {
 }
 
 pub(crate) enum SpawnError {
-    /// Pool is shutting down and the task was not scheduled
+    /// 线程池正在关闭，任务没有被调度。
     ShuttingDown,
-    /// There are no worker threads available to take the task
-    /// and the OS failed to spawn a new one
+
+    /// 没有可用 worker 能取走任务，并且 OS 拒绝创建新线程。
     NoThreads(io::Error),
 }
 
@@ -202,14 +231,20 @@ impl From<SpawnError> for io::Error {
 }
 
 impl Task {
+    /// 创建一个阻塞队列任务条目。
     pub(crate) fn new(task: task::UnownedTask<BlockingSchedule>, mandatory: Mandatory) -> Task {
         Task { task, mandatory }
     }
 
+    /// 在线程池 worker 上运行任务。
     fn run(self) {
         self.task.run();
     }
 
+    /// shutdown 阶段处理队列中尚未开始的任务。
+    ///
+    /// 普通 `spawn_blocking` 任务会被取消；mandatory 任务通常对应运行时内部必须完成的
+    /// blocking 操作，因此即使 runtime 已经进入关闭阶段，也会继续执行一次。
     fn shutdown_or_run_if_mandatory(self) {
         match self.mandatory {
             Mandatory::NonMandatory => self.task.shutdown(),
@@ -241,10 +276,10 @@ cfg_fs! {
         all(loom, not(test)), // the function is covered by loom tests
         test
     ), allow(dead_code))]
-    /// Runs the provided function on an executor dedicated to blocking
-    /// operations. Tasks will be scheduled as mandatory, meaning they are
-    /// guaranteed to run unless a shutdown is already taking place. In case a
-    /// shutdown is already taking place, `None` will be returned.
+    /// 在阻塞线程池中执行必须完成的阻塞操作。
+    ///
+    /// 这种任务在 shutdown 后清空队列时仍会运行；但如果提交时线程池已经开始关闭，
+    /// 则不会再入队，并返回 `None`。
     pub(crate) fn spawn_mandatory_blocking<F, R>(func: F) -> Option<JoinHandle<R>>
     where
         F: FnOnce() -> R + Send + 'static,
@@ -258,6 +293,9 @@ cfg_fs! {
 // ===== impl BlockingPool =====
 
 impl BlockingPool {
+    /// 创建阻塞线程池。
+    ///
+    /// 此时不会立即创建 worker 线程；线程按需创建，直到达到 `thread_cap`。
     pub(crate) fn new(builder: &Builder, thread_cap: usize) -> BlockingPool {
         let (shutdown_tx, shutdown_rx) = shutdown::channel();
         let keep_alive = builder.keep_alive.unwrap_or(KEEP_ALIVE);
@@ -288,24 +326,32 @@ impl BlockingPool {
         }
     }
 
+    /// 返回可克隆的阻塞任务提交器。
     pub(crate) fn spawner(&self) -> &Spawner {
         &self.spawner
     }
 
+    /// 关闭阻塞线程池并等待 worker 退出。
+    ///
+    /// 该函数允许被显式 shutdown 和 `Drop` 重复调用。首次调用会设置 shutdown 标志、
+    /// 丢弃池内 sender、唤醒所有空闲 worker，并把 worker join handle 从共享状态中
+    /// 移交给当前线程。若 `timeout` 到期，函数返回时可能仍有已经开始运行的阻塞任务。
     pub(crate) fn shutdown(&mut self, timeout: Option<Duration>) {
         let mut shared = self.spawner.inner.shared.lock();
 
-        // The function can be called multiple times. First, by explicitly
-        // calling `shutdown` then by the drop handler calling `shutdown`. This
-        // prevents shutting down twice.
+        // 显式 shutdown 后 `Drop` 仍会再次调用这里；shutdown 标志保证关闭流程只执行一次。
         if shared.shutdown {
             return;
         }
 
+        // 关闭队列并释放池内 sender。worker 自己持有的 sender 会在各自线程退出时 drop；
+        // 最后一个 sender drop 后，`shutdown_rx` 才会完成。
         shared.shutdown = true;
         shared.shutdown_tx = None;
         self.spawner.inner.condvar.notify_all();
 
+        // 当前线程接管所有 join handle。这样 worker 退出路径只负责更新计数和丢 sender，
+        // 不会在 shared 锁内 join 其他 worker。
         let last_exited_thread = std::mem::take(&mut shared.last_exiting_thread);
         let workers = std::mem::take(&mut shared.worker_threads);
 
@@ -314,8 +360,7 @@ impl BlockingPool {
         if self.shutdown_rx.wait(timeout) {
             let _ = last_exited_thread.map(thread::JoinHandle::join);
 
-            // Loom requires that execution be deterministic, so sort by thread ID before joining.
-            // (HashMaps use a randomly-seeded hash function, so the order is nondeterministic)
+            // Loom 要求执行顺序可重复；HashMap 遍历顺序带随机种子，因此 join 前按 ID 排序。
             #[cfg(loom)]
             let workers: Vec<(usize, thread::JoinHandle<()>)> = {
                 let mut workers: Vec<_> = workers.into_iter().collect();
@@ -374,7 +419,7 @@ impl Spawner {
 
         match spawn_result {
             Ok(()) => join_handle,
-            // Compat: do not panic here, return the join_handle even though it will never resolve
+            // 兼容旧行为：关闭中提交普通阻塞任务时不 panic，而是返回一个永远不会完成的 handle。
             Err(SpawnError::ShuttingDown) => join_handle,
             Err(SpawnError::NoThreads(e)) => {
                 panic!("OS can't spawn worker thread: {e}")
@@ -418,12 +463,15 @@ impl Spawner {
         }
     }
 
-    /// 提交阻塞任务的内部实现（被 spawn_blocking 和 spawn_mandatory_blocking 共用）。
+    /// 提交阻塞任务的内部实现。
     ///
     /// 步骤：
     ///   1. 分配任务 ID，将闭包包装为 BlockingTask（Future）
     ///   2. 创建 UnownedTask（持有两个引用计数）和 JoinHandle
     ///   3. 调用 spawn_task 将任务推入队列并唤醒/创建线程
+    ///
+    /// `JoinHandle` 会始终返回给调用方；即使调度失败，调用方也能通过返回的 handle
+    /// 观察到兼容旧行为的结果。
     #[track_caller]
     pub(crate) fn spawn_blocking_inner<F, R>(
         &self,
@@ -440,6 +488,8 @@ impl Spawner {
         let fut =
             blocking_task::<F, BlockingTask<F>>(BlockingTask::new(func), spawn_meta, id.as_u64());
 
+        // 阻塞任务不归 runtime 的 owned task 集合管理，因此这里创建 unowned task。
+        // `BlockingSchedule` 只负责完成回调和 test-util 时钟恢复，不负责重新调度。
         let (task, handle) = task::unowned(
             fut,
             BlockingSchedule::new(rt),
@@ -462,12 +512,11 @@ impl Spawner {
         let mut shared = self.inner.shared.lock();
 
         if shared.shutdown {
-            // Shutdown the task: it's fine to shutdown this task (even if
-            // mandatory) because it was scheduled after the shutdown of the
-            // runtime began.
+            // 任务是在 runtime 开始 shutdown 之后才提交的，即使是 mandatory 也不能再入队；
+            // 直接 shutdown 该 task，让 JoinHandle 进入相应完成状态。
             task.task.shutdown();
 
-            // no need to even push this task; it would never get picked up
+            // 无需入队；shutdown 阶段不会再有 worker 为新任务负责。
             return Err(SpawnError::ShuttingDown);
         }
 
@@ -475,10 +524,10 @@ impl Spawner {
         self.inner.metrics.inc_queue_depth();
 
         if self.inner.metrics.num_idle_threads() == 0 {
-            // No threads are able to process the task.
+            // 当前没有空闲线程能立即取任务。
 
             if self.inner.metrics.num_threads() == self.inner.thread_cap {
-                // At max number of threads
+                // 已达线程上限，任务留在队列中，等待忙碌 worker 完成当前任务后继续取。
             } else {
                 assert!(shared.shutdown_tx.is_some());
                 let shutdown_tx = shared.shutdown_tx.clone();
@@ -496,24 +545,19 @@ impl Spawner {
                             if is_temporary_os_thread_error(e)
                                 && self.inner.metrics.num_threads() > 0 =>
                         {
-                            // OS temporarily failed to spawn a new thread.
-                            // The task will be picked up eventually by a currently
-                            // busy thread.
+                            // OS 临时拒绝创建新线程，但池中已有 worker。任务保留在队列中，
+                            // 后续会被现有忙碌 worker 取走。
                         }
                         Err(e) => {
-                            // The OS refused to spawn the thread and there is no thread
-                            // to pick up the task that has just been pushed to the queue.
+                            // OS 拒绝创建线程，且当前没有任何 worker 能最终取走刚入队的任务。
                             return Err(SpawnError::NoThreads(e));
                         }
                     }
                 }
             }
         } else {
-            // Notify an idle worker thread. The notification counter
-            // is used to count the needed amount of notifications
-            // exactly. Thread libraries may generate spurious
-            // wakeups, this counter is used to keep us in a
-            // consistent state.
+            // 唤醒一个空闲 worker。先把 metric 中的 idle 计数扣掉，并用 `num_notify`
+            // 记录一次真实通知；worker 醒来后消费该计数，避免把虚假唤醒当成新任务。
             self.inner.metrics.dec_num_idle_threads();
             shared.num_notify += 1;
             self.inner.condvar.notify_one();
@@ -537,7 +581,8 @@ impl Spawner {
         let rt = rt.clone();
 
         builder.spawn(move || {
-            // Only the reference should be moved into the closure
+            // worker 线程进入 runtime 上下文后运行阻塞池主循环。`shutdown_tx` 被移动进线程，
+            // 线程退出时 drop，用于通知 `BlockingPool::shutdown`。
             let _enter = rt.enter();
             rt.inner.blocking_spawner().inner.run(id);
             drop(shutdown_tx);
@@ -561,7 +606,10 @@ cfg_unstable_metrics! {
     }
 }
 
-// Tells whether the error when spawning a thread is temporary.
+/// 判断 OS 创建线程失败是否属于临时资源不足。
+///
+/// `WouldBlock` 通常表示系统暂时无法创建线程；若池中已有 worker，可以让任务留在队列里
+/// 等现有 worker 后续处理。
 #[inline]
 fn is_temporary_os_thread_error(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::WouldBlock)
@@ -587,13 +635,15 @@ impl Inner {
 
         let mut shared = self.shared.lock();
         let mut join_on_thread = None;
-        // is this thread currently counted in `num_idle_threads`?
+        // 当前线程是否已经计入 `num_idle_threads`。线程退出时要根据这个标志决定是否扣减，
+        // 防止真实唤醒路径和超时/关闭路径重复维护 idle 计数。
         let mut is_counted_idle;
 
         'main: loop {
             // BUSY
             while let Some(task) = shared.queue.pop_front() {
                 self.metrics.dec_queue_depth();
+                // 运行用户闭包期间不能持有 shared 锁，否则其他 spawn/shutdown 会被阻塞。
                 drop(shared);
                 task.run();
 
@@ -602,7 +652,7 @@ impl Inner {
 
             // IDLE
             self.metrics.inc_num_idle_threads();
-            // mark this thread as currently counted in `num_idle_threads`.
+            // 标记当前线程已经计入 `num_idle_threads`。
             is_counted_idle = true;
 
             while !shared.shutdown {
@@ -612,33 +662,31 @@ impl Inner {
                 let timeout_result = lock_result.1;
 
                 if shared.num_notify != 0 {
-                    // We have received a legitimate wakeup,
-                    // acknowledge it by decrementing the counter
-                    // and transition to the BUSY state.
+                    // 收到真实通知：消费一份通知计数并回到 BUSY 状态。
                     shared.num_notify -= 1;
-                    // since this is a legitimate wakeup,
-                    // the `Spawner::spawn_task` has already decremented `num_idle_threads`.
+                    // `Spawner::spawn_task` 在发送真实通知前已经扣减了 idle metric，
+                    // 因此这里不能在退出时再次扣减。
                     is_counted_idle = false;
                     break;
                 }
 
-                // Even if the condvar "timed out", if the pool is entering the
-                // shutdown phase, we want to perform the cleanup logic.
+                // 即使 condvar 返回 timed out，也要先检查 shutdown；若 shutdown 已开始，
+                // 当前线程必须走 shutdown 清理，而不是按 keep_alive 超时自行退出。
                 if !shared.shutdown && timeout_result.timed_out() {
-                    // We'll join the prior timed-out thread's JoinHandle after dropping the lock.
-                    // This isn't done when shutting down, because the thread calling shutdown will
-                    // handle joining everything.
+                    // keep_alive 超时退出。当前线程从 worker_threads 移除自己的 JoinHandle，
+                    // 并在释放锁后 join 上一个同样超时退出的线程，避免线程资源长期堆积。
+                    // shutdown 路径不做这件事，因为调用 shutdown 的线程会接管所有 join。
                     let my_handle = shared.worker_threads.remove(&worker_thread_id);
                     join_on_thread = std::mem::replace(&mut shared.last_exiting_thread, my_handle);
 
                     break 'main;
                 }
 
-                // Spurious wakeup detected, go back to sleep.
+                // 虚假唤醒：没有通知计数，也没有 shutdown/timeout，继续等待。
             }
 
             if shared.shutdown {
-                // Drain the queue
+                // shutdown 阶段清空队列。普通任务取消，mandatory 任务继续执行。
                 while let Some(task) = shared.queue.pop_front() {
                     self.metrics.dec_queue_depth();
                     drop(shared);
@@ -652,14 +700,11 @@ impl Inner {
             }
         }
 
-        // Thread exit
+        // 线程退出：更新线程数和 idle 计数。
         self.metrics.dec_num_threads();
 
-        // Is this thread currently counted in `num_idle_threads`?
         if is_counted_idle {
-            // `num_idle_threads` should now be tracked exactly, panic
-            // with a descriptive message if it is not the
-            // case.
+            // `num_idle_threads` 必须精确维护；若这里下溢，说明唤醒/退出路径重复扣减。
             let prev_idle = self.metrics.dec_num_idle_threads();
             assert_ne!(
                 prev_idle, 0,
@@ -668,6 +713,8 @@ impl Inner {
         }
 
         if shared.shutdown && self.metrics.num_threads() == 0 {
+            // 最后一个 worker 退出时再发一次通知，保持 condvar 等待路径能观察到 shutdown
+            // 后的最终状态；真正的 shutdown 完成信号由 sender drop 触发。
             self.condvar.notify_one();
         }
 

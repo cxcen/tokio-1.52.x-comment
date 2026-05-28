@@ -15,7 +15,15 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::task::Poll::{Pending, Ready};
 use std::task::{ready, Context, Poll};
 
-/// Channel sender.
+/// # 通用 mpsc 核心
+///
+/// `chan` 把容量控制和消息链表组合起来，供有界与无界通道共享：
+///
+/// - `list` 负责 FIFO 消息存储与关闭哨兵。
+/// - `Semaphore` 抽象负责容量/待处理消息计数。
+/// - `rx_waker` 是唯一接收端的唤醒点，发送、关闭和 permit 释放都会经过它。
+///
+/// 通道发送端。
 pub(crate) struct Tx<T, S> {
     inner: Arc<Chan<T, S>>,
 }
@@ -26,7 +34,7 @@ impl<T, S: fmt::Debug> fmt::Debug for Tx<T, S> {
     }
 }
 
-/// Channel receiver.
+/// 通道接收端。
 pub(crate) struct Rx<T, S: Semaphore> {
     inner: Arc<Chan<T, S>>,
 }
@@ -38,39 +46,54 @@ impl<T, S: Semaphore + fmt::Debug> fmt::Debug for Rx<T, S> {
 }
 
 pub(crate) trait Semaphore {
+    /// 是否没有待接收消息，也没有已预约但尚未使用的 permit。
     fn is_idle(&self) -> bool;
 
+    /// 向通道归还一个容量或计数单位。
     fn add_permit(&self);
 
+    /// 批量接收后向通道归还多个容量或计数单位。
     fn add_permits(&self, n: usize);
 
+    /// 关闭由接收端驱动的容量或计数状态。
     fn close(&self);
 
+    /// 接收端是否已经关闭通道。
     fn is_closed(&self) -> bool;
 }
 
 pub(super) struct Chan<T, S> {
-    /// Handle to the push half of the lock-free list.
+    /// 无锁链表的发送半部，用于追加消息槽位。
     tx: CachePadded<list::Tx<T>>,
 
-    /// Receiver waker. Notified when a value is pushed into the channel.
+    /// 接收端 waker。发送端写入值后通过它唤醒唯一接收端。
     rx_waker: CachePadded<AtomicWaker>,
 
-    /// Notifies all tasks listening for the receiver being dropped.
+    /// 通知所有等待接收端关闭的发送任务。
     notify_rx_closed: Notify,
 
-    /// Coordinates access to channel's capacity.
+    /// 协调通道容量或消息计数。
+    ///
+    /// # 实现说明
+    ///
+    /// - 有界通道中，permit 数量就是剩余缓冲容量。
+    /// - 无界通道中，高位记录待接收消息数，最低位记录接收端关闭。
     semaphore: S,
 
-    /// Tracks the number of outstanding sender handles.
+    /// 当前存活的强发送端数量。
     ///
-    /// When this drops to zero, the send half of the channel is closed.
+    /// 计数降为 `0` 时，发送半部关闭并向链表写入关闭标记。
     tx_count: AtomicUsize,
 
-    /// Tracks the number of outstanding weak sender handles.
+    /// 当前存活的弱发送端数量。
     tx_weak_count: AtomicUsize,
 
-    /// Only accessed by `Rx` handle.
+    /// 仅由 `Rx` 访问的接收端私有字段。
+    ///
+    /// # Safety
+    ///
+    /// `mpsc` 只有一个接收端，因此 `Rx` 持有这些字段的独占逻辑访问权。`UnsafeCell`
+    /// 只用于在共享的 `Arc<Chan<_, _>>` 内保存这些接收端私有状态。
     rx_fields: UnsafeCell<RxFields<T>>,
 }
 
@@ -89,12 +112,12 @@ where
     }
 }
 
-/// Fields only accessed by `Rx` handle.
+/// 仅由 `Rx` 访问的字段集合。
 struct RxFields<T> {
-    /// Channel receiver. This field is only accessed by the `Receiver` type.
+    /// 链表接收半部，仅由 `Receiver` 类型访问。
     list: list::Rx<T>,
 
-    /// `true` if `Rx::close` is called.
+    /// `Rx::close` 是否已经被调用。
     rx_closed: bool,
 }
 
@@ -107,7 +130,11 @@ impl<T> fmt::Debug for RxFields<T> {
     }
 }
 
+// Safety: `T: Send` 允许值跨线程移动。`S` 由目标 trait 约束：移动通道需要
+// `Send`，共享引用需要 `Sync`；接收端私有字段受“唯一接收端”不变量保护。
 unsafe impl<T: Send, S: Send> Send for Chan<T, S> {}
+// Safety: 共享访问只能触达原子字段、`Notify`、链表发送半部和 `S: Sync`；
+// 可变接收状态只能通过唯一 `Rx` 触达。
 unsafe impl<T: Send, S: Sync> Sync for Chan<T, S> {}
 impl<T, S> panic::RefUnwindSafe for Chan<T, S> {}
 impl<T, S> panic::UnwindSafe for Chan<T, S> {}
@@ -131,7 +158,7 @@ pub(crate) fn channel<T, S: Semaphore>(semaphore: S) -> (Tx<T, S>, Rx<T, S>) {
     (Tx::new(chan.clone()), Rx::new(chan))
 }
 
-// ===== impl Tx =====
+    // ===== `Tx` 实现 =====
 
 impl<T, S> Tx<T, S> {
     fn new(chan: Arc<Chan<T, S>>) -> Tx<T, S> {
@@ -152,13 +179,18 @@ impl<T, S> Tx<T, S> {
         self.inner.clone()
     }
 
-    // Returns the upgraded channel or None if the upgrade failed.
+    /// 尝试把弱发送端升级为强发送端。
+    ///
+    /// # 实现说明
+    ///
+    /// 弱发送端会与最后一个强发送端的 `drop` 竞争。这里的 compare-exchange 只会在
+    /// `tx_count` 非零时递增计数，因此已经关闭的通道不会被重新打开。
     pub(super) fn upgrade(chan: Arc<Chan<T, S>>) -> Option<Self> {
         let mut tx_count = chan.tx_count.load(Acquire);
 
         loop {
             if tx_count == 0 {
-                // channel is closed
+                // 通道已关闭，不能再从弱发送端恢复强发送端。
                 return None;
             }
 
@@ -176,17 +208,17 @@ impl<T, S> Tx<T, S> {
         &self.inner.semaphore
     }
 
-    /// Send a message and notify the receiver.
+    /// 发送消息并唤醒接收端。
     pub(crate) fn send(&self, value: T) {
         self.inner.send(value);
     }
 
-    /// Wake the receive half
+    /// 唤醒接收半部。
     pub(crate) fn wake_rx(&self) {
         self.inner.rx_waker.wake();
     }
 
-    /// Returns `true` if senders belong to the same channel.
+    /// 判断两个发送端是否属于同一个通道。
     pub(crate) fn same_channel(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
@@ -198,9 +230,10 @@ impl<T, S: Semaphore> Tx<T, S> {
     }
 
     pub(crate) async fn closed(&self) {
-        // In order to avoid a race condition, we first request a notification,
-        // **then** check whether the semaphore is closed. If the semaphore is
-        // closed the notification request is dropped.
+        // # 关闭竞态
+        //
+        // 先注册通知、再检查关闭位，可以覆盖接收端刚好在两步之间关闭的情况，避免发送端
+        // 永久等待一个已经发生过的关闭事件。
         let notified = self.inner.notify_rx_closed.notified();
 
         if self.inner.semaphore.is_closed() {
@@ -212,8 +245,8 @@ impl<T, S: Semaphore> Tx<T, S> {
 
 impl<T, S> Clone for Tx<T, S> {
     fn clone(&self) -> Tx<T, S> {
-        // Using a Relaxed ordering here is sufficient as the caller holds a
-        // strong ref to `self`, preventing a concurrent decrement to zero.
+        // 调用方持有 `self` 的强引用，因此计数不可能并发降到 `0`；这里使用
+        // `Relaxed` 只做引用计数递增即可。
         self.inner.tx_count.fetch_add(1, Relaxed);
 
         Tx {
@@ -228,15 +261,18 @@ impl<T, S> Drop for Tx<T, S> {
             return;
         }
 
-        // Close the list, which sends a `Close` message
+        // # 发送端关闭
+        //
+        // 最后一个强发送端关闭链表，并在链表尾部写入合成的 `Closed` 标记。接收端因此
+        // 仍然按 FIFO 顺序先读完已发送消息，再观察到 `None`。
         self.inner.tx.close();
 
-        // Notify the receiver
+        // 唤醒接收端，使其能观察到消息或关闭标记。
         self.wake_rx();
     }
 }
 
-// ===== impl Rx =====
+// ===== `Rx` 实现 =====
 
 impl<T, S: Semaphore> Rx<T, S> {
     fn new(chan: Arc<Chan<T, S>>) -> Rx<T, S> {
@@ -254,20 +290,22 @@ impl<T, S: Semaphore> Rx<T, S> {
             rx_fields.rx_closed = true;
         });
 
+        // # 接收端关闭
+        //
+        // 关闭容量结构会让新的发送/预约失败；通知等待关闭的发送端后，接收端仍可以继续
+        // drain 已经缓冲或已经预约的消息。
         self.inner.semaphore.close();
         self.inner.notify_rx_closed.notify_waiters();
     }
 
     pub(crate) fn is_closed(&self) -> bool {
-        // There two internal states that can represent a closed channel
+        // # 关闭状态
         //
-        //  1. When `close` is called.
-        //  In this case, the inner semaphore will be closed.
+        // 有两种内部状态都表示通道已关闭：
         //
-        //  2. When all senders are dropped.
-        //  In this case, the semaphore remains unclosed, and the `index` in the list won't
-        //  reach the tail position. It is necessary to check the list if the last block is
-        //  `closed`.
+        // - 接收端调用 `close`：内部 semaphore 被关闭，新的发送/预约会失败。
+        // - 所有发送端都被丢弃：semaphore 仍可能是打开的，但链表尾部会包含发送端写入的
+        //   `Closed` 标记；这里用强发送端计数快速识别这条路径。
         self.inner.semaphore.is_closed() || self.inner.tx_count.load(Acquire) == 0
     }
 
@@ -285,13 +323,20 @@ impl<T, S: Semaphore> Rx<T, S> {
         })
     }
 
-    /// Receive the next value
+    /// 接收下一个值。
+    ///
+    /// # 状态机
+    ///
+    /// 1. 先乐观读取链表，命中消息就归还一个 permit 并返回。
+    /// 2. 如果读到发送端关闭标记，说明所有已发送消息已经可见，返回 `None`。
+    /// 3. 如果暂时为空，注册接收端 waker 后再次检查，覆盖发送与注册之间的竞态。
+    /// 4. 接收端主动关闭且容量/计数已归零时，完成 drain 并返回 `None`。
     pub(crate) fn recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<T>> {
         use super::block::Read;
 
         ready!(crate::trace::trace_leaf(cx));
 
-        // Keep track of task budget
+        // 记录协作式调度预算，避免接收循环长期占用执行权。
         let coop = ready!(crate::task::coop::poll_proceed(cx));
 
         self.inner.rx_fields.with_mut(|rx_fields_ptr| {
@@ -306,15 +351,14 @@ impl<T, S: Semaphore> Rx<T, S> {
                             return Ready(Some(value));
                         }
                         Some(Read::Closed) => {
-                            // A channel is closed when all tx handles are
-                            // dropped. Dropping a tx handle releases memory,
-                            // which ensures that if dropping the tx handle is
-                            // visible, then all messages sent are also visible.
+                            // 所有发送端丢弃时，通道才会写入 `Closed` 标记。发送端
+                            // drop 的释放语义保证：如果接收端已经看见关闭标记，那么关闭前
+                            // 已发送的消息也已经可见。
                             debug_assert!(self.inner.semaphore.is_idle());
                             coop.made_progress();
                             return Ready(None);
                         }
-                        None => {} // fall through
+                        None => {} // 继续注册 waker 并再次检查。
                     }
                 };
             }
@@ -323,9 +367,8 @@ impl<T, S: Semaphore> Rx<T, S> {
 
             self.inner.rx_waker.register_by_ref(cx.waker());
 
-            // It is possible that a value was pushed between attempting to read
-            // and registering the task, so we have to check the channel a
-            // second time here.
+            // 值可能在第一次读取失败和 waker 注册之间被写入；注册后必须再次检查，避免
+            // 丢失唤醒。
             try_recv!();
 
             if rx_fields.rx_closed && self.inner.semaphore.is_idle() {
@@ -337,10 +380,15 @@ impl<T, S: Semaphore> Rx<T, S> {
         })
     }
 
-    /// Receives up to `limit` values into `buffer`
+    /// 最多接收 `limit` 个值并追加到 `buffer`。
     ///
-    /// For `limit > 0`, receives up to limit values into `buffer`.
-    /// For `limit == 0`, immediately returns Ready(0).
+    /// - `limit > 0`：尽量接收不超过 `limit` 个值。
+    /// - `limit == 0`：立即返回 `Ready(0)`。
+    ///
+    /// # 批量接收
+    ///
+    /// 与 `recv` 使用同一套状态机，但会先累计本轮成功读取的数量，再一次性归还 permit。
+    /// 这样可以减少 semaphore 唤醒和原子操作数量。
     pub(crate) fn recv_many(
         &mut self,
         cx: &mut Context<'_>,
@@ -351,7 +399,7 @@ impl<T, S: Semaphore> Rx<T, S> {
 
         ready!(crate::trace::trace_leaf(cx));
 
-        // Keep track of task budget
+        // 记录协作式调度预算，避免批量接收长期占用执行权。
         let coop = ready!(crate::task::coop::poll_proceed(cx));
 
         if limit == 0 {
@@ -378,17 +426,16 @@ impl<T, S: Semaphore> Rx<T, S> {
                                 if number_added > 0 {
                                     self.inner.semaphore.add_permits(number_added);
                                 }
-                                // A channel is closed when all tx handles are
-                                // dropped. Dropping a tx handle releases memory,
-                                // which ensures that if dropping the tx handle is
-                                // visible, then all messages sent are also visible.
+                                // 所有发送端丢弃时，通道才会写入 `Closed` 标记。发送端
+                                // drop 的释放语义保证：如果接收端已经看见关闭标记，那么关闭前
+                                // 已发送的消息也已经可见。
                                 debug_assert!(self.inner.semaphore.is_idle());
                                 coop.made_progress();
                                 return Ready(number_added);
                             }
 
                             None => {
-                                break; // fall through
+                                break; // 继续注册 waker 并再次检查。
                             }
                         }
                     }
@@ -405,9 +452,8 @@ impl<T, S: Semaphore> Rx<T, S> {
 
             self.inner.rx_waker.register_by_ref(cx.waker());
 
-            // It is possible that a value was pushed between attempting to read
-            // and registering the task, so we have to check the channel a
-            // second time here.
+            // 值可能在第一次读取失败和 waker 注册之间被写入；注册后必须再次检查，避免
+            // 丢失唤醒。
             try_recv!();
 
             if rx_fields.rx_closed && self.inner.semaphore.is_idle() {
@@ -420,7 +466,12 @@ impl<T, S: Semaphore> Rx<T, S> {
         })
     }
 
-    /// Try to receive the next value.
+    /// 尝试同步接收下一个值。
+    ///
+    /// # Busy 处理
+    ///
+    /// `list::try_pop` 的 `Busy` 表示 FIFO 队首槽位已经被发送端认领，但值还未写完。
+    /// 同步 `try_recv` 不能返回乱序值，因此会临时使用 `CachedParkThread` 等待该发送完成。
     pub(crate) fn try_recv(&mut self) -> Result<T, TryRecvError> {
         use super::list::TryPopResult;
 
@@ -435,7 +486,7 @@ impl<T, S: Semaphore> Rx<T, S> {
                             return Ok(value);
                         }
                         TryPopResult::Closed => return Err(TryRecvError::Disconnected),
-                        // If close() was called, an empty queue should report Disconnected.
+                        // 如果接收端已经调用 `close()`，空队列应报告 `Disconnected`。
                         TryPopResult::Empty
                             if rx_fields.rx_closed && self.inner.semaphore.is_idle() =>
                         {
@@ -449,22 +500,19 @@ impl<T, S: Semaphore> Rx<T, S> {
 
             try_recv!();
 
-            // If a previous `poll_recv` call has set a waker, we wake it here.
-            // This allows us to put our own CachedParkThread waker in the
-            // AtomicWaker slot instead.
+            // 如果之前的 `poll_recv` 已经设置了 waker，先唤醒它，再把当前同步等待使用的
+            // `CachedParkThread` waker 放入 `AtomicWaker`。
             //
-            // This is not a spurious wakeup to `poll_recv` since we just got a
-            // Busy from `try_pop`, which only happens if there are messages in
-            // the queue.
+            // 这不是 `poll_recv` 的伪唤醒：`Busy` 只会在队列中确实存在被认领但尚未写完的
+            // 消息时出现。
             self.inner.rx_waker.wake();
 
-            // Park the thread until the problematic send has completed.
+            // 阻塞当前线程，直到队首那个尚未写完的发送完成。
             let mut park = CachedParkThread::new();
             let waker = park.waker().unwrap();
             loop {
                 self.inner.rx_waker.register_by_ref(&waker);
-                // It is possible that the problematic send has now completed,
-                // so we have to check for messages again.
+                // 队首发送可能已经完成，注册后再次检查消息。
                 try_recv!();
                 park.park();
             }
@@ -500,7 +548,7 @@ impl<T, S: Semaphore> Drop for Rx<T, S> {
 
             impl<'a, T, S: Semaphore> Guard<'a, T, S> {
                 fn drain(&mut self) {
-                    // call T's destructor.
+                    // 丢弃缓冲值，并把对应容量或计数归还给通道。
                     while let Some(Value(_)) = self.list.pop(self.tx) {
                         self.sem.add_permit();
                     }
@@ -524,14 +572,14 @@ impl<T, S: Semaphore> Drop for Rx<T, S> {
     }
 }
 
-// ===== impl Chan =====
+// ===== `Chan` 实现 =====
 
 impl<T, S> Chan<T, S> {
     fn send(&self, value: T) {
-        // Push the value
+        // 把值写入无锁链表。
         self.tx.push(value);
 
-        // Notify the rx task
+        // 槽位就绪后唤醒唯一接收端。
         self.rx_waker.wake();
     }
 
@@ -556,8 +604,8 @@ impl<T, S> Drop for Chan<T, S> {
     fn drop(&mut self) {
         use super::block::Read::Value;
 
-        // Safety: the only owner of the rx fields is Chan, and being
-        // inside its own Drop means we're the last ones to touch it.
+        // Safety: `Chan` 是 `rx_fields` 的唯一所有者；进入 `Chan::drop` 说明其它发送端和
+        // 接收端句柄都已释放，因此这是最后一次访问这些接收端私有字段。
         self.rx_fields.with_mut(|rx_fields_ptr| {
             let rx_fields = unsafe { &mut *rx_fields_ptr };
 
@@ -567,10 +615,11 @@ impl<T, S> Drop for Chan<T, S> {
     }
 }
 
-// ===== impl Semaphore for (::Semaphore, capacity) =====
+// ===== 有界通道的 `Semaphore` 实现 =====
 
 impl Semaphore for bounded::Semaphore {
     fn add_permit(&self) {
+        // 有界通道：接收一个消息就释放一个缓冲槽位。
         self.semaphore.release(1);
     }
 
@@ -579,6 +628,7 @@ impl Semaphore for bounded::Semaphore {
     }
 
     fn is_idle(&self) -> bool {
+        // 所有容量都回到 semaphore，说明没有缓冲消息也没有未使用的 permit。
         self.semaphore.available_permits() == self.bound
     }
 
@@ -591,14 +641,15 @@ impl Semaphore for bounded::Semaphore {
     }
 }
 
-// ===== impl Semaphore for AtomicUsize =====
+// ===== 无界通道的 `Semaphore` 实现 =====
 
 impl Semaphore for unbounded::Semaphore {
     fn add_permit(&self) {
+        // 无界通道：高位记录待接收消息数，最低位记录关闭状态；消费一个消息减 `2`。
         let prev = self.0.fetch_sub(2, Release);
 
         if prev >> 1 == 0 {
-            // Something went wrong
+            // 计数下溢表示内部不变量被破坏，无法安全恢复。
             process::abort();
         }
     }
@@ -607,7 +658,7 @@ impl Semaphore for unbounded::Semaphore {
         let prev = self.0.fetch_sub(n << 1, Release);
 
         if (prev >> 1) < n {
-            // Something went wrong
+            // 批量归还时计数下溢表示内部不变量被破坏，无法安全恢复。
             process::abort();
         }
     }

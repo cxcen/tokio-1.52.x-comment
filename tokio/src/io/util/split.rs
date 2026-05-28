@@ -8,9 +8,10 @@ use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 
 pin_project! {
-    /// Splitter for the [`split`](crate::io::AsyncBufReadExt::split) method.
+    /// [`split`](crate::io::AsyncBufReadExt::split) 方法返回的分段读取适配器。
     ///
-    /// A `Split` can be turned into a `Stream` with [`SplitStream`].
+    /// `Split` 会按指定分隔字节切分输入，返回的每个片段不包含分隔符本身。
+    /// 如果需要把它作为 `Stream` 使用，可以通过 [`SplitStream`] 包装。
     ///
     /// [`SplitStream`]: https://docs.rs/tokio-stream/0.1/tokio_stream/wrappers/struct.SplitStream.html
     #[derive(Debug)]
@@ -41,9 +42,9 @@ impl<R> Split<R>
 where
     R: AsyncBufRead + Unpin,
 {
-    /// Returns the next segment in the stream.
+    /// 返回流中的下一个片段。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # use tokio::io::AsyncBufRead;
@@ -69,23 +70,19 @@ impl<R> Split<R>
 where
     R: AsyncBufRead,
 {
-    /// Polls for the next segment in the stream.
+    /// 轮询流中的下一个片段。
     ///
-    /// This method returns:
+    /// 返回值含义如下：
     ///
-    ///  * `Poll::Pending` if the next segment is not yet available.
-    ///  * `Poll::Ready(Ok(Some(segment)))` if the next segment is available.
-    ///  * `Poll::Ready(Ok(None))` if there are no more segments in this stream.
-    ///  * `Poll::Ready(Err(err))` if an IO error occurred while reading the
-    ///    next segment.
+    /// - `Poll::Pending`：下一个片段尚不可用。
+    /// - `Poll::Ready(Ok(Some(segment)))`：已经读取到下一个片段。
+    /// - `Poll::Ready(Ok(None))`：底层读取端到达 EOF，且没有剩余片段。
+    /// - `Poll::Ready(Err(err))`：读取下一个片段期间发生 I/O 错误。
     ///
-    /// When the method returns `Poll::Pending`, the `Waker` in the provided
-    /// `Context` is scheduled to receive a wakeup when more bytes become
-    /// available on the underlying IO resource.
+    /// 返回 `Poll::Pending` 时，传入 [`Context`] 中的 `Waker` 会被注册到底层 I/O
+    /// 资源上；当更多字节可读时任务会被唤醒。
     ///
-    /// Note that on multiple calls to `poll_next_segment`, only the `Waker`
-    /// from the `Context` passed to the most recent call is scheduled to
-    /// receive a wakeup.
+    /// 多次调用 `poll_next_segment` 时，只保留最近一次调用提供的 `Waker`。
     pub fn poll_next_segment(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -95,7 +92,7 @@ where
         let n = ready!(read_until_internal(
             me.reader, cx, *me.delim, me.buf, me.read,
         ))?;
-        // read_until_internal resets me.read to zero once it finds the delimiter
+        // `read_until_internal` 找到分隔符或 EOF 后会把 `me.read` 重置为 0。
         debug_assert_eq!(*me.read, 0);
 
         if n == 0 && me.buf.is_empty() {

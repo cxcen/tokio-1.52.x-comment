@@ -61,8 +61,8 @@ impl CopyBuffer {
         let me = &mut *self;
         match writer.as_mut().poll_write(cx, &me.buf[me.pos..me.cap]) {
             Poll::Pending => {
-                // Top up the buffer towards full if we can read a bit more
-                // data - this should improve the chances of a large write
+                // 写入端暂不可写时，尽量继续把内部缓冲区补满，
+                // 后续写入恢复时更可能形成大块写。
                 if !me.read_done && me.cap < me.buf.len() {
                     ready!(me.poll_fill_buf(cx, reader.as_mut()))?;
                 }
@@ -93,11 +93,10 @@ impl CopyBuffer {
             feature = "sync",
             feature = "time",
         ))]
-        // Keep track of task budget
+        // 跟踪协作式任务预算，避免大文件复制长时间占用执行器。
         let coop = ready!(crate::task::coop::poll_proceed(cx));
         loop {
-            // If there is some space left in our buffer, then we try to read some
-            // data to continue, thus maximizing the chances of a large write.
+            // 内部缓冲区还有空间时继续读取，尽量提高后续写入形成大块写的概率。
             if self.cap < self.buf.len() && !self.read_done {
                 match self.poll_fill_buf(cx, reader.as_mut()) {
                     Poll::Ready(Ok(())) => {
@@ -128,11 +127,10 @@ impl CopyBuffer {
                         return Poll::Ready(Err(err));
                     }
                     Poll::Pending => {
-                        // Ignore pending reads when our buffer is not empty, because
-                        // we can try to write data immediately.
+                        // 缓冲区非空时忽略读方向的 Pending，先尝试把已有数据写出去。
                         if self.pos == self.cap {
-                            // Try flushing when the reader has no progress to avoid deadlock
-                            // when the reader depends on buffered writer.
+                            // 读方向没有进展且写入端可能有缓冲数据时先刷新，避免读取端依赖
+                            // 对端收到缓冲写入而造成死锁。
                             if self.need_flush {
                                 ready!(writer.as_mut().poll_flush(cx))?;
                                 #[cfg(any(
@@ -155,7 +153,7 @@ impl CopyBuffer {
                 }
             }
 
-            // If our buffer has some data, let's write it out!
+            // 内部缓冲区有数据时，持续写出直到写完或写入端暂不可用。
             while self.pos < self.cap {
                 let i = ready!(self.poll_write_buf(cx, reader.as_mut(), writer.as_mut()))?;
                 #[cfg(any(
@@ -181,20 +179,18 @@ impl CopyBuffer {
                 }
             }
 
-            // If pos larger than cap, this loop will never stop.
-            // In particular, user's wrong poll_write implementation returning
-            // incorrect written length may lead to thread blocking.
+            // 如果写入端错误地报告了大于输入切片长度的写入量，pos 会超过 cap，
+            // 循环将无法正常结束；debug 断言帮助捕获这种 AsyncWrite 实现错误。
             debug_assert!(
                 self.pos <= self.cap,
                 "writer returned length larger than input slice"
             );
 
-            // All data has been written, the buffer can be considered empty again
+            // 当前缓冲区数据已经全部写出，可以把内部缓冲区视为空。
             self.pos = 0;
             self.cap = 0;
 
-            // If we've written all the data and we've seen EOF, flush out the
-            // data and finish the transfer.
+            // 已经读到 EOF 且所有数据都已写出时，最后刷新写入端并结束复制。
             if self.read_done {
                 ready!(writer.as_mut().poll_flush(cx))?;
                 #[cfg(any(
@@ -214,8 +210,7 @@ impl CopyBuffer {
     }
 }
 
-/// A future that asynchronously copies the entire contents of a reader into a
-/// writer.
+/// 将读取端的全部内容异步复制到写入端的异步值。
 #[derive(Debug)]
 #[must_use = "futures do nothing unless you `.await` or poll them"]
 struct Copy<'a, R: ?Sized, W: ?Sized> {
@@ -225,28 +220,25 @@ struct Copy<'a, R: ?Sized, W: ?Sized> {
 }
 
 cfg_io_util! {
-    /// Asynchronously copies the entire contents of a reader into a writer.
+    /// 异步地把读取端的全部内容复制到写入端。
     ///
-    /// This function returns a future that will continuously read data from
-    /// `reader` and then write it into `writer` in a streaming fashion until
-    /// `reader` returns EOF or fails.
+    /// 返回的异步值会持续从 `reader` 读取数据，并以流式方式写入 `writer`，
+    /// 直到读取端返回 EOF 或任一方向出错。
     ///
-    /// On success, the total number of bytes that were copied from `reader` to
-    /// `writer` is returned.
+    /// 成功时返回从 `reader` 复制到 `writer` 的总字节数。遇到 EOF 时，会先刷新
+    /// 写入端，再返回累计值。
     ///
-    /// This is an asynchronous version of [`std::io::copy`][std].
+    /// 这是 [`std::io::copy`][std] 的异步版本。
     ///
-    /// A heap-allocated copy buffer with 8 KB is created to take data from the
-    /// reader to the writer, check [`copy_buf`] if you want an alternative for
-    /// [`AsyncBufRead`]. You can use `copy_buf` with [`BufReader`] to change the
-    /// buffer capacity.
+    /// 默认会创建一个 8 KB 堆缓冲区作为读写之间的中转区。对于已经实现
+    /// [`AsyncBufRead`] 的读取端，可以使用 [`copy_buf`] 直接复用其内部缓冲区；
+    /// 也可以配合 [`BufReader`] 改变缓冲区容量。
     ///
-    /// # When to use async alternatives instead of `SyncIoBridge`
+    /// # 何时优先使用异步替代方案而不是 `SyncIoBridge`
     ///
-    /// If you are looking to use [`std::io::copy`] with a synchronous consumer
-    /// (like a `hasher` or compressor), consider using async alternatives instead of
-    /// wrapping the reader with [`SyncIoBridge`].
-    /// See the [`SyncIoBridge`] documentation for detailed examples and guidance.
+    /// 如果目标是把异步读取端接给同步消费者（例如哈希器或压缩器），优先考虑使用
+    /// 现成的异步替代方案，而不是用 [`SyncIoBridge`] 包装读取端。更多示例和取舍
+    /// 见 [`SyncIoBridge`] 文档。
     ///
     /// [std]: std::io::copy
     /// [`copy_buf`]: crate::io::copy_buf
@@ -254,12 +246,12 @@ cfg_io_util! {
     /// [`BufReader`]: crate::io::BufReader
     /// [`SyncIoBridge`]: https://docs.rs/tokio-util/latest/tokio_util/io/struct.SyncIoBridge.html
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// The returned future will return an error immediately if any call to
-    /// `poll_read` or `poll_write` returns an error.
+    /// 任何一次 `poll_read`、`poll_write` 或最终 `poll_flush` 返回错误时，
+    /// 该异步值都会立即返回错误。已经写出的字节不会回滚。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::io;

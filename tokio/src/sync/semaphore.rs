@@ -1,4 +1,8 @@
-use super::batch_semaphore as ll; // low level implementation
+// # 底层实现
+//
+// `batch_semaphore` 持有公平等待队列、permit 记账和取消回灌逻辑；本文件负责公开 API
+// 与 permit RAII 类型。
+use super::batch_semaphore as ll;
 use super::{AcquireError, TryAcquireError};
 #[cfg(all(tokio_unstable, feature = "tracing"))]
 use crate::util::trace;
@@ -396,7 +400,9 @@ use std::sync::Arc;
 /// [`Semaphore::acquire_owned`]: crate::sync::Semaphore::acquire_owned
 #[derive(Debug)]
 pub struct Semaphore {
-    /// The low level semaphore
+    /// The low level semaphore.
+    ///
+    /// 内部负责 permit 原子记账、FIFO waiter 队列、公平发放和取消回灌。
     ll_sem: ll::Semaphore,
     #[cfg(all(tokio_unstable, feature = "tracing"))]
     resource_span: tracing::Span,
@@ -411,7 +417,11 @@ pub struct Semaphore {
 #[clippy::has_significant_drop]
 #[derive(Debug)]
 pub struct SemaphorePermit<'a> {
+    /// 借用的 semaphore；permit drop 时会把持有数量返还给它。
     sem: &'a Semaphore,
+    /// 当前 permit 对象持有的许可数。
+    ///
+    /// `forget`、`split` 和 `merge` 只修改这个本地计数，不直接触碰底层队列。
     permits: u32,
 }
 
@@ -424,7 +434,9 @@ pub struct SemaphorePermit<'a> {
 #[clippy::has_significant_drop]
 #[derive(Debug)]
 pub struct OwnedSemaphorePermit {
+    /// 拥有的 semaphore 引用，使 permit 可以跨任务移动。
     sem: Arc<Semaphore>,
+    /// 当前 owned permit 持有的许可数。
     permits: u32,
 }
 
@@ -537,6 +549,7 @@ impl Semaphore {
     ///
     /// The maximum number of permits is [`Semaphore::MAX_PERMITS`], and this function will panic if the limit is exceeded.
     pub fn add_permits(&self, n: usize) {
+        // 底层会优先按 FIFO 顺序满足等待者；只有等待队列被清空后，剩余许可才回到计数器。
         self.ll_sem.release(n);
     }
 
@@ -545,6 +558,7 @@ impl Semaphore {
     /// If there are insufficient permits and it's not possible to reduce by `n`,
     /// return the number of permits that were actually reduced.
     pub fn forget_permits(&self, n: usize) -> usize {
+        // 只减少当前可用计数，不会从已经排队的 waiter 或已发放的 permit 中回收许可。
         self.ll_sem.forget_permits(n)
     }
 
@@ -1195,12 +1209,14 @@ impl OwnedSemaphorePermit {
 
 impl Drop for SemaphorePermit<'_> {
     fn drop(&mut self) {
+        // Drop 是 permit 释放点；底层会把这些许可优先交给等待队列。
         self.sem.add_permits(self.permits as usize);
     }
 }
 
 impl Drop for OwnedSemaphorePermit {
     fn drop(&mut self) {
+        // Owned permit 与借用 permit 释放语义一致，只是通过 `Arc` 保持 semaphore 存活。
         self.sem.add_permits(self.permits as usize);
     }
 }

@@ -8,21 +8,18 @@ use std::task::Context;
 use std::task::Poll;
 
 cfg_io_std! {
-    /// A handle to the standard error stream of a process.
+    /// 当前进程标准错误流的异步句柄。
     ///
-    /// Concurrent writes to stderr must be executed with care: Only individual
-    /// writes to this [`AsyncWrite`] are guaranteed to be intact. In particular
-    /// you should be aware that writes using [`write_all`] are not guaranteed
-    /// to occur as a single write, so multiple threads writing data with
-    /// [`write_all`] may result in interleaved output.
+    /// 并发写入 stderr 时需要谨慎：只有单次 [`AsyncWrite`] 写调用自身保证不会被拆开。
+    /// [`write_all`] 可能拆成多次写操作，因此多个线程同时写入时错误输出可能交错。
     ///
-    /// Created by the [`stderr`] function.
+    /// 由 [`stderr`] 函数创建。
     ///
     /// [`stderr`]: stderr()
     /// [`AsyncWrite`]: AsyncWrite
     /// [`write_all`]: crate::io::AsyncWriteExt::write_all()
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::io::{self, AsyncWriteExt};
@@ -39,19 +36,16 @@ cfg_io_std! {
         std: SplitByUtf8BoundaryIfWindows<Blocking<std::io::Stderr>>,
     }
 
-    /// Constructs a new handle to the standard error of the current process.
+    /// 构造当前进程标准错误的新句柄。
     ///
-    /// The returned handle allows writing to standard error from the within the
-    /// Tokio runtime.
+    /// 返回的句柄允许在 Tokio 运行时中写入标准错误。实际写入通过阻塞线程池完成，
+    /// 避免标准错误的同步 I/O 阻塞异步工作线程。
     ///
-    /// Concurrent writes to stderr must be executed with care: Only individual
-    /// writes to this [`AsyncWrite`] are guaranteed to be intact. In particular
-    /// you should be aware that writes using [`write_all`] are not guaranteed
-    /// to occur as a single write, so multiple threads writing data with
-    /// [`write_all`] may result in interleaved output.
+    /// 并发写入 stderr 时需要谨慎：只有单次 [`AsyncWrite`] 写调用自身保证不会被拆开。
+    /// [`write_all`] 可能拆成多次写操作，因此多个线程同时写入时错误输出可能交错。
     ///
-    /// Note that unlike [`std::io::stderr`], each call to this `stderr()`
-    /// produces a new writer, so for example, this program does **not** flush stderr:
+    /// 注意：不同于 [`std::io::stderr`]，每次调用此 `stderr()` 都会产生新的写入器。
+    /// 因此下面的程序**不会**刷新第一次写入使用的 stderr 句柄：
     ///
     /// ```no_run
     /// # use tokio::io::AsyncWriteExt;
@@ -67,7 +61,7 @@ cfg_io_std! {
     /// [`AsyncWrite`]: AsyncWrite
     /// [`write_all`]: crate::io::AsyncWriteExt::write_all()
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::io::{self, AsyncWriteExt};
@@ -81,9 +75,9 @@ cfg_io_std! {
     /// ```
     pub fn stderr() -> Stderr {
         let std = io::stderr();
-        // SAFETY: The `Read` implementation of `std` does not read from the
-        // buffer it is borrowing and correctly reports the length of the data
-        // written into the buffer.
+        // 安全性：标准错误虽然只用于写路径，但 `Blocking::new` 统一要求底层 `Read`
+        // 不读取未初始化缓冲区。`std::io::Stderr` 不实现 `Read`，因此该前置条件不会被触发；
+        // 写路径只使用已初始化的内部缓冲区。
         let blocking = unsafe { Blocking::new(std) };
         Stderr {
             std: SplitByUtf8BoundaryIfWindows::new(blocking),

@@ -28,8 +28,9 @@ use std::ptr::NonNull;
 use std::sync::atomic::Ordering::{Acquire, Release};
 use std::sync::Arc;
 
-/// 触发批量通知的阈值（积累 16 个待释放注册后通知驱动器）
-// Kind of arbitrary, but buffering 16 `ScheduledIo`s doesn't seem like much
+/// 触发批量通知的阈值（积累 16 个待释放注册后通知驱动器）。
+///
+/// 阈值本身是经验值：暂存 16 个 `ScheduledIo` 成本很低，但可以避免每次 drop 都唤醒 driver。
 const NOTIFY_AFTER: usize = 16;
 
 /// I/O 资源注册集合（无锁部分）
@@ -41,12 +42,9 @@ pub(super) struct RegistrationSet {
 /// 由 I/O 驱动器互斥锁保护的同步状态
 pub(super) struct Synced {
     /// I/O 驱动器是否已关闭（关闭后不再接受新注册）
-    // True when the I/O driver shutdown. At this point, no more registrations
-    // should be added to the set.
     is_shutdown: bool,
 
     /// 所有活跃注册的双向链表（通过 ScheduledIo 的 linked_list_pointers 字段串联）
-    // List of all registrations tracked by the set
     registrations: LinkedList<Arc<ScheduledIo>, ScheduledIo>,
 
     /// 待释放的注册列表（Registration drop 时放入，驱动器 turn 开始时统一释放）
@@ -80,7 +78,6 @@ impl RegistrationSet {
     }
 
     /// 是否有待释放的注册（快速路径，无锁检查）
-    // Returns `true` if there are registrations that need to be released
     pub(super) fn needs_release(&self) -> bool {
         self.num_pending_release.load(Acquire) != 0
     }
@@ -98,7 +95,7 @@ impl RegistrationSet {
 
         let ret = Arc::new(ScheduledIo::default());
 
-        // Push a ref into the list of all resources.
+        // 链表持有一个 Arc 引用，确保 mio token 指向的 ScheduledIo 在注销前保持存活。
         synced.registrations.push_front(ret.clone());
 
         Ok(ret)
@@ -108,8 +105,6 @@ impl RegistrationSet {
     ///
     /// 若积累了 NOTIFY_AFTER 个待释放注册，返回 true，
     /// 调用者应唤醒 I/O 驱动器以尽快处理待释放列表。
-    // Returns `true` if the caller should unblock the I/O driver to purge
-    // registrations pending release.
     pub(super) fn deregister(&self, synced: &mut Synced, registration: &Arc<ScheduledIo>) -> bool {
         synced.pending_release.push(registration.clone());
 
@@ -131,10 +126,8 @@ impl RegistrationSet {
         synced.is_shutdown = true;
         synced.pending_release.clear();
 
-        // Building a vec of all outstanding I/O handles could be expensive, but
-        // this is the shutdown operation. In theory, shutdowns should be
-        // "clean" with no outstanding I/O resources. Even if it is slow, we
-        // aren't optimizing for shutdown.
+        // 收集所有未注销 I/O 句柄可能较慢，但这是 shutdown 路径；正常情况下资源应已清理，
+        // 即使这里慢一点也不优化关闭尾声。
         let mut ret = vec![];
 
         while let Some(io) = synced.registrations.pop_back() {
@@ -148,15 +141,14 @@ impl RegistrationSet {
         let pending = std::mem::take(&mut synced.pending_release);
 
         for io in pending {
-            // safety: the registration is part of our list
+            // Safety: pending_release 中的节点来自 deregister，仍属于 registrations 链表。
             unsafe { self.remove(synced, &io) }
         }
 
         self.num_pending_release.store(0, Release);
     }
 
-    // This function is marked as unsafe, because the caller must make sure that
-    // `io` is part of the registration set.
+    // Safety: 调用者必须保证 `io` 当前属于此 RegistrationSet 的 registrations 链表。
     pub(super) unsafe fn remove(&self, synced: &mut Synced, io: &Arc<ScheduledIo>) {
         // SAFETY: Pointers into an Arc are never null.
         let io = unsafe { NonNull::new_unchecked(Arc::as_ptr(io).cast_mut()) };
@@ -167,26 +159,26 @@ impl RegistrationSet {
     }
 }
 
-// Safety: `Arc` pins the inner data
+// Safety: `Arc` 保证内部 `ScheduledIo` 地址在引用计数存活期间稳定，适合作为侵入式链表节点。
 unsafe impl linked_list::Link for Arc<ScheduledIo> {
     type Handle = Arc<ScheduledIo>;
     type Target = ScheduledIo;
 
     fn as_raw(handle: &Self::Handle) -> NonNull<ScheduledIo> {
-        // safety: Arc::as_ptr never returns null
+        // Safety: Arc::as_ptr never returns null.
         unsafe { NonNull::new_unchecked(Arc::as_ptr(handle) as *mut _) }
     }
 
     unsafe fn from_raw(ptr: NonNull<Self::Target>) -> Arc<ScheduledIo> {
-        // safety: the linked list currently owns a ref count
+        // Safety: 链表拥有一个 Arc 引用计数，from_raw 取回该引用的所有权。
         unsafe { Arc::from_raw(ptr.as_ptr() as *const _) }
     }
 
     unsafe fn pointers(
         target: NonNull<Self::Target>,
     ) -> NonNull<linked_list::Pointers<ScheduledIo>> {
-        // safety: `target.as_ref().linked_list_pointers` is a `UnsafeCell` that
-        // always returns a non-null pointer.
+        // Safety: `target.as_ref().linked_list_pointers` 是 `UnsafeCell`，其 `get`
+        // 返回字段地址，不会为空。
         unsafe { NonNull::new_unchecked(target.as_ref().linked_list_pointers.get()) }
     }
 }

@@ -1,15 +1,17 @@
 use std::fmt;
 use std::mem::MaybeUninit;
 
-/// A wrapper around a byte buffer that is incrementally filled and initialized.
+/// 对逐步填充并逐步初始化的字节缓冲区的包装。
 ///
-/// This type is a sort of "double cursor". It tracks three regions in the
-/// buffer: a region at the beginning of the buffer that has been logically
-/// filled with data, a region that has been initialized at some point but not
-/// yet logically filled, and a region at the end that may be uninitialized.
-/// The filled region is guaranteed to be a subset of the initialized region.
+/// 该类型维护两个游标，可把缓冲区划分为三个区域：
 ///
-/// In summary, the contents of the buffer can be visualized as:
+/// - 开头已经被逻辑填充的数据区域；
+/// - 曾经初始化过、但尚未被逻辑填充的区域；
+/// - 尾部可能尚未初始化的区域。
+///
+/// filled 区域始终保证是 initialized 区域的子集。
+///
+/// 缓冲区布局可以表示为：
 ///
 /// ```not_rust
 /// [             capacity              ]
@@ -17,9 +19,8 @@ use std::mem::MaybeUninit;
 /// [    initialized    | uninitialized ]
 /// ```
 ///
-/// It is undefined behavior to de-initialize any bytes from the uninitialized
-/// region, since it is merely unknown whether this region is uninitialized or
-/// not, and if part of it turns out to be initialized, it must stay initialized.
+/// 对标记为 uninitialized 的区域执行“反初始化”是未定义行为：该区域只是对
+/// `ReadBuf` 来说未知是否已初始化；如果其中某些字节实际已经初始化，就必须保持初始化状态。
 pub struct ReadBuf<'a> {
     buf: &'a mut [MaybeUninit<u8>],
     filled: usize,
@@ -27,7 +28,7 @@ pub struct ReadBuf<'a> {
 }
 
 impl<'a> ReadBuf<'a> {
-    /// Creates a new `ReadBuf` from a fully initialized buffer.
+    /// 从已经完全初始化的缓冲区创建新的 `ReadBuf`。
     #[inline]
     pub fn new(buf: &'a mut [u8]) -> ReadBuf<'a> {
         let initialized = buf.len();
@@ -39,11 +40,10 @@ impl<'a> ReadBuf<'a> {
         }
     }
 
-    /// Creates a new `ReadBuf` from a buffer that may be uninitialized.
+    /// 从可能尚未初始化的缓冲区创建新的 `ReadBuf`。
     ///
-    /// The internal cursor will mark the entire buffer as uninitialized. If
-    /// the buffer is known to be partially initialized, then use `assume_init`
-    /// to move the internal cursor.
+    /// 内部游标会把整个缓冲区标记为未初始化。如果调用方知道其中一部分已经初始化，
+    /// 应使用 `assume_init` 推进 initialized 游标。
     #[inline]
     pub fn uninit(buf: &'a mut [MaybeUninit<u8>]) -> ReadBuf<'a> {
         ReadBuf {
@@ -53,112 +53,107 @@ impl<'a> ReadBuf<'a> {
         }
     }
 
-    /// Returns the total capacity of the buffer.
+    /// 返回缓冲区总容量。
     #[inline]
     pub fn capacity(&self) -> usize {
         self.buf.len()
     }
 
-    /// Returns a shared reference to the filled portion of the buffer.
+    /// 返回 filled 区域的共享引用。
     #[inline]
     pub fn filled(&self) -> &[u8] {
         let slice = &self.buf[..self.filled];
-        // safety: filled describes how far into the buffer that the
-        // user has filled with bytes, so it's been initialized.
+        // 安全性：`filled` 只会推进到调用方已经写入字节的位置，因此该区域已经初始化。
         unsafe { slice_assume_init(slice) }
     }
 
-    /// Returns a mutable reference to the filled portion of the buffer.
+    /// 返回 filled 区域的可变引用。
     #[inline]
     pub fn filled_mut(&mut self) -> &mut [u8] {
         let slice = &mut self.buf[..self.filled];
-        // safety: filled describes how far into the buffer that the
-        // user has filled with bytes, so it's been initialized.
+        // 安全性：`filled` 只会推进到调用方已经写入字节的位置，因此该区域已经初始化。
         unsafe { slice_assume_init_mut(slice) }
     }
 
-    /// Returns a new `ReadBuf` comprised of the unfilled section up to `n`.
+    /// 基于最多前 `n` 个 unfilled 字节创建一个新的 `ReadBuf`。
+    ///
+    /// 子 `ReadBuf` 只覆盖当前未填充区域的一部分；调用方在子缓冲区上推进 filled 后，
+    /// 仍需要按实际写入量推进外层缓冲区。
     #[inline]
     pub fn take(&mut self, n: usize) -> ReadBuf<'_> {
         let max = std::cmp::min(self.remaining(), n);
-        // Safety: We don't set any of the `unfilled_mut` with `MaybeUninit::uninit`.
+        // 安全性：这里不会把 `unfilled_mut` 中任何字节写成 `MaybeUninit::uninit`，
+        // 因此不会破坏已经初始化的字节。
         unsafe { ReadBuf::uninit(&mut self.unfilled_mut()[..max]) }
     }
 
-    /// Returns a shared reference to the initialized portion of the buffer.
+    /// 返回 initialized 区域的共享引用。
     ///
-    /// This includes the filled portion.
+    /// 该区域包含 filled 区域，但还可能包含已经初始化、尚未逻辑填充的字节。
     #[inline]
     pub fn initialized(&self) -> &[u8] {
         let slice = &self.buf[..self.initialized];
-        // safety: initialized describes how far into the buffer that the
-        // user has at some point initialized with bytes.
+        // 安全性：`initialized` 表示调用方曾经保证已经初始化过的前缀长度。
         unsafe { slice_assume_init(slice) }
     }
 
-    /// Returns a mutable reference to the initialized portion of the buffer.
+    /// 返回 initialized 区域的可变引用。
     ///
-    /// This includes the filled portion.
+    /// 该区域包含 filled 区域，但还可能包含已经初始化、尚未逻辑填充的字节。
     #[inline]
     pub fn initialized_mut(&mut self) -> &mut [u8] {
         let slice = &mut self.buf[..self.initialized];
-        // safety: initialized describes how far into the buffer that the
-        // user has at some point initialized with bytes.
+        // 安全性：`initialized` 表示调用方曾经保证已经初始化过的前缀长度。
         unsafe { slice_assume_init_mut(slice) }
     }
 
-    /// Returns a mutable reference to the entire buffer, without ensuring that it has been fully
-    /// initialized.
+    /// 返回整个底层缓冲区的可变引用，但不保证它已经完全初始化。
     ///
-    /// The elements between 0 and `self.filled().len()` are filled, and those between 0 and
-    /// `self.initialized().len()` are initialized (and so can be converted to a `&mut [u8]`).
+    /// `0..self.filled().len()` 是 filled 区域；`0..self.initialized().len()`
+    /// 是 initialized 区域，可以转换为 `&mut [u8]`。
     ///
-    /// The caller of this method must ensure that these invariants are upheld. For example, if the
-    /// caller initializes some of the uninitialized section of the buffer, it must call
-    /// [`assume_init`](Self::assume_init) with the number of bytes initialized.
+    /// 调用方必须维护这些不变量。例如，如果调用方初始化了部分 uninitialized 区域，
+    /// 必须用初始化字节数调用 [`assume_init`](Self::assume_init)。
     ///
-    /// # Safety
+    /// # 安全性
     ///
-    /// The caller must not de-initialize portions of the buffer that have already been initialized.
-    /// This includes any bytes in the region marked as uninitialized by `ReadBuf`.
+    /// 调用方不得反初始化任何已经初始化过的字节。
+    /// 这也包括被 `ReadBuf` 标记为 uninitialized、但实际可能已经初始化的区域。
     #[inline]
     pub unsafe fn inner_mut(&mut self) -> &mut [MaybeUninit<u8>] {
         self.buf
     }
 
-    /// Returns a mutable reference to the unfilled part of the buffer without ensuring that it has been fully
-    /// initialized.
+    /// 返回 unfilled 区域的可变引用，但不保证它已经完全初始化。
     ///
-    /// # Safety
+    /// # 安全性
     ///
-    /// The caller must not de-initialize portions of the buffer that have already been initialized.
-    /// This includes any bytes in the region marked as uninitialized by `ReadBuf`.
+    /// 调用方不得反初始化任何已经初始化过的字节。
+    /// 这也包括被 `ReadBuf` 标记为 uninitialized、但实际可能已经初始化的区域。
     #[inline]
     pub unsafe fn unfilled_mut(&mut self) -> &mut [MaybeUninit<u8>] {
         &mut self.buf[self.filled..]
     }
 
-    /// Returns a mutable reference to the unfilled part of the buffer, ensuring it is fully initialized.
+    /// 返回 unfilled 区域的可变引用，并确保它已经完全初始化。
     ///
-    /// Since `ReadBuf` tracks the region of the buffer that has been initialized, this is effectively "free" after
-    /// the first use.
+    /// 因为 `ReadBuf` 会记录 initialized 游标，第一次初始化后，后续调用通常只需返回已有切片。
     #[inline]
     pub fn initialize_unfilled(&mut self) -> &mut [u8] {
         self.initialize_unfilled_to(self.remaining())
     }
 
-    /// Returns a mutable reference to the first `n` bytes of the unfilled part of the buffer, ensuring it is
-    /// fully initialized.
+    /// 返回 unfilled 区域前 `n` 个字节的可变引用，并确保这些字节已经初始化。
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
-    /// Panics if `self.remaining()` is less than `n`.
+    /// 如果 `self.remaining()` 小于 `n`，则 panic。
     #[inline]
     #[track_caller]
     pub fn initialize_unfilled_to(&mut self, n: usize) -> &mut [u8] {
         assert!(self.remaining() >= n, "n overflows remaining");
 
-        // This can't overflow, otherwise the assert above would have failed.
+        // 上面的断言保证这里不会越过容量边界。
         let end = self.filled + n;
 
         if self.initialized < end {
@@ -171,32 +166,31 @@ impl<'a> ReadBuf<'a> {
         }
 
         let slice = &mut self.buf[self.filled..end];
-        // safety: just above, we checked that the end of the buf has
-        // been initialized to some value.
+        // 安全性：上面已经确保切片末尾之前的字节都初始化成了某个值。
         unsafe { slice_assume_init_mut(slice) }
     }
 
-    /// Returns the number of bytes at the end of the slice that have not yet been filled.
+    /// 返回缓冲区尾部尚未填充的字节数。
     #[inline]
     pub fn remaining(&self) -> usize {
         self.capacity() - self.filled
     }
 
-    /// Clears the buffer, resetting the filled region to empty.
+    /// 清空 filled 区域。
     ///
-    /// The number of initialized bytes is not changed, and the contents of the buffer are not modified.
+    /// initialized 字节数不会改变，缓冲区内容也不会被修改；只是逻辑填充长度回到 0。
     #[inline]
     pub fn clear(&mut self) {
         self.filled = 0;
     }
 
-    /// Advances the size of the filled region of the buffer.
+    /// 推进缓冲区 filled 区域的长度。
     ///
-    /// The number of initialized bytes is not changed.
+    /// initialized 字节数不会改变。
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
-    /// Panics if the filled region of the buffer would become larger than the initialized region.
+    /// 如果 filled 区域会超过 initialized 区域，则 panic。
     #[inline]
     #[track_caller]
     pub fn advance(&mut self, n: usize) {
@@ -204,16 +198,16 @@ impl<'a> ReadBuf<'a> {
         self.set_filled(new);
     }
 
-    /// Sets the size of the filled region of the buffer.
+    /// 设置缓冲区 filled 区域的长度。
     ///
-    /// The number of initialized bytes is not changed.
+    /// initialized 字节数不会改变。
     ///
-    /// Note that this can be used to *shrink* the filled region of the buffer in addition to growing it (for
-    /// example, by a `AsyncRead` implementation that compresses data in-place).
+    /// 除了增长 filled 区域，该方法也可以用于*缩小* filled 区域。
+    /// 例如，某个 `AsyncRead` 实现可能在原地压缩数据后缩短逻辑填充长度。
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
-    /// Panics if the filled region of the buffer would become larger than the initialized region.
+    /// 如果 filled 区域会超过 initialized 区域，则 panic。
     #[inline]
     #[track_caller]
     pub fn set_filled(&mut self, n: usize) {
@@ -224,14 +218,14 @@ impl<'a> ReadBuf<'a> {
         self.filled = n;
     }
 
-    /// Asserts that the first `n` unfilled bytes of the buffer are initialized.
+    /// 声明 unfilled 区域前 `n` 个字节已经初始化。
     ///
-    /// `ReadBuf` assumes that bytes are never de-initialized, so this method does nothing when called with fewer
-    /// bytes than are already known to be initialized.
+    /// `ReadBuf` 假设字节一旦初始化就不会反初始化。因此，当 `n` 没有超过当前已知
+    /// initialized 前缀时，此方法不会改变状态。
     ///
-    /// # Safety
+    /// # 安全性
     ///
-    /// The caller must ensure that `n` unfilled bytes of the buffer have already been initialized.
+    /// 调用方必须保证 unfilled 区域前 `n` 个字节已经初始化。
     #[inline]
     pub unsafe fn assume_init(&mut self, n: usize) {
         let new = self.filled + n;
@@ -240,11 +234,11 @@ impl<'a> ReadBuf<'a> {
         }
     }
 
-    /// Appends data to the buffer, advancing the written position and possibly also the initialized position.
+    /// 向缓冲区追加数据，同时推进 filled 游标，并在必要时推进 initialized 游标。
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
-    /// Panics if `self.remaining()` is less than `buf.len()`.
+    /// 如果 `self.remaining()` 小于 `buf.len()`，则 panic。
     #[inline]
     #[track_caller]
     pub fn put_slice(&mut self, buf: &[u8]) {
@@ -256,10 +250,10 @@ impl<'a> ReadBuf<'a> {
         );
 
         let amt = buf.len();
-        // Cannot overflow, asserted above
+        // 上面的剩余容量断言保证这里不会溢出。
         let end = self.filled + amt;
 
-        // Safety: the length is asserted above
+        // 安全性：上面已经断言目标剩余容量足以容纳 `buf.len()` 字节。
         unsafe {
             self.buf[self.filled..end]
                 .as_mut_ptr()
@@ -281,7 +275,7 @@ unsafe impl<'a> bytes::BufMut for ReadBuf<'a> {
         self.remaining()
     }
 
-    // SAFETY: The caller guarantees that at least `cnt` unfilled bytes have been initialized.
+    // 安全性：调用方保证至少 `cnt` 个未填充字节已经初始化。
     unsafe fn advance_mut(&mut self, cnt: usize) {
         unsafe {
             self.assume_init(cnt);
@@ -290,15 +284,13 @@ unsafe impl<'a> bytes::BufMut for ReadBuf<'a> {
     }
 
     fn chunk_mut(&mut self) -> &mut bytes::buf::UninitSlice {
-        // SAFETY: No region of `unfilled` will be deinitialized because it is
-        // exposed as an `UninitSlice`, whose API guarantees that the memory is
-        // never deinitialized.
+        // 安全性：`unfilled` 通过 `UninitSlice` 暴露；该接口保证不会反初始化内存，
+        // 因而不会破坏 `ReadBuf` 维护的 initialized 前缀。
         let unfilled = unsafe { self.unfilled_mut() };
         let len = unfilled.len();
         let ptr = unfilled.as_mut_ptr() as *mut u8;
 
-        // SAFETY: The pointer is valid for `len` bytes because it comes from a
-        // slice of that length.
+        // 安全性：指针来自长度为 `len` 的切片，因此在 `len` 字节范围内有效。
         unsafe { bytes::buf::UninitSlice::from_raw_parts_mut(ptr, len) }
     }
 }
@@ -313,32 +305,28 @@ impl fmt::Debug for ReadBuf<'_> {
     }
 }
 
-/// # Safety
+/// # 安全性
 ///
-/// The caller must ensure that `slice` is fully initialized
-/// and never writes uninitialized bytes to the returned slice.
+/// 调用方必须保证 `slice` 已经完全初始化，并且不会通过返回切片写入未初始化字节。
 unsafe fn slice_to_uninit_mut(slice: &mut [u8]) -> &mut [MaybeUninit<u8>] {
-    // SAFETY: `MaybeUninit<u8>` has the same memory layout as u8, and the caller
-    // promises to not write uninitialized bytes to the returned slice.
+    // 安全性：`MaybeUninit<u8>` 与 `u8` 布局相同；调用方承诺不会向返回切片写入未初始化字节。
     unsafe { &mut *(slice as *mut [u8] as *mut [MaybeUninit<u8>]) }
 }
 
-/// # Safety
+/// # 安全性
 ///
-/// The caller must ensure that `slice` is fully initialized.
-// TODO: This could use `MaybeUninit::slice_assume_init` when it is stable.
+/// 调用方必须保证 `slice` 已经完全初始化。
+// TODO: `MaybeUninit::slice_assume_init` 稳定后可改用标准库 API。
 unsafe fn slice_assume_init(slice: &[MaybeUninit<u8>]) -> &[u8] {
-    // SAFETY: `MaybeUninit<u8>` has the same memory layout as u8, and the caller
-    // promises that `slice` is fully initialized.
+    // 安全性：`MaybeUninit<u8>` 与 `u8` 布局相同；调用方保证 `slice` 已经完全初始化。
     unsafe { &*(slice as *const [MaybeUninit<u8>] as *const [u8]) }
 }
 
-/// # Safety
+/// # 安全性
 ///
-/// The caller must ensure that `slice` is fully initialized.
-// TODO: This could use `MaybeUninit::slice_assume_init_mut` when it is stable.
+/// 调用方必须保证 `slice` 已经完全初始化。
+// TODO: `MaybeUninit::slice_assume_init_mut` 稳定后可改用标准库 API。
 unsafe fn slice_assume_init_mut(slice: &mut [MaybeUninit<u8>]) -> &mut [u8] {
-    // SAFETY: `MaybeUninit<u8>` has the same memory layout as `u8`, and the caller
-    // promises that `slice` is fully initialized.
+    // 安全性：`MaybeUninit<u8>` 与 `u8` 布局相同；调用方保证 `slice` 已经完全初始化。
     unsafe { &mut *(slice as *mut [MaybeUninit<u8>] as *mut [u8]) }
 }

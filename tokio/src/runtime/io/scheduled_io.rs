@@ -432,6 +432,8 @@ impl ScheduledIo {
             while wakers.can_push() {
                 match iter.next() {
                     Some(waiter) => {
+                        // Safety: `drain_filter` 在持有 waiters 锁时从链表中摘出节点，
+                        // 摘出的节点不再被链表访问，此处可独占修改其 waker/is_ready。
                         let waiter = unsafe { &mut *waiter.as_ptr() };
 
                         if let Some(waker) = waiter.waker.take() {

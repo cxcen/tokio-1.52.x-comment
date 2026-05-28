@@ -8,13 +8,16 @@ use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 
 pin_project! {
-    /// Future for the [`seek`](crate::io::AsyncSeekExt::seek) method.
+    /// [`seek`](crate::io::AsyncSeekExt::seek) 方法返回的异步值。
+    ///
+    /// 第一次 poll 会先确认没有进行中的 seek，再提交新的位置请求。
+    /// 后续 poll 只等待 `poll_complete`，因此 `pos: None` 表示 seek 已经提交但尚未完成。
     #[derive(Debug)]
     #[must_use = "futures do nothing unless you `.await` or poll them"]
     pub struct Seek<'a, S: ?Sized> {
         seek: &'a mut S,
         pos: Option<SeekFrom>,
-        // Make this future `!Unpin` for compatibility with async trait methods.
+        // 让该异步值保持 `!Unpin`，与异步特征方法生成的 `Future` 行为兼容。
         #[pin]
         _pin: PhantomPinned,
     }
@@ -41,7 +44,7 @@ where
         let me = self.project();
         match me.pos {
             Some(pos) => {
-                // ensure no seek in progress
+                // 先等待之前的 seek 完成，避免同一个对象上重叠提交多个位置请求。
                 ready!(Pin::new(&mut *me.seek).poll_complete(cx))?;
                 match Pin::new(&mut *me.seek).start_seek(*pos) {
                     Ok(()) => {

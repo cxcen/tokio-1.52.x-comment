@@ -1,62 +1,47 @@
-//! A multi-producer, multi-consumer broadcast queue. Each sent value is seen by
-//! all consumers.
+//! 多生产者、多消费者广播队列。每个发送的值都会被所有消费者看见。
 //!
-//! A [`Sender`] is used to broadcast values to **all** connected [`Receiver`]
-//! values. [`Sender`] handles are clone-able, allowing concurrent send and
-//! receive actions. [`Sender`] and [`Receiver`] are both `Send` and `Sync` as
-//! long as `T` is `Send`.
+//! [`Sender`] 用于向**所有**已连接的 [`Receiver`] 广播值。[`Sender`] 句柄可以克隆，
+//! 因而允许并发发送和接收。只要 `T` 是 `Send`，[`Sender`] 和 [`Receiver`] 也都是
+//! `Send` 与 `Sync`。
 //!
-//! When a value is sent, **all** [`Receiver`] handles are notified and will
-//! receive the value. The value is stored once inside the channel and cloned on
-//! demand for each receiver. Once all receivers have received a clone of the
-//! value, the value is released from the channel.
+//! 发送一个值时，**所有** [`Receiver`] 句柄都会收到通知并可接收该值。
+//! 该值在通道内部只存储一次，并按需为每个 receiver 克隆。
+//! 一旦所有 receiver 都已经收到该值的克隆，该值就会从通道中释放。
 //!
-//! A channel is created by calling [`channel`], specifying the maximum number
-//! of messages the channel can retain at any given time.
+//! 调用 [`channel`] 可以创建通道，并指定通道在任意时刻最多可保留的消息数量。
 //!
-//! New [`Receiver`] handles are created by calling [`Sender::subscribe`]. The
-//! returned [`Receiver`] will receive values sent **after** the call to
-//! `subscribe`.
+//! 调用 [`Sender::subscribe`] 可以创建新的 [`Receiver`] 句柄。
+//! 返回的 [`Receiver`] 只会接收 `subscribe` 调用**之后**发送的值。
 //!
-//! This channel is also suitable for the single-producer multi-consumer
-//! use-case, where a single sender broadcasts values to many receivers.
+//! 该通道也适合单生产者、多消费者场景：一个 sender 向多个 receiver 广播值。
 //!
-//! ## Lagging
+//! ## 滞后
 //!
-//! As sent messages must be retained until **all** [`Receiver`] handles receive
-//! a clone, broadcast channels are susceptible to the "slow receiver" problem.
-//! In this case, all but one receiver are able to receive values at the rate
-//! they are sent. Because one receiver is stalled, the channel starts to fill
-//! up.
+//! 由于已发送消息必须保留到**所有** [`Receiver`] 句柄都收到克隆为止，
+//! broadcast 通道容易遇到“慢 receiver”问题。此时，除了某一个 receiver 之外，
+//! 其它 receiver 都能按发送速率接收值；因为那个 receiver 停滞，通道会开始填满。
 //!
-//! This broadcast channel implementation handles this case by setting a hard
-//! upper bound on the number of values the channel may retain at any given
-//! time. This upper bound is passed to the [`channel`] function as an argument.
+//! 该 broadcast 通道实现通过为通道可保留的值数量设置硬上限来处理这种情况。
+//! 该上限通过参数传给 [`channel`] 函数。
 //!
-//! If a value is sent when the channel is at capacity, the oldest value
-//! currently held by the channel is released. This frees up space for the new
-//! value. Any receiver that has not yet seen the released value will return
-//! [`RecvError::Lagged`] the next time [`recv`] is called.
+//! 如果通道满载时又发送新值，通道当前持有的最旧值会被释放，从而为新值腾出空间。
+//! 任何尚未看见被释放值的 receiver，在下一次调用 [`recv`] 时都会返回
+//! [`RecvError::Lagged`]。
 //!
-//! Once [`RecvError::Lagged`] is returned, the lagging receiver's position is
-//! updated to the oldest value contained by the channel. The next call to
-//! [`recv`] will return this value.
+//! 一旦返回 [`RecvError::Lagged`]，滞后 receiver 的位置会更新到通道中仍保留的最旧值。
+//! 下一次调用 [`recv`] 会返回这个值。
 //!
-//! This behavior enables a receiver to detect when it has lagged so far behind
-//! that data has been dropped. The caller may decide how to respond to this:
-//! either by aborting its task or by tolerating lost messages and resuming
-//! consumption of the channel.
+//! 这种行为允许 receiver 检测自己已经滞后到有数据被丢弃。调用者可自行决定如何处理：
+//! 中止任务，或容忍消息丢失并继续消费通道。
 //!
-//! ## Closing
+//! ## 关闭
 //!
-//! When **all** [`Sender`] handles have been dropped, no new values may be
-//! sent. At this point, the channel is "closed". Once a receiver has received
-//! all values retained by the channel, the next call to [`recv`] will return
-//! with [`RecvError::Closed`].
+//! 当**所有** [`Sender`] 句柄都被丢弃后，不能再发送新值。此时通道进入“已关闭”状态。
+//! receiver 接收完通道中保留的所有值后，下一次调用 [`recv`] 会返回
+//! [`RecvError::Closed`]。
 //!
-//! When a [`Receiver`] handle is dropped, any messages not read by the receiver
-//! will be marked as read. If this receiver was the only one not to have read
-//! that message, the message will be dropped at this point.
+//! 当 [`Receiver`] 句柄被丢弃时，该 receiver 尚未读取的所有消息都会标记为已读。
+//! 如果它是某条消息唯一尚未读取的 receiver，该消息会在此时被丢弃。
 //!
 //! [`Sender`]: crate::sync::broadcast::Sender
 //! [`Sender::subscribe`]: crate::sync::broadcast::Sender::subscribe
@@ -66,9 +51,9 @@
 //! [`RecvError::Closed`]: crate::sync::broadcast::error::RecvError::Closed
 //! [`recv`]: crate::sync::broadcast::Receiver::recv
 //!
-//! # Examples
+//! # 示例
 //!
-//! Basic usage
+//! 基本用法：
 //!
 //! ```
 //! use tokio::sync::broadcast;
@@ -93,7 +78,7 @@
 //! # }
 //! ```
 //!
-//! Handling lag
+//! 处理滞后：
 //!
 //! ```
 //! use tokio::sync::broadcast;
@@ -106,10 +91,10 @@
 //! tx.send(20).unwrap();
 //! tx.send(30).unwrap();
 //!
-//! // The receiver lagged behind
+//! // receiver 已经滞后。
 //! assert!(rx.recv().await.is_err());
 //!
-//! // At this point, we can abort or continue with lost messages
+//! // 此时可以中止，也可以接受消息丢失并继续。
 //!
 //! assert_eq!(20, rx.recv().await.unwrap());
 //! assert_eq!(30, rx.recv().await.unwrap());
@@ -131,12 +116,11 @@ use std::ptr::NonNull;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release, SeqCst};
 use std::task::{ready, Context, Poll, Waker};
 
-/// Sending-half of the [`broadcast`] channel.
+/// [`broadcast`] 通道的发送半边。
 ///
-/// May be used from many threads. Messages can be sent with
-/// [`send`][Sender::send].
+/// 可以从多个线程使用。消息可通过 [`send`][Sender::send] 发送。
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```
 /// use tokio::sync::broadcast;
@@ -166,19 +150,19 @@ pub struct Sender<T> {
     shared: Arc<Shared<T>>,
 }
 
-/// A sender that does not prevent the channel from being closed.
+/// 不会阻止通道关闭的 sender。
 ///
-/// If all [`Sender`] instances of a channel were dropped and only `WeakSender`
-/// instances remain, the channel is closed.
+/// 如果某个通道的所有 [`Sender`] 实例都已丢弃，只剩 `WeakSender` 实例，
+/// 该通道会关闭。
 ///
-/// In order to send messages, the `WeakSender` needs to be upgraded using
-/// [`WeakSender::upgrade`], which returns `Option<Sender>`. It returns `None`
-/// if all `Sender`s have been dropped, and otherwise it returns a `Sender`.
+/// 如需发送消息，必须先用 [`WeakSender::upgrade`] 将 `WeakSender` 升级。
+/// 该方法返回 `Option<Sender>`：如果所有 `Sender` 都已丢弃，则返回 `None`；
+/// 否则返回一个 `Sender`。
 ///
 /// [`Sender`]: Sender
 /// [`WeakSender::upgrade`]: WeakSender::upgrade
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```
 /// use tokio::sync::broadcast::channel;
@@ -188,10 +172,10 @@ pub struct Sender<T> {
 /// let (tx, _rx) = channel::<i32>(15);
 /// let tx_weak = tx.downgrade();
 ///
-/// // Upgrading will succeed because `tx` still exists.
+/// // `tx` 仍然存在，因此升级会成功。
 /// assert!(tx_weak.upgrade().is_some());
 ///
-/// // If we drop `tx`, then it will fail.
+/// // 如果丢弃 `tx`，升级就会失败。
 /// drop(tx);
 /// assert!(tx_weak.clone().upgrade().is_none());
 /// # }
@@ -200,17 +184,15 @@ pub struct WeakSender<T> {
     shared: Arc<Shared<T>>,
 }
 
-/// Receiving-half of the [`broadcast`] channel.
+/// [`broadcast`] 通道的接收半边。
 ///
-/// Must not be used concurrently. Messages may be retrieved using
-/// [`recv`][Receiver::recv].
+/// 不得并发使用。消息可通过 [`recv`][Receiver::recv] 获取。
 ///
-/// To turn this receiver into a `Stream`, you can use the [`BroadcastStream`]
-/// wrapper.
+/// 如需将此 receiver 转换为 `Stream`，可以使用 [`BroadcastStream`] 包装器。
 ///
 /// [`BroadcastStream`]: https://docs.rs/tokio-stream/0.1/tokio_stream/wrappers/struct.BroadcastStream.html
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```
 /// use tokio::sync::broadcast;
@@ -237,23 +219,22 @@ pub struct WeakSender<T> {
 ///
 /// [`broadcast`]: crate::sync::broadcast
 pub struct Receiver<T> {
-    /// State shared with all receivers and senders.
+    /// 所有 receiver 和 sender 共享的状态。
     shared: Arc<Shared<T>>,
 
-    /// Next position to read from
+    /// 下一次读取的位置。
     next: u64,
 }
 
 pub mod error {
-    //! Broadcast error types
+    //! broadcast 错误类型。
 
     use std::fmt;
 
-    /// Error returned by the [`send`] function on a [`Sender`].
+    /// [`Sender`] 上的 [`send`] 函数返回的错误。
     ///
-    /// A **send** operation can only fail if there are no active receivers,
-    /// implying that the message could never be received. The error contains the
-    /// message being sent as a payload so it can be recovered.
+    /// **发送**操作只有在没有活跃 receiver 时才会失败，这表示该消息永远无法被接收。
+    /// 错误会把正在发送的消息作为载荷返回，以便调用者恢复它。
     ///
     /// [`send`]: crate::sync::broadcast::Sender::send
     /// [`Sender`]: crate::sync::broadcast::Sender
@@ -268,20 +249,18 @@ pub mod error {
 
     impl<T: fmt::Debug> std::error::Error for SendError<T> {}
 
-    /// An error returned from the [`recv`] function on a [`Receiver`].
+    /// [`Receiver`] 上的 [`recv`] 函数返回的错误。
     ///
     /// [`recv`]: crate::sync::broadcast::Receiver::recv
     /// [`Receiver`]: crate::sync::broadcast::Receiver
     #[derive(Debug, PartialEq, Eq, Clone)]
     pub enum RecvError {
-        /// There are no more active senders implying no further messages will ever
-        /// be sent.
+        /// 已经没有活跃 sender，表示之后永远不会再发送消息。
         Closed,
 
-        /// The receiver lagged too far behind. Attempting to receive again will
-        /// return the oldest message still retained by the channel.
+        /// receiver 滞后太多。再次尝试接收会返回通道中仍保留的最旧消息。
         ///
-        /// Includes the number of skipped messages.
+        /// 包含跳过的消息数量。
         Lagged(u64),
     }
 
@@ -296,27 +275,24 @@ pub mod error {
 
     impl std::error::Error for RecvError {}
 
-    /// An error returned from the [`try_recv`] function on a [`Receiver`].
+    /// [`Receiver`] 上的 [`try_recv`] 函数返回的错误。
     ///
     /// [`try_recv`]: crate::sync::broadcast::Receiver::try_recv
     /// [`Receiver`]: crate::sync::broadcast::Receiver
     #[derive(Debug, PartialEq, Eq, Clone)]
     pub enum TryRecvError {
-        /// The channel is currently empty. There are still active
-        /// [`Sender`] handles, so data may yet become available.
+        /// 通道当前为空。仍有活跃的 [`Sender`] 句柄，因此之后仍可能有数据可用。
         ///
         /// [`Sender`]: crate::sync::broadcast::Sender
         Empty,
 
-        /// There are no more active senders implying no further messages will ever
-        /// be sent.
+        /// 已经没有活跃 sender，表示之后永远不会再发送消息。
         Closed,
 
-        /// The receiver lagged too far behind and has been forcibly disconnected.
-        /// Attempting to receive again will return the oldest message still
-        /// retained by the channel.
+        /// receiver 滞后太多，并已被强制移动到当前窗口。
+        /// 再次尝试接收会返回通道中仍保留的最旧消息。
         ///
-        /// Includes the number of skipped messages.
+        /// 包含跳过的消息数量。
         Lagged(u64),
     }
 
@@ -337,74 +313,73 @@ use self::error::{RecvError, SendError, TryRecvError};
 
 use super::Notify;
 
-/// Data shared between senders and receivers.
+/// sender 与 receiver 之间共享的数据。
 struct Shared<T> {
-    /// slots in the channel.
+    /// 通道中的槽位。
     buffer: Box<[Mutex<Slot<T>>]>,
 
-    /// Mask a position -> index.
+    /// 将位置映射为索引的掩码。
     mask: usize,
 
-    /// Tail of the queue. Includes the rx wait list.
+    /// 队列尾部，同时包含 receiver 等待链表。
     tail: Mutex<Tail>,
 
-    /// Number of outstanding Sender handles.
+    /// 存活的 `Sender` 句柄数量。
     num_tx: AtomicUsize,
 
-    /// Number of outstanding weak Sender handles.
+    /// 存活的 weak sender 句柄数量。
     num_weak_tx: AtomicUsize,
 
-    /// Notify when the last subscribed [`Receiver`] drops.
+    /// 最后一个已订阅 [`Receiver`] 丢弃时发出通知。
     notify_last_rx_drop: Notify,
 }
 
-/// Next position to write a value.
+/// 下一个写入值的位置，以及 receiver 等待状态。
 struct Tail {
-    /// Next position to write to.
+    /// 下一次写入的位置。
     pos: u64,
 
-    /// Number of active receivers.
+    /// 活跃 receiver 数量。
     rx_cnt: usize,
 
-    /// True if the channel is closed.
+    /// 通道是否已关闭。
     closed: bool,
 
-    /// Receivers waiting for a value.
+    /// 正在等待值的 receiver。
     waiters: LinkedList<Waiter, <Waiter as linked_list::Link>::Target>,
 }
 
-/// Slot in the buffer.
+/// 缓冲区中的槽位。
 struct Slot<T> {
-    /// Remaining number of receivers that are expected to see this value.
+    /// 预计仍需看见此值的 receiver 数量。
     ///
-    /// When this goes to zero, the value is released.
+    /// 当该计数降为零时，值会被释放。
     ///
-    /// An atomic is used as it is mutated concurrently with the slot read lock
-    /// acquired.
+    /// 这里使用原子值，因为持有槽位读锁时该计数仍可能被并发修改。
     rem: AtomicUsize,
 
-    /// Uniquely identifies the `send` stored in the slot.
+    /// 唯一标识槽位中保存的那次 `send`。
     pos: u64,
 
-    /// The value being broadcast.
+    /// 正在广播的值。
     ///
-    /// The value is set by `send` when the write lock is held. When a reader
-    /// drops, `rem` is decremented. When it hits zero, the value is dropped.
+    /// `send` 在持有写锁时设置该值。reader 丢弃时递减 `rem`；
+    /// 当 `rem` 降为零时，该值被丢弃。
     val: Option<T>,
 }
 
-/// An entry in the wait queue.
+/// 等待队列中的条目。
 struct Waiter {
-    /// True if queued.
+    /// 是否已经入队。
     queued: AtomicBool,
 
-    /// Task waiting on the broadcast channel.
+    /// 正在等待 broadcast 通道的任务。
     waker: Option<Waker>,
 
-    /// Intrusive linked-list pointers.
+    /// 侵入式链表指针。
     pointers: linked_list::Pointers<Waiter>,
 
-    /// Should not be `Unpin`.
+    /// 该节点不应为 `Unpin`。
     _p: PhantomPinned,
 }
 
@@ -431,40 +406,36 @@ struct RecvGuard<'a, T> {
     slot: MutexGuard<'a, Slot<T>>,
 }
 
-/// Receive a value future.
+/// 接收值的 future。
 struct Recv<'a, T> {
-    /// Receiver being waited on.
+    /// 正在等待的 receiver。
     receiver: &'a mut Receiver<T>,
 
-    /// Entry in the waiter `LinkedList`.
+    /// 等待者 `LinkedList` 中的条目。
     waiter: WaiterCell,
 }
 
-// The wrapper around `UnsafeCell` isolates the unsafe impl `Send` and `Sync`
-// from `Recv`.
+// 围绕 `UnsafeCell` 的包装类型，用于把 `Send` / `Sync` 的 unsafe impl 与 `Recv` 隔离。
 struct WaiterCell(UnsafeCell<Waiter>);
 
 unsafe impl Send for WaiterCell {}
 unsafe impl Sync for WaiterCell {}
 
-/// Max number of receivers. Reserve space to lock.
+/// 最大 receiver 数量，预留部分空间给锁内部使用。
 const MAX_RECEIVERS: usize = usize::MAX >> 2;
 
-/// Create a bounded, multi-producer, multi-consumer channel where each sent
-/// value is broadcasted to all active receivers.
+/// 创建有界、多生产者、多消费者通道，每个发送值都会广播给所有活跃 receiver。
 ///
-/// **Note:** The actual capacity may be greater than the provided `capacity`.
+/// **注意：** 实际容量可能大于传入的 `capacity`。
 ///
-/// All data sent on [`Sender`] will become available on every active
-/// [`Receiver`] in the same order as it was sent.
+/// [`Sender`] 上发送的所有数据，都会按发送顺序对每个活跃 [`Receiver`] 可用。
 ///
-/// The `Sender` can be cloned to `send` to the same channel from multiple
-/// points in the process or it can be used concurrently from an `Arc`. New
-/// `Receiver` handles are created by calling [`Sender::subscribe`].
+/// `Sender` 可以克隆，从进程中的多个位置向同一个通道 `send`，
+/// 也可以放在 `Arc` 中并发使用。新的 `Receiver` 句柄通过调用
+/// [`Sender::subscribe`] 创建。
 ///
-/// If all [`Receiver`] handles are dropped, the `send` method will return a
-/// [`SendError`]. Similarly, if all [`Sender`] handles are dropped, the [`recv`]
-/// method will return a [`RecvError`].
+/// 如果所有 [`Receiver`] 句柄都被丢弃，`send` 方法会返回 [`SendError`]。
+/// 类似地，如果所有 [`Sender`] 句柄都被丢弃，[`recv`] 方法会返回 [`RecvError`]。
 ///
 /// [`Sender`]: crate::sync::broadcast::Sender
 /// [`Sender::subscribe`]: crate::sync::broadcast::Sender::subscribe
@@ -473,7 +444,7 @@ const MAX_RECEIVERS: usize = usize::MAX >> 2;
 /// [`SendError`]: crate::sync::broadcast::error::SendError
 /// [`RecvError`]: crate::sync::broadcast::error::RecvError
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```
 /// use tokio::sync::broadcast;
@@ -498,15 +469,15 @@ const MAX_RECEIVERS: usize = usize::MAX >> 2;
 /// # }
 /// ```
 ///
-/// # Panics
+/// # 触发 panic 的条件
 ///
-/// This will panic if `capacity` is equal to `0`.
+/// 如果 `capacity` 等于 `0`，本函数会 panic。
 ///
-/// This pre-allocates space for `capacity` messages. Allocation failure may result in a panic or
-/// [an allocation error](std::alloc::handle_alloc_error).
+/// 本函数会为 `capacity` 条消息预先分配空间。分配失败可能导致 panic，或触发
+/// [分配错误](std::alloc::handle_alloc_error)。
 #[track_caller]
 pub fn channel<T: Clone>(capacity: usize) -> (Sender<T>, Receiver<T>) {
-    // SAFETY: In the line below we are creating one extra receiver, so there will be 1 in total.
+    // SAFETY: 下面会额外创建一个 receiver，因此总 receiver 数量为 1。
     let tx = unsafe { Sender::new_with_receiver_count(1, capacity) };
     let rx = Receiver {
         shared: tx.shared.clone(),
@@ -516,29 +487,26 @@ pub fn channel<T: Clone>(capacity: usize) -> (Sender<T>, Receiver<T>) {
 }
 
 impl<T> Sender<T> {
-    /// Creates the sending-half of the [`broadcast`] channel.
+    /// 创建 [`broadcast`] 通道的发送半边。
     ///
-    /// See the documentation of [`broadcast::channel`] for more information on this method.
+    /// 该方法的更多信息请参见 [`broadcast::channel`] 文档。
     ///
     /// [`broadcast`]: crate::sync::broadcast
     /// [`broadcast::channel`]: crate::sync::broadcast::channel
     #[track_caller]
     pub fn new(capacity: usize) -> Self {
-        // SAFETY: We don't create extra receivers, so there are 0.
+        // SAFETY: 这里不会创建额外 receiver，因此 receiver 数量为 0。
         unsafe { Self::new_with_receiver_count(0, capacity) }
     }
 
-    /// Creates the sending-half of the [`broadcast`](self) channel, and provide the receiver
-    /// count.
+    /// 创建 [`broadcast`](self) 通道的发送半边，并提供 receiver 数量。
     ///
-    /// See the documentation of [`broadcast::channel`](self::channel) for more errors when
-    /// calling this function.
+    /// 调用该函数时的错误语义请参见 [`broadcast::channel`](self::channel) 文档。
     ///
-    /// # Safety:
+    /// # Safety
     ///
-    /// The caller must ensure that the amount of receivers for this Sender is correct before
-    /// the channel functionalities are used, the count is zero by default, as this function
-    /// does not create any receivers by itself.
+    /// 调用方必须确保在使用通道功能前，此 `Sender` 的 receiver 数量是正确的。
+    /// 该函数本身不会创建 receiver，因此默认数量为零。
     #[track_caller]
     unsafe fn new_with_receiver_count(receiver_count: usize, mut capacity: usize) -> Self {
         assert!(capacity > 0, "broadcast channel capacity cannot be zero");
@@ -547,7 +515,7 @@ impl<T> Sender<T> {
             "broadcast channel capacity exceeded `usize::MAX / 2`"
         );
 
-        // Round to a power of two
+        // 向上取整到 2 的幂，便于用掩码定位槽位。
         capacity = capacity.next_power_of_two();
 
         let mut buffer = Vec::with_capacity(capacity);
@@ -577,34 +545,28 @@ impl<T> Sender<T> {
         Sender { shared }
     }
 
-    /// Attempts to send a value to all active [`Receiver`] handles, returning
-    /// it back if it could not be sent.
+    /// 尝试向所有活跃 [`Receiver`] 句柄发送一个值；如果无法发送，则把值原样返回。
     ///
-    /// A successful send occurs when there is at least one active [`Receiver`]
-    /// handle. An unsuccessful send would be one where all associated
-    /// [`Receiver`] handles have already been dropped.
+    /// 至少存在一个活跃 [`Receiver`] 句柄时，发送会成功。
+    /// 如果所有关联 [`Receiver`] 句柄都已经丢弃，发送会失败。
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// On success, the number of subscribed [`Receiver`] handles is returned.
-    /// This does not mean that this number of receivers will see the message as
-    /// a receiver may drop or lag ([see lagging](self#lagging)) before receiving
-    /// the message.
+    /// 成功时返回已订阅 [`Receiver`] 句柄数量。这不表示一定会有这些数量的 receiver
+    /// 看见消息，因为 receiver 可能在接收消息前丢弃或滞后（参见[滞后](self#lagging)）。
     ///
-    /// # Note
+    /// # 注意
     ///
-    /// A return value of `Ok` **does not** mean that the sent value will be
-    /// observed by all or any of the active [`Receiver`] handles. [`Receiver`]
-    /// handles may be dropped before receiving the sent message.
+    /// 返回 `Ok` **不**表示已发送值一定会被所有或任一活跃 [`Receiver`] 句柄观察到。
+    /// [`Receiver`] 句柄可能在接收该消息前被丢弃。
     ///
-    /// A return value of `Err` **does not** mean that future calls to `send`
-    /// will fail. New [`Receiver`] handles may be created by calling
-    /// [`subscribe`].
+    /// 返回 `Err` **不**表示未来的 `send` 调用也会失败。
+    /// 调用 [`subscribe`] 仍可创建新的 [`Receiver`] 句柄。
     ///
     /// [`Receiver`]: crate::sync::broadcast::Receiver
     /// [`subscribe`]: crate::sync::broadcast::Sender::subscribe
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::broadcast;
@@ -635,41 +597,39 @@ impl<T> Sender<T> {
             return Err(SendError(value));
         }
 
-        // Position to write into
+        // 即将写入的位置。
         let pos = tail.pos;
         let rem = tail.rx_cnt;
         let idx = (pos & self.shared.mask as u64) as usize;
 
-        // Update the tail position
+        // 更新尾部位置。
         tail.pos = tail.pos.wrapping_add(1);
 
-        // Get the slot
+        // 获取目标槽位。
         let mut slot = self.shared.buffer[idx].lock();
 
-        // Track the position
+        // 记录该槽位对应的发送位置。
         slot.pos = pos;
 
-        // Set remaining receivers
+        // 设置仍需读取该值的 receiver 数量。
         slot.rem.with_mut(|v| *v = rem);
 
-        // Write the value
+        // 写入值。
         slot.val = Some(value);
 
-        // Release the slot lock before notifying the receivers.
+        // 通知 receiver 前先释放槽位锁。
         drop(slot);
 
-        // Notify and release the mutex. This must happen after the slot lock is
-        // released, otherwise the writer lock bit could be cleared while another
-        // thread is in the critical section.
+        // 通知并释放互斥锁。这里必须发生在槽位锁释放之后，
+        // 否则写锁位可能在其它线程仍处于临界区时被清除。
         self.shared.notify_rx(tail);
 
         Ok(rem)
     }
 
-    /// Creates a new [`Receiver`] handle that will receive values sent **after**
-    /// this call to `subscribe`.
+    /// 创建新的 [`Receiver`] 句柄，它会接收本次 `subscribe` 调用**之后**发送的值。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::broadcast;
@@ -678,7 +638,7 @@ impl<T> Sender<T> {
     /// # async fn main() {
     /// let (tx, _rx) = broadcast::channel(16);
     ///
-    /// // Will not be seen
+    /// // 不会被新 receiver 看见。
     /// tx.send(10).unwrap();
     ///
     /// let mut rx = tx.subscribe();
@@ -694,10 +654,10 @@ impl<T> Sender<T> {
         new_receiver(shared)
     }
 
-    /// Converts the `Sender` to a [`WeakSender`] that does not count
-    /// towards RAII semantics, i.e. if all `Sender` instances of the
-    /// channel were dropped and only `WeakSender` instances remain,
-    /// the channel is closed.
+    /// 将 `Sender` 转换为不参与 RAII 关闭语义的 [`WeakSender`]。
+    ///
+    /// 换句话说，如果通道的所有 `Sender` 实例都已丢弃，只剩 [`WeakSender`] 实例，
+    /// 通道会被关闭。
     #[must_use = "Downgrade creates a WeakSender without destroying the original non-weak sender."]
     pub fn downgrade(&self) -> WeakSender<T> {
         self.shared.num_weak_tx.fetch_add(1, Relaxed);
@@ -706,18 +666,17 @@ impl<T> Sender<T> {
         }
     }
 
-    /// Returns the number of queued values.
+    /// 返回已入队的值数量。
     ///
-    /// A value is queued until it has either been seen by all receivers that were alive at the time
-    /// it was sent, or has been evicted from the queue by subsequent sends that exceeded the
-    /// queue's capacity.
+    /// 一个值会保持入队状态，直到发送时存活的所有 receiver 都已经看见它，
+    /// 或后续发送超过队列容量时将其逐出。
     ///
-    /// # Note
+    /// # 注意
     ///
-    /// In contrast to [`Receiver::len`], this method only reports queued values and not values that
-    /// have been evicted from the queue before being seen by all receivers.
+    /// 与 [`Receiver::len`] 不同，该方法只报告仍在队列中的值，
+    /// 不包含那些尚未被所有 receiver 看见就已经被逐出的值。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::broadcast;
@@ -735,7 +694,7 @@ impl<T> Sender<T> {
     ///
     /// rx1.recv().await.unwrap();
     ///
-    /// // The len is still 3 since rx2 hasn't seen the first value yet.
+    /// // rx2 尚未看见第一个值，因此 len 仍为 3。
     /// assert_eq!(tx.len(), 3);
     ///
     /// rx2.recv().await.unwrap();
@@ -762,9 +721,9 @@ impl<T> Sender<T> {
         self.shared.buffer.len() - low
     }
 
-    /// Returns true if there are no queued values.
+    /// 如果没有已入队的值，则返回 true。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::broadcast;
@@ -782,7 +741,7 @@ impl<T> Sender<T> {
     ///
     /// rx1.recv().await.unwrap();
     ///
-    /// // The queue is still not empty since rx2 hasn't seen the value.
+    /// // rx2 尚未看见该值，因此队列仍非空。
     /// assert!(!tx.is_empty());
     ///
     /// rx2.recv().await.unwrap();
@@ -797,17 +756,15 @@ impl<T> Sender<T> {
         self.shared.buffer[idx].lock().rem.load(SeqCst) == 0
     }
 
-    /// Returns the number of active receivers.
+    /// 返回活跃 receiver 数量。
     ///
-    /// An active receiver is a [`Receiver`] handle returned from [`channel`] or
-    /// [`subscribe`]. These are the handles that will receive values sent on
-    /// this [`Sender`].
+    /// 活跃 receiver 是由 [`channel`] 或 [`subscribe`] 返回的 [`Receiver`] 句柄。
+    /// 这些句柄会接收此 [`Sender`] 发送的值。
     ///
-    /// # Note
+    /// # 注意
     ///
-    /// It is not guaranteed that a sent message will reach this number of
-    /// receivers. Active receivers may never call [`recv`] again before
-    /// dropping.
+    /// 不保证已发送消息一定会到达这些数量的 receiver。
+    /// 活跃 receiver 可能在丢弃前再也不调用 [`recv`]。
     ///
     /// [`recv`]: crate::sync::broadcast::Receiver::recv
     /// [`Receiver`]: crate::sync::broadcast::Receiver
@@ -815,7 +772,7 @@ impl<T> Sender<T> {
     /// [`subscribe`]: crate::sync::broadcast::Sender::subscribe
     /// [`channel`]: crate::sync::broadcast::channel
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::broadcast;
@@ -838,9 +795,9 @@ impl<T> Sender<T> {
         tail.rx_cnt
     }
 
-    /// Returns `true` if senders belong to the same channel.
+    /// 如果两个 sender 属于同一个通道，则返回 `true`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::broadcast;
@@ -861,10 +818,9 @@ impl<T> Sender<T> {
         Arc::ptr_eq(&self.shared, &other.shared)
     }
 
-    /// A future which completes when the number of [Receiver]s subscribed to this `Sender` reaches
-    /// zero.
+    /// 当订阅到此 `Sender` 的 [Receiver] 数量变为零时完成的 future。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use futures::FutureExt;
@@ -891,7 +847,7 @@ impl<T> Sender<T> {
             let notified = self.shared.notify_last_rx_drop.notified();
 
             {
-                // Ensure the lock drops if the channel isn't closed
+                // 确保通道未关闭时锁会在此作用域结束处释放。
                 let tail = self.shared.tail.lock();
                 if tail.closed {
                     return;
@@ -909,27 +865,26 @@ impl<T> Sender<T> {
         self.shared.notify_rx(tail);
     }
 
-    /// Returns the number of [`Sender`] handles.
+    /// 返回 [`Sender`] 句柄数量。
     pub fn strong_count(&self) -> usize {
         self.shared.num_tx.load(Acquire)
     }
 
-    /// Returns the number of [`WeakSender`] handles.
+    /// 返回 [`WeakSender`] 句柄数量。
     pub fn weak_count(&self) -> usize {
         self.shared.num_weak_tx.load(Acquire)
     }
 }
 
-/// Create a new `Receiver` which reads starting from the tail.
+/// 创建从当前尾部开始读取的新 `Receiver`。
 fn new_receiver<T>(shared: Arc<Shared<T>>) -> Receiver<T> {
     let mut tail = shared.tail.lock();
 
     assert!(tail.rx_cnt != MAX_RECEIVERS, "max receivers");
 
     if tail.rx_cnt == 0 {
-        // Potentially need to re-open the channel, if a new receiver has been added between calls
-        // to poll(). Note that we use rx_cnt == 0 instead of is_closed since is_closed also
-        // applies if the sender has been dropped
+        // 如果在两次 poll() 之间添加了新 receiver，可能需要重新打开通道。
+        // 注意这里使用 rx_cnt == 0 而不是 is_closed，因为 sender 被丢弃时也会使 is_closed 为真。
         tail.closed = false;
     }
 
@@ -941,9 +896,10 @@ fn new_receiver<T>(shared: Arc<Shared<T>>) -> Receiver<T> {
     Receiver { shared, next }
 }
 
-/// List used in `Shared::notify_rx`. It wraps a guarded linked list
-/// and gates the access to it on the `Shared.tail` mutex. It also empties
-/// the list on drop.
+/// `Shared::notify_rx` 使用的列表。
+///
+/// 它包装一个受保护的链表，并通过 `Shared.tail` 互斥锁限制访问。
+/// drop 时还会清空列表。
 struct WaitersList<'a, T> {
     list: GuardedLinkedList<Waiter, <Waiter as linked_list::Link>::Target>,
     is_empty: bool,
@@ -952,8 +908,8 @@ struct WaitersList<'a, T> {
 
 impl<'a, T> Drop for WaitersList<'a, T> {
     fn drop(&mut self) {
-        // If the list is not empty, we unlink all waiters from it.
-        // We do not wake the waiters to avoid double panics.
+        // 如果列表非空，将所有 waiter 从中解除链接。
+        // 这里不唤醒 waiter，以避免双重 panic。
         if !self.is_empty {
             let _lock_guard = self.shared.tail.lock();
             while self.list.pop_back().is_some() {}
@@ -976,13 +932,13 @@ impl<'a, T> WaitersList<'a, T> {
         }
     }
 
-    /// Removes the last element from the guarded list. Modifying this list
-    /// requires an exclusive access to the main list in `Notify`.
+    /// 从受保护列表中移除最后一个元素。
+    ///
+    /// 修改该列表需要拥有 `Notify` 中主列表的独占访问权。
     fn pop_back_locked(&mut self, _tail: &mut Tail) -> Option<NonNull<Waiter>> {
         let result = self.list.pop_back();
         if result.is_none() {
-            // Save information about emptiness to avoid waiting for lock
-            // in the destructor.
+            // 记录空列表信息，避免析构时再等待锁。
             self.is_empty = true;
         }
         result
@@ -991,19 +947,18 @@ impl<'a, T> WaitersList<'a, T> {
 
 impl<T> Shared<T> {
     fn notify_rx<'a, 'b: 'a>(&'b self, mut tail: MutexGuard<'a, Tail>) {
-        // It is critical for `GuardedLinkedList` safety that the guard node is
-        // pinned in memory and is not dropped until the guarded list is dropped.
+        // 为保证 `GuardedLinkedList` 安全，guard 节点必须固定在内存中，
+        // 并且必须等受保护列表先被丢弃后才能丢弃。
         let guard = Waiter::new();
         pin!(guard);
 
-        // We move all waiters to a secondary list. It uses a `GuardedLinkedList`
-        // underneath to allow every waiter to safely remove itself from it.
+        // 将所有 waiter 移入一个辅助列表。辅助列表底层使用 `GuardedLinkedList`，
+        // 使每个 waiter 都能安全地把自己从列表中移除。
         //
-        // * This list will be still guarded by the `waiters` lock.
-        //   `NotifyWaitersList` wrapper makes sure we hold the lock to modify it.
-        // * This wrapper will empty the list on drop. It is critical for safety
-        //   that we will not leave any list entry with a pointer to the local
-        //   guard node after this function returns / panics.
+        // * 该列表仍由 `waiters` 锁保护。
+        //   `NotifyWaitersList` 包装器确保修改它时我们持有锁。
+        // * 该包装器会在 drop 时清空列表。为保证安全，在本函数返回或 panic 后，
+        //   不能留下任何仍指向本地 guard 节点的列表条目。
         let mut list = WaitersList::new(std::mem::take(&mut tail.waiters), guard.as_ref(), self);
 
         let mut wakers = WakeList::new();
@@ -1012,19 +967,18 @@ impl<T> Shared<T> {
                 match list.pop_back_locked(&mut tail) {
                     Some(waiter) => {
                         unsafe {
-                            // Safety: accessing `waker` is safe because
-                            // the tail lock is held.
+                            // Safety: 持有 tail 锁时，访问 `waker` 是安全的。
                             if let Some(waker) = (*waiter.as_ptr()).waker.take() {
                                 wakers.push(waker);
                             }
 
-                            // Safety: `queued` is atomic.
+                            // Safety: `queued` 是原子值。
                             let queued = &(*waiter.as_ptr()).queued;
-                            // `Relaxed` suffices because the tail lock is held.
+                            // 已持有 tail 锁，因此 `Relaxed` 足够。
                             assert!(queued.load(Relaxed));
-                            // `Release` is needed to synchronize with `Recv::drop`.
-                            // It is critical to set this variable **after** waker
-                            // is extracted, otherwise we may data race with `Recv::drop`.
+                            // 需要 `Release` 与 `Recv::drop` 同步。
+                            // 必须在取出 waker **之后**设置该变量，
+                            // 否则可能与 `Recv::drop` 发生数据竞争。
                             queued.store(false, Release);
                         }
                     }
@@ -1034,21 +988,20 @@ impl<T> Shared<T> {
                 }
             }
 
-            // Release the lock before waking.
+            // 唤醒前释放锁。
             drop(tail);
 
-            // Before we acquire the lock again all sorts of things can happen:
-            // some waiters may remove themselves from the list and new waiters
-            // may be added. This is fine since at worst we will unnecessarily
-            // wake up waiters which will then queue themselves again.
+            // 再次获取锁前可能发生各种变化：有些 waiter 可能自行从列表移除，
+            // 也可能加入新的 waiter。这是可以接受的，最坏情况只是多唤醒某些 waiter，
+            // 它们随后会再次把自己入队。
 
             wakers.wake_all();
 
-            // Acquire the lock again.
+            // 再次获取锁。
             tail = self.tail.lock();
         }
 
-        // Release the lock before waking.
+        // 唤醒前释放锁。
         drop(tail);
 
         wakers.wake_all();
@@ -1073,17 +1026,17 @@ impl<T> Drop for Sender<T> {
 }
 
 impl<T> WeakSender<T> {
-    /// Tries to convert a `WeakSender` into a [`Sender`].
+    /// 尝试将 `WeakSender` 转换为 [`Sender`]。
     ///
-    /// This will return `Some` if there are other `Sender` instances alive and
-    /// the channel wasn't previously dropped, otherwise `None` is returned.
+    /// 如果仍有其它 `Sender` 实例存活，且通道此前没有被丢弃，则返回 `Some`；
+    /// 否则返回 `None`。
     #[must_use]
     pub fn upgrade(&self) -> Option<Sender<T>> {
         let mut tx_count = self.shared.num_tx.load(Acquire);
 
         loop {
             if tx_count == 0 {
-                // channel is closed so this WeakSender can not be upgraded
+                // 通道已经关闭，因此这个 WeakSender 无法升级。
                 return None;
             }
 
@@ -1102,12 +1055,12 @@ impl<T> WeakSender<T> {
         }
     }
 
-    /// Returns the number of [`Sender`] handles.
+    /// 返回 [`Sender`] 句柄数量。
     pub fn strong_count(&self) -> usize {
         self.shared.num_tx.load(Acquire)
     }
 
-    /// Returns the number of [`WeakSender`] handles.
+    /// 返回 [`WeakSender`] 句柄数量。
     pub fn weak_count(&self) -> usize {
         self.shared.num_weak_tx.load(Acquire)
     }
@@ -1129,21 +1082,18 @@ impl<T> Drop for WeakSender<T> {
 }
 
 impl<T> Receiver<T> {
-    /// Returns the number of messages that were sent into the channel and that
-    /// this [`Receiver`] has yet to receive.
+    /// 返回已经发送进通道、但此 [`Receiver`] 尚未接收的消息数量。
     ///
-    /// If the returned value from `len` is larger than the next largest power of 2
-    /// of the capacity of the channel any call to [`recv`] will return an
-    /// `Err(RecvError::Lagged)` and any call to [`try_recv`] will return an
-    /// `Err(TryRecvError::Lagged)`, e.g. if the capacity of the channel is 10,
-    /// [`recv`] will start to return `Err(RecvError::Lagged)` once `len` returns
-    /// values larger than 16.
+    /// 如果 `len` 返回值大于通道容量向上取整后的 2 的幂，则任何 [`recv`] 调用都会返回
+    /// `Err(RecvError::Lagged)`，任何 [`try_recv`] 调用都会返回
+    /// `Err(TryRecvError::Lagged)`。例如，通道容量为 10 时，一旦 `len` 返回大于 16 的值，
+    /// [`recv`] 就会开始返回 `Err(RecvError::Lagged)`。
     ///
     /// [`Receiver`]: crate::sync::broadcast::Receiver
     /// [`recv`]: crate::sync::broadcast::Receiver::recv
     /// [`try_recv`]: crate::sync::broadcast::Receiver::try_recv
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::broadcast;
@@ -1167,12 +1117,11 @@ impl<T> Receiver<T> {
         (next_send_pos - self.next) as usize
     }
 
-    /// Returns true if there aren't any messages in the channel that the [`Receiver`]
-    /// has yet to receive.
+    /// 如果通道中没有此 [`Receiver`] 尚未接收的消息，则返回 true。
     ///
     /// [`Receiver`]: crate::sync::broadcast::Receiver
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::broadcast;
@@ -1196,9 +1145,9 @@ impl<T> Receiver<T> {
         self.len() == 0
     }
 
-    /// Returns `true` if receivers belong to the same channel.
+    /// 如果两个 receiver 属于同一个通道，则返回 `true`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::broadcast;
@@ -1219,57 +1168,50 @@ impl<T> Receiver<T> {
         Arc::ptr_eq(&self.shared, &other.shared)
     }
 
-    /// Locks the next value if there is one.
+    /// 如果存在下一个值，则锁定该值所在槽位。
     fn recv_ref(
         &mut self,
         waiter: Option<(&UnsafeCell<Waiter>, &Waker)>,
     ) -> Result<RecvGuard<'_, T>, TryRecvError> {
         let idx = (self.next & self.shared.mask as u64) as usize;
 
-        // The slot holding the next value to read
+        // 保存下一个待读值的槽位。
         let mut slot = self.shared.buffer[idx].lock();
 
         if slot.pos != self.next {
-            // Release the `slot` lock before attempting to acquire the `tail`
-            // lock. This is required because `send2` acquires the tail lock
-            // first followed by the slot lock. Acquiring the locks in reverse
-            // order here would result in a potential deadlock: `recv_ref`
-            // acquires the `slot` lock and attempts to acquire the `tail` lock
-            // while `send2` acquired the `tail` lock and attempts to acquire
-            // the slot lock.
+            // 尝试获取 `tail` 锁前先释放 `slot` 锁。这是必要的，因为 `send`
+            // 会先获取 tail 锁再获取 slot 锁。如果这里反向获取锁，就可能死锁：
+            // `recv_ref` 持有 `slot` 锁并尝试获取 `tail` 锁，同时 `send` 持有 `tail`
+            // 锁并尝试获取 `slot` 锁。
             drop(slot);
 
             let mut old_waker = None;
 
             let mut tail = self.shared.tail.lock();
 
-            // Acquire slot lock again
+            // 重新获取槽位锁。
             slot = self.shared.buffer[idx].lock();
 
-            // Make sure the position did not change. This could happen in the
-            // unlikely event that the buffer is wrapped between dropping the
-            // read lock and acquiring the tail lock.
+            // 确保位置没有变化。在释放读锁到获取 tail 锁之间，
+            // 缓冲区极少数情况下可能已经回绕。
             if slot.pos != self.next {
                 let next_pos = slot.pos.wrapping_add(self.shared.buffer.len() as u64);
 
                 if next_pos == self.next {
-                    // At this point the channel is empty for *this* receiver. If
-                    // it's been closed, then that's what we return, otherwise we
-                    // set a waker and return empty.
+                    // 此时通道对*这个* receiver 来说为空。如果通道已关闭，
+                    // 则返回关闭错误；否则注册 waker 并返回空。
                     if tail.closed {
                         return Err(TryRecvError::Closed);
                     }
 
-                    // Store the waker
+                    // 保存 waker。
                     if let Some((waiter, waker)) = waiter {
-                        // Safety: called while locked.
+                        // Safety: 调用时已持有锁。
                         unsafe {
-                            // Only queue if not already queued
+                            // 仅在尚未入队时才入队。
                             waiter.with_mut(|ptr| {
-                                // If there is no waker **or** if the currently
-                                // stored waker references a **different** task,
-                                // track the tasks' waker to be notified on
-                                // receipt of a new value.
+                                // 如果没有 waker，或当前存储的 waker 指向**不同**任务，
+                                // 则记录当前任务的 waker，用于收到新值时通知它。
                                 match (*ptr).waker {
                                     Some(ref w) if w.will_wake(waker) => {}
                                     _ => {
@@ -1277,12 +1219,10 @@ impl<T> Receiver<T> {
                                     }
                                 }
 
-                                // If the waiter is not already queued, enqueue it.
-                                // `Relaxed` order suffices: we have synchronized with
-                                // all writers through the tail lock that we hold.
+                                // 如果 waiter 尚未入队，则将其入队。
+                                // `Relaxed` 内存序足够：我们通过持有的 tail 锁与所有写入者同步。
                                 if !(*ptr).queued.load(Relaxed) {
-                                    // `Relaxed` order suffices: all the readers will
-                                    // synchronize with this write through the tail lock.
+                                    // `Relaxed` 内存序足够：所有 reader 都会通过 tail 锁与该写入同步。
                                     (*ptr).queued.store(true, Relaxed);
                                     tail.waiters.push_front(NonNull::new_unchecked(&mut *ptr));
                                 }
@@ -1290,7 +1230,7 @@ impl<T> Receiver<T> {
                         }
                     }
 
-                    // Drop the old waker after releasing the locks.
+                    // 释放锁后再丢弃旧 waker。
                     drop(slot);
                     drop(tail);
                     drop(old_waker);
@@ -1298,18 +1238,16 @@ impl<T> Receiver<T> {
                     return Err(TryRecvError::Empty);
                 }
 
-                // At this point, the receiver has lagged behind the sender by
-                // more than the channel capacity. The receiver will attempt to
-                // catch up by skipping dropped messages and setting the
-                // internal cursor to the **oldest** message stored by the
-                // channel.
+                // 此时 receiver 已经落后 sender 超过通道容量。
+                // receiver 会跳过已丢弃消息，并把内部游标设置到通道当前保存的**最旧**消息，
+                // 以尝试追上发送端。
                 let next = tail.pos.wrapping_sub(self.shared.buffer.len() as u64);
 
                 let missed = next.wrapping_sub(self.next);
 
                 drop(tail);
 
-                // The receiver is slow but no values have been missed
+                // receiver 较慢，但还没有错过值。
                 if missed == 0 {
                     self.next = self.next.wrapping_add(1);
 
@@ -1327,24 +1265,23 @@ impl<T> Receiver<T> {
         Ok(RecvGuard { slot })
     }
 
-    /// Returns the number of [`Sender`] handles.
+    /// 返回 [`Sender`] 句柄数量。
     pub fn sender_strong_count(&self) -> usize {
         self.shared.num_tx.load(Acquire)
     }
 
-    /// Returns the number of [`WeakSender`] handles.
+    /// 返回 [`WeakSender`] 句柄数量。
     pub fn sender_weak_count(&self) -> usize {
         self.shared.num_weak_tx.load(Acquire)
     }
 
-    /// Checks if a channel is closed.
+    /// 检查通道是否已经关闭。
     ///
-    /// This method returns `true` if the channel has been closed. The channel is closed
-    /// when all [`Sender`] have been dropped.
+    /// 如果通道已经关闭，本方法返回 `true`。当所有 [`Sender`] 都已丢弃时，通道会关闭。
     ///
     /// [`Sender`]: crate::sync::broadcast::Sender
     ///
-    /// # Examples
+    /// # 示例
     /// ```
     /// use tokio::sync::broadcast;
     ///
@@ -1359,19 +1296,18 @@ impl<T> Receiver<T> {
     /// # }
     /// ```
     pub fn is_closed(&self) -> bool {
-        // Channel is closed when there are no strong senders left active
+        // 没有活跃强 sender 时，通道视为关闭。
         self.shared.num_tx.load(Acquire) == 0
     }
 }
 
 impl<T: Clone> Receiver<T> {
-    /// Re-subscribes to the channel starting from the current tail element.
+    /// 从当前尾部元素开始重新订阅通道。
     ///
-    /// This [`Receiver`] handle will receive a clone of all values sent
-    /// **after** it has resubscribed. This will not include elements that are
-    /// in the queue of the current receiver. Consider the following example.
+    /// 此 [`Receiver`] 句柄会接收重新订阅**之后**发送的所有值的克隆。
+    /// 它不会包含当前 receiver 队列中已有的元素。请看下面的示例。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::broadcast;
@@ -1392,32 +1328,27 @@ impl<T: Clone> Receiver<T> {
         let shared = self.shared.clone();
         new_receiver(shared)
     }
-    /// Receives the next value for this receiver.
+    /// 接收此 receiver 的下一个值。
     ///
-    /// Each [`Receiver`] handle will receive a clone of all values sent
-    /// **after** it has subscribed.
+    /// 每个 [`Receiver`] 句柄都会接收其订阅**之后**发送的所有值的克隆。
     ///
-    /// `Err(RecvError::Closed)` is returned when all `Sender` halves have
-    /// dropped, indicating that no further values can be sent on the channel.
+    /// 当所有 `Sender` 半边都已丢弃时，返回 `Err(RecvError::Closed)`，
+    /// 表示该通道上不会再发送更多值。
     ///
-    /// If the [`Receiver`] handle falls behind, once the channel is full, newly
-    /// sent values will overwrite old values. At this point, a call to [`recv`]
-    /// will return with `Err(RecvError::Lagged)` and the [`Receiver`]'s
-    /// internal cursor is updated to point to the oldest value still held by
-    /// the channel. A subsequent call to [`recv`] will return this value
-    /// **unless** it has been since overwritten.
+    /// 如果 [`Receiver`] 句柄落后，一旦通道填满，新发送的值会覆盖旧值。
+    /// 此时调用 [`recv`] 会返回 `Err(RecvError::Lagged)`，并且 [`Receiver`] 的内部游标会更新为
+    /// 指向通道仍保留的最旧值。后续再次调用 [`recv`] 会返回该值，
+    /// **除非**它随后又被覆盖。
     ///
-    /// # Cancel safety
+    /// # 取消安全
     ///
-    /// This method is cancel safe. If `recv` is used as the event in a
-    /// [`tokio::select!`](crate::select) statement and some other branch
-    /// completes first, it is guaranteed that no messages were received on this
-    /// channel.
+    /// 该方法是取消安全的。如果把 `recv` 作为 [`tokio::select!`](crate::select) 的分支使用，
+    /// 而其他分支先完成，则可以保证该通道上没有消息被接收。
     ///
     /// [`Receiver`]: crate::sync::broadcast::Receiver
     /// [`recv`]: crate::sync::broadcast::Receiver::recv
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::broadcast;
@@ -1442,7 +1373,7 @@ impl<T: Clone> Receiver<T> {
     /// # }
     /// ```
     ///
-    /// Handling lag
+    /// 处理滞后：
     ///
     /// ```
     /// use tokio::sync::broadcast;
@@ -1455,10 +1386,10 @@ impl<T: Clone> Receiver<T> {
     /// tx.send(20).unwrap();
     /// tx.send(30).unwrap();
     ///
-    /// // The receiver lagged behind
+    /// // receiver 已经滞后。
     /// assert!(rx.recv().await.is_err());
     ///
-    /// // At this point, we can abort or continue with lost messages
+    /// // 此时可以中止，也可以接受消息丢失并继续。
     ///
     /// assert_eq!(20, rx.recv().await.unwrap());
     /// assert_eq!(30, rx.recv().await.unwrap());
@@ -1468,30 +1399,26 @@ impl<T: Clone> Receiver<T> {
         cooperative(Recv::new(self)).await
     }
 
-    /// Attempts to return a pending value on this receiver without awaiting.
+    /// 尝试在不等待的情况下返回此 receiver 上的待接收值。
     ///
-    /// This is useful for a flavor of "optimistic check" before deciding to
-    /// await on a receiver.
+    /// 这适合在决定 await receiver 前做一种“乐观检查”。
     ///
-    /// Compared with [`recv`], this function has three failure cases instead of two
-    /// (one for closed, one for an empty buffer, one for a lagging receiver).
+    /// 与 [`recv`] 相比，本函数有三类失败情况而不是两类：
+    /// 通道关闭、缓冲区为空、receiver 滞后。
     ///
-    /// `Err(TryRecvError::Closed)` is returned when all `Sender` halves have
-    /// dropped, indicating that no further values can be sent on the channel.
+    /// 当所有 `Sender` 半边都已丢弃时，返回 `Err(TryRecvError::Closed)`，
+    /// 表示该通道上不会再发送更多值。
     ///
-    /// If the [`Receiver`] handle falls behind, once the channel is full, newly
-    /// sent values will overwrite old values. At this point, a call to [`recv`]
-    /// will return with `Err(TryRecvError::Lagged)` and the [`Receiver`]'s
-    /// internal cursor is updated to point to the oldest value still held by
-    /// the channel. A subsequent call to [`try_recv`] will return this value
-    /// **unless** it has been since overwritten. If there are no values to
-    /// receive, `Err(TryRecvError::Empty)` is returned.
+    /// 如果 [`Receiver`] 句柄落后，一旦通道填满，新发送的值会覆盖旧值。
+    /// 此时调用 [`recv`] 会返回 `Err(TryRecvError::Lagged)`，并且 [`Receiver`] 的内部游标会更新为
+    /// 指向通道仍保留的最旧值。后续再次调用 [`try_recv`] 会返回该值，
+    /// **除非**它随后又被覆盖。如果没有值可接收，则返回 `Err(TryRecvError::Empty)`。
     ///
     /// [`recv`]: crate::sync::broadcast::Receiver::recv
     /// [`try_recv`]: crate::sync::broadcast::Receiver::try_recv
     /// [`Receiver`]: crate::sync::broadcast::Receiver
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::broadcast;
@@ -1513,14 +1440,13 @@ impl<T: Clone> Receiver<T> {
         guard.clone_value().ok_or(TryRecvError::Closed)
     }
 
-    /// Blocking receive to call outside of asynchronous contexts.
+    /// 用于异步上下文之外的阻塞接收。
     ///
-    /// # Panics
+    /// # 触发 panic 的条件
     ///
-    /// This function panics if called within an asynchronous execution
-    /// context.
+    /// 如果在异步执行上下文中调用该函数，则会 panic。
     ///
-    /// # Examples
+    /// # 示例
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
     /// # {
@@ -1563,11 +1489,11 @@ impl<T> Drop for Receiver<T> {
         while self.next < until {
             match self.recv_ref(None) {
                 Ok(_) => {}
-                // The channel is closed
+                // 通道已经关闭。
                 Err(TryRecvError::Closed) => break,
-                // Ignore lagging, we will catch up
+                // 忽略滞后，后续循环会追上。
                 Err(TryRecvError::Lagged(..)) => {}
-                // Can't be empty
+                // 不应为空。
                 Err(TryRecvError::Empty) => panic!("unexpected empty broadcast channel"),
             }
         }
@@ -1587,11 +1513,10 @@ impl<'a, T> Recv<'a, T> {
         }
     }
 
-    /// A custom `project` implementation is used in place of `pin-project-lite`
-    /// as a custom drop implementation is needed.
+    /// 这里使用自定义 `project` 实现替代 `pin-project-lite`，因为需要自定义 drop 逻辑。
     fn project(self: Pin<&mut Self>) -> (&mut Receiver<T>, &UnsafeCell<Waiter>) {
         unsafe {
-            // Safety: Receiver is Unpin
+            // Safety: Receiver 是 Unpin。
             is_unpin::<&mut Receiver<T>>();
 
             let me = self.get_unchecked_mut();
@@ -1624,34 +1549,31 @@ where
 
 impl<'a, T> Drop for Recv<'a, T> {
     fn drop(&mut self) {
-        // Safety: `waiter.queued` is atomic.
-        // Acquire ordering is required to synchronize with
-        // `Shared::notify_rx` before we drop the object.
+        // Safety: `waiter.queued` 是原子值。
+        // 丢弃对象前，需要使用 Acquire 内存序与 `Shared::notify_rx` 同步。
         let queued = self
             .waiter
             .0
             .with(|ptr| unsafe { (*ptr).queued.load(Acquire) });
 
-        // If the waiter is queued, we need to unlink it from the waiters list.
-        // If not, no further synchronization is required, since the waiter
-        // is not in the list and, as such, is not shared with any other threads.
+        // 如果 waiter 已入队，需要将其从 waiters 列表中解除链接。
+        // 如果没有入队，则无需进一步同步，因为 waiter 不在列表中，
+        // 也就不会与其它线程共享。
         if queued {
-            // Acquire the tail lock. This is required for safety before accessing
-            // the waiter node.
+            // 访问 waiter 节点前必须获取 tail 锁，以保证安全。
             let mut tail = self.receiver.shared.tail.lock();
 
-            // Safety: tail lock is held.
-            // `Relaxed` order suffices because we hold the tail lock.
+            // Safety: 已持有 tail 锁。
+            // 持有 tail 锁时，`Relaxed` 内存序足够。
             let queued = self
                 .waiter
                 .0
                 .with_mut(|ptr| unsafe { (*ptr).queued.load(Relaxed) });
 
             if queued {
-                // Remove the node
+                // 移除节点。
                 //
-                // safety: tail lock is held and the wait node is verified to be in
-                // the list.
+                // Safety: 已持有 tail 锁，并且已经确认等待节点在列表中。
                 unsafe {
                     self.waiter.0.with_mut(|ptr| {
                         tail.waiters.remove((&mut *ptr).into());
@@ -1664,7 +1586,7 @@ impl<'a, T> Drop for Recv<'a, T> {
 
 /// # Safety
 ///
-/// `Waiter` is forced to be !Unpin.
+/// `Waiter` 被强制为 `!Unpin`。
 unsafe impl linked_list::Link for Waiter {
     type Handle = NonNull<Waiter>;
     type Target = Waiter;
@@ -1711,7 +1633,7 @@ impl<'a, T> RecvGuard<'a, T> {
 
 impl<'a, T> Drop for RecvGuard<'a, T> {
     fn drop(&mut self) {
-        // Decrement the remaining counter
+        // 递减剩余 receiver 计数。
         if 1 == self.slot.rem.fetch_sub(1, SeqCst) {
             self.slot.val = None;
         }

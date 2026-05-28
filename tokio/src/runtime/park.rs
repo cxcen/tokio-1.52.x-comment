@@ -65,7 +65,7 @@ const PARKED: usize = 1;
 /// 线程状态：已通知（有待处理的唤醒信号）
 const NOTIFIED: usize = 2;
 
-/// 线程局部变量：每个线程的 ParkThread 实例（避免重复创建）
+// 线程局部变量：每个线程的 ParkThread 实例（避免重复创建）。
 tokio_thread_local! {
     static CURRENT_PARKER: ParkThread = ParkThread::new();
 }

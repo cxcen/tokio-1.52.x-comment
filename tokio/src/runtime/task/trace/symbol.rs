@@ -3,21 +3,19 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ptr;
 
-/// A symbol in a backtrace.
+/// # backtrace 中的符号
 ///
-/// This wrapper type serves two purposes. The first is that it provides a
-/// representation of a symbol that can be inserted into hashmaps and hashsets;
-/// the [`backtrace`] crate does not define [`Hash`], [`PartialEq`], or [`Eq`]
-/// on [`BacktraceSymbol`], and recommends that users define their own wrapper
-/// which implements these traits.
+/// `Symbol` 是 `BacktraceSymbol` 的可哈希包装，承担两个职责：
 ///
-/// Second, this wrapper includes a `parent_hash` field that uniquely
-/// identifies this symbol's position in its trace. Otherwise, e.g., our code
-/// would not be able to distinguish between recursive calls of a function at
-/// different depths.
+/// 1. 让符号可以放入 `HashMap`/`HashSet`。`backtrace` crate 没有为
+///    `BacktraceSymbol` 实现 `Hash`、`PartialEq` 或 `Eq`，并建议用户定义包装类型。
+/// 2. 通过 `parent_hash` 唯一标识此符号在 trace 中的位置。否则递归函数在不同深度的调用
+///    可能被错误地合并为同一个节点。
 #[derive(Clone)]
 pub(super) struct Symbol {
+    /// 原始 backtrace 符号。
     pub(super) symbol: BacktraceSymbol,
+    /// 父链路的滚动 hash，用于区分相同函数在不同调用深度的位置。
     pub(super) parent_hash: u64,
 }
 

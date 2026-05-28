@@ -1,13 +1,18 @@
-//! Contains utilities for stdout and stderr.
+//! stdout 和 stderr 共享的内部工具。
 use crate::io::AsyncWrite;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 /// # Windows
-/// [`AsyncWrite`] adapter that finds last char boundary in given buffer and does not write the rest,
-/// if buffer contents seems to be `utf8`. Otherwise it only trims buffer down to `DEFAULT_MAX_BUF_SIZE`.
-/// That's why, wrapped writer will always receive well-formed utf-8 bytes.
-/// # Other platforms
-/// Passes data to `inner` as is.
+///
+/// [`AsyncWrite`] 适配器：当缓冲区看起来是 UTF-8 文本时，找到最后一个完整字符边界，
+/// 避免把不完整字符写给 Windows stdio；如果缓冲区不像 UTF-8，则只按
+/// `DEFAULT_MAX_BUF_SIZE` 截断。
+///
+/// 因此，被包装的 writer 在文本路径下总能收到格式完整的 UTF-8 字节序列。
+///
+/// # 其它平台
+///
+/// 非 Windows 平台不需要该修正，数据会原样传给 `inner`。
 #[derive(Debug)]
 pub(crate) struct SplitByUtf8BoundaryIfWindows<W> {
     inner: W,
@@ -19,10 +24,10 @@ impl<W> SplitByUtf8BoundaryIfWindows<W> {
     }
 }
 
-// this constant is defined by Unicode standard.
+// Unicode 标准规定一个码点最多使用 4 个字节。
 const MAX_BYTES_PER_CHAR: usize = 4;
 
-// Subject for tweaking here
+// 用于判断“看起来像文本”的采样倍数；值越大，误判二进制数据的概率越低。
 const MAGIC_CONST: usize = 8;
 
 impl<W> crate::io::AsyncWrite for SplitByUtf8BoundaryIfWindows<W>
@@ -34,17 +39,14 @@ where
         cx: &mut Context<'_>,
         mut buf: &[u8],
     ) -> Poll<Result<usize, std::io::Error>> {
-        // just a closure to avoid repetitive code
+        // 用闭包统一调用内部 writer，避免多个分支重复写转发代码。
         let mut call_inner = move |buf| Pin::new(&mut self.inner).poll_write(cx, buf);
 
-        // 1. Only windows stdio can suffer from non-utf8.
-        // We also check for `test` so that we can write some tests
-        // for further code. Since `AsyncWrite` can always shrink
-        // buffer at its discretion, excessive (i.e. in tests) shrinking
-        // does not break correctness.
-        // 2. If buffer is small, it will not be shrunk.
-        // That's why, it's "textness" will not change, so we don't have
-        // to fixup it.
+        // 1. 只有 Windows stdio 会受到非完整 UTF-8 片段影响；测试构建也进入该路径，
+        //    方便覆盖下面的边界处理。`AsyncWrite` 允许实现自行缩短写入缓冲区，
+        //    因此测试中的额外缩短不会破坏正确性。
+        // 2. 缓冲区较小时不会被截断，文本/二进制性质不会因为本适配器发生变化，
+        //    也不需要额外修正字符边界。
         if cfg!(not(any(target_os = "windows", test)))
             || buf.len() <= crate::io::blocking::DEFAULT_MAX_BUF_SIZE
         {
@@ -53,17 +55,12 @@ where
 
         buf = &buf[..crate::io::blocking::DEFAULT_MAX_BUF_SIZE];
 
-        // Now there are two possibilities.
-        // If caller gave is binary buffer, we **should not** shrink it
-        // anymore, because excessive shrinking hits performance.
-        // If caller gave as binary buffer, we  **must** additionally
-        // shrink it to strip incomplete char at the end of buffer.
-        // that's why check we will perform now is allowed to have
-        // false-positive.
-
-        // Now let's look at the first MAX_BYTES_PER_CHAR * MAGIC_CONST bytes.
-        // if they are (possibly incomplete) utf8, then we can be quite sure
-        // that input buffer was utf8.
+        // 截断到默认上限后有两种情况：
+        // - 如果输入是二进制数据，不应继续收缩，否则会造成额外性能损失。
+        // - 如果输入是文本数据，必须去掉尾部不完整字符，避免 Windows stdio 收到非法 UTF-8。
+        //
+        // 因此下面的检测允许少量假阳性：只检查前 `MAX_BYTES_PER_CHAR * MAGIC_CONST` 字节。
+        // 如果这段前缀是完整或仅尾部不完整的 UTF-8，就认为整段输入很可能是文本。
 
         let have_to_fix_up = match std::str::from_utf8(&buf[..MAX_BYTES_PER_CHAR * MAGIC_CONST]) {
             Ok(_) => true,
@@ -74,10 +71,9 @@ where
         };
 
         if have_to_fix_up {
-            // We must pop several bytes at the end which form incomplete
-            // character. To achieve it, we exploit UTF8 encoding:
-            // for any code point, all bytes except first start with 0b10 prefix.
-            // see https://en.wikipedia.org/wiki/UTF-8#Encoding for details
+            // 尾部可能包含不完整字符，需要回退到上一个 UTF-8 字符边界。
+            // UTF-8 中除首字节外的延续字节都以 0b10 开头，因此可以从尾部反向查找首字节。
+            // 参考：https://en.wikipedia.org/wiki/UTF-8#Encoding
             let trailing_incomplete_char_size = buf
                 .iter()
                 .rev()
@@ -177,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // takes a really long time with miri
+    #[cfg_attr(miri, ignore)] // 在 Miri 下耗时很长，跳过该压力路径。
     fn test_splitter() {
         let data = str::repeat("█", DEFAULT_MAX_BUF_SIZE);
         let mut wr = super::SplitByUtf8BoundaryIfWindows::new(TextMockWriter);
@@ -191,11 +187,9 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // takes a really long time with miri
+    #[cfg_attr(miri, ignore)] // 在 Miri 下耗时很长，跳过该压力路径。
     fn test_pseudo_text() {
-        // In this test we write a piece of binary data, whose beginning is
-        // text though. We then validate that even in this corner case buffer
-        // was not shrunk too much.
+        // 写入一段以文本开头的二进制数据，验证这种边界情况下缓冲区不会被过度缩短。
         let checked_count = super::MAGIC_CONST * super::MAX_BYTES_PER_CHAR;
         let mut data: Vec<u8> = str::repeat("a", checked_count).into();
         data.extend(std::iter::repeat(0b1010_1010).take(DEFAULT_MAX_BUF_SIZE - checked_count + 1));
@@ -207,16 +201,15 @@ mod tests {
             .block_on(async {
                 splitter.write_all(&data).await.unwrap();
             });
-        // Check that at most two writes were performed
+        // 最多允许两次写入：第一次被截断，第二次写完剩余数据。
         assert!(writer.write_history.len() <= 2);
-        // Check that all has been written
+        // 所有输入字节最终都必须被写出。
         assert_eq!(
             writer.write_history.iter().copied().sum::<usize>(),
             data.len()
         );
-        // Check that at most MAX_BYTES_PER_CHAR + 1 (i.e. 5) bytes were shrunk
-        // from the buffer: one because it was outside of DEFAULT_MAX_BUF_SIZE boundary, and
-        // up to one "utf8 code point".
+        // 第一次写入最多只能缩短 `MAX_BYTES_PER_CHAR + 1` 字节：
+        // 一个字节来自超出 `DEFAULT_MAX_BUF_SIZE` 的边界，另外最多一个 UTF-8 码点来自字符边界修正。
         assert!(data.len() - writer.write_history[0] <= super::MAX_BYTES_PER_CHAR + 1);
     }
 }

@@ -11,31 +11,29 @@ cfg_time! {
 use std::fmt;
 use std::task::{Context, Poll};
 
-/// Sends values to the associated `Receiver`.
+/// 向关联的 `Receiver` 发送值。
 ///
-/// Instances are created by the [`channel`] function.
+/// 实例由 [`channel`] 创建。
 ///
-/// To convert the `Sender` into a `Sink` or use it in a poll function, you can
-/// use the [`PollSender`] utility.
+/// 如果需要把 `Sender` 转换为 `Sink`，或在 poll 函数中使用发送端，可使用
+/// [`PollSender`] 工具。
 ///
 /// [`PollSender`]: https://docs.rs/tokio-util/latest/tokio_util/sync/struct.PollSender.html
 pub struct Sender<T> {
     chan: chan::Tx<T, Semaphore>,
 }
 
-/// A sender that does not prevent the channel from being closed.
+/// 不会阻止通道关闭的弱发送端。
 ///
-/// If all [`Sender`] instances of a channel were dropped and only `WeakSender`
-/// instances remain, the channel is closed.
+/// 如果某个通道的所有 [`Sender`] 都已丢弃，只剩 `WeakSender`，该通道会关闭。
 ///
-/// In order to send messages, the `WeakSender` needs to be upgraded using
-/// [`WeakSender::upgrade`], which returns `Option<Sender>`. It returns `None`
-/// if all `Sender`s have been dropped, and otherwise it returns a `Sender`.
+/// 发送消息前必须先调用 [`WeakSender::upgrade`] 升级为 `Option<Sender>`。如果所有强
+/// 发送端都已丢弃，返回 `None`；否则返回新的 `Sender`。
 ///
 /// [`Sender`]: Sender
 /// [`WeakSender::upgrade`]: WeakSender::upgrade
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```
 /// use tokio::sync::mpsc::channel;
@@ -45,10 +43,10 @@ pub struct Sender<T> {
 /// let (tx, _rx) = channel::<i32>(15);
 /// let tx_weak = tx.downgrade();
 ///
-/// // Upgrading will succeed because `tx` still exists.
+/// // `tx` 仍然存在，因此升级成功。
 /// assert!(tx_weak.upgrade().is_some());
 ///
-/// // If we drop `tx`, then it will fail.
+/// // 丢弃最后一个强发送端后，升级失败。
 /// drop(tx);
 /// assert!(tx_weak.clone().upgrade().is_none());
 /// # }
@@ -57,10 +55,10 @@ pub struct WeakSender<T> {
     chan: Arc<chan::Chan<T, Semaphore>>,
 }
 
-/// Permits to send one value into the channel.
+/// 发送一个值所需的容量许可。
 ///
-/// `Permit` values are returned by [`Sender::reserve()`] and [`Sender::try_reserve()`]
-/// and are used to guarantee channel capacity before generating a message to send.
+/// [`Sender::reserve()`] 和 [`Sender::try_reserve()`] 会返回 `Permit`。调用方可先预约
+/// 容量，再生成要发送的消息，避免等待容量时丢弃已经生成的值。
 ///
 /// [`Sender::reserve()`]: Sender::reserve
 /// [`Sender::try_reserve()`]: Sender::try_reserve
@@ -68,10 +66,10 @@ pub struct Permit<'a, T> {
     chan: &'a chan::Tx<T, Semaphore>,
 }
 
-/// An [`Iterator`] of [`Permit`] that can be used to hold `n` slots in the channel.
+/// [`Permit`] 的迭代器，用于一次持有通道中的 `n` 个槽位。
 ///
-/// `PermitIterator` values are returned by [`Sender::reserve_many()`] and [`Sender::try_reserve_many()`]
-/// and are used to guarantee channel capacity before generating `n` messages to send.
+/// [`Sender::reserve_many()`] 和 [`Sender::try_reserve_many()`] 会返回 `PermitIterator`。
+/// 它用于在生成 `n` 条消息前先保证有 `n` 个可用容量。
 ///
 /// [`Sender::reserve_many()`]: Sender::reserve_many
 /// [`Sender::try_reserve_many()`]: Sender::try_reserve_many
@@ -80,14 +78,12 @@ pub struct PermitIterator<'a, T> {
     n: usize,
 }
 
-/// Owned permit to send one value into the channel.
+/// 拥有发送端所有权的单值发送许可。
 ///
-/// This is identical to the [`Permit`] type, except that it moves the sender
-/// rather than borrowing it.
+/// 它与 [`Permit`] 语义相同，但会移动发送端，而不是借用发送端。
 ///
-/// `OwnedPermit` values are returned by [`Sender::reserve_owned()`] and
-/// [`Sender::try_reserve_owned()`] and are used to guarantee channel capacity
-/// before generating a message to send.
+/// [`Sender::reserve_owned()`] 和 [`Sender::try_reserve_owned()`] 会返回 `OwnedPermit`。
+/// 它用于在生成消息前先保证通道容量，并允许许可跨 `'static` 边界移动。
 ///
 /// [`Permit`]: Permit
 /// [`Sender::reserve_owned()`]: Sender::reserve_owned
@@ -96,43 +92,37 @@ pub struct OwnedPermit<T> {
     chan: Option<chan::Tx<T, Semaphore>>,
 }
 
-/// Receives values from the associated `Sender`.
+/// 从关联的 `Sender` 接收值。
 ///
-/// Instances are created by the [`channel`] function.
+/// 实例由 [`channel`] 创建。
 ///
-/// This receiver can be turned into a `Stream` using [`ReceiverStream`].
+/// 可通过 [`ReceiverStream`] 把该接收端转换为 `Stream`。
 ///
 /// [`ReceiverStream`]: https://docs.rs/tokio-stream/0.1/tokio_stream/wrappers/struct.ReceiverStream.html
 pub struct Receiver<T> {
-    /// The channel receiver.
+    /// 通道接收端。
     chan: chan::Rx<T, Semaphore>,
 }
 
-/// Creates a bounded mpsc channel for communicating between asynchronous tasks
-/// with backpressure.
+/// 创建带背压的有界 `mpsc` 通道，用于异步任务之间通信。
 ///
-/// The channel will buffer up to the provided number of messages.  Once the
-/// buffer is full, attempts to send new messages will wait until a message is
-/// received from the channel. The provided buffer capacity must be at least 1.
+/// 通道最多缓冲 `buffer` 条消息。缓冲区满后，新的发送会等待接收端消费消息。提供的缓冲
+/// 容量必须至少为 `1`。
 ///
-/// All data sent on `Sender` will become available on `Receiver` in the same
-/// order as it was sent.
+/// 通过 `Sender` 发送的所有数据都会按发送顺序在 `Receiver` 上可见。
 ///
-/// The `Sender` can be cloned to `send` to the same channel from multiple code
-/// locations. Only one `Receiver` is supported.
+/// `Sender` 可以克隆，从多个位置向同一通道发送；接收端只支持一个 `Receiver`。
 ///
-/// If the `Receiver` is disconnected while trying to `send`, the `send` method
-/// will return a `SendError`. Similarly, if `Sender` is disconnected while
-/// trying to `recv`, the `recv` method will return `None`.
+/// 如果发送时 `Receiver` 已断开，`send` 返回 `SendError`。类似地，如果接收时所有
+/// `Sender` 都已断开，`recv` 返回 `None`。
 ///
-/// # Panics
+/// # 触发 panic 的条件
 ///
-/// Panics if the buffer capacity is 0, or too large. Currently the maximum
-/// capacity is [`Semaphore::MAX_PERMITS`].
+/// 如果缓冲容量为 `0` 或过大，会 panic。当前最大容量为 [`Semaphore::MAX_PERMITS`]。
 ///
 /// [`Semaphore::MAX_PERMITS`]: crate::sync::Semaphore::MAX_PERMITS
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```rust
 /// use tokio::sync::mpsc;
@@ -170,8 +160,11 @@ pub fn channel<T>(buffer: usize) -> (Sender<T>, Receiver<T>) {
     (tx, rx)
 }
 
-/// Channel semaphore is a tuple of the semaphore implementation and a `usize`
-/// representing the channel bound.
+/// 有界通道的容量控制结构。
+///
+/// # 实现说明
+///
+/// `semaphore` 管理可用 permit；`bound` 保存初始容量，用于判断通道是否已经完全 idle。
 #[derive(Debug)]
 pub(crate) struct Semaphore {
     pub(crate) semaphore: semaphore::Semaphore,
@@ -183,30 +176,24 @@ impl<T> Receiver<T> {
         Receiver { chan }
     }
 
-    /// Receives the next value for this receiver.
+    /// 接收该接收端的下一个值。
     ///
-    /// This method returns `None` if the channel has been closed and there are
-    /// no remaining messages in the channel's buffer. This indicates that no
-    /// further values can ever be received from this `Receiver`. The channel is
-    /// closed when all senders have been dropped, or when [`close`] is called.
+    /// 如果通道已经关闭，且缓冲区中没有剩余消息，则返回 `None`。这表示该 `Receiver`
+    /// 后续不会再收到值。通道会在所有发送端丢弃或调用 [`close`] 后关闭。
     ///
-    /// If there are no messages in the channel's buffer, but the channel has
-    /// not yet been closed, this method will sleep until a message is sent or
-    /// the channel is closed.  Note that if [`close`] is called, but there are
-    /// still outstanding [`Permits`] from before it was closed, the channel is
-    /// not considered closed by `recv` until the permits are released.
+    /// 如果缓冲区为空但通道尚未关闭，该方法会等待，直到新消息发送或通道关闭。注意：
+    /// 如果已经调用 [`close`]，但关闭前仍有未释放的 [`Permits`]，则这些 permit 释放前，
+    /// `recv` 不认为通道已完全关闭。
     ///
-    /// # Cancel safety
+    /// # 取消安全
     ///
-    /// This method is cancel safe. If `recv` is used as the event in a
-    /// [`tokio::select!`](crate::select) statement and some other branch
-    /// completes first, it is guaranteed that no messages were received on this
-    /// channel.
+    /// 该方法取消安全。如果在 [`tokio::select!`](crate::select) 中把 `recv` 作为一个分支，
+    /// 且其它分支先完成，可以保证本通道没有消息被该调用接收。
     ///
     /// [`close`]: Self::close
     /// [`Permits`]: struct@crate::sync::mpsc::Permit
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -224,7 +211,7 @@ impl<T> Receiver<T> {
     /// # }
     /// ```
     ///
-    /// Values are buffered:
+    /// 值会被缓冲：
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -245,38 +232,29 @@ impl<T> Receiver<T> {
         poll_fn(|cx| self.chan.recv(cx)).await
     }
 
-    /// Receives the next values for this receiver and extends `buffer`.
+    /// 接收多个值并追加到 `buffer`。
     ///
-    /// This method extends `buffer` by no more than a fixed number of values
-    /// as specified by `limit`. If `limit` is zero, the function immediately
-    /// returns `0`. The return value is the number of values added to `buffer`.
+    /// 该方法最多向 `buffer` 追加 `limit` 个值。如果 `limit` 为 `0`，函数立即返回 `0`。
+    /// 返回值表示实际追加到 `buffer` 的值数量。
     ///
-    /// For `limit > 0`, if there are no messages in the channel's queue, but
-    /// the channel has not yet been closed, this method will sleep until a
-    /// message is sent or the channel is closed. Note that if [`close`] is
-    /// called, but there are still outstanding [`Permits`] from before it was
-    /// closed, the channel is not considered closed by `recv_many` until the
-    /// permits are released.
+    /// 当 `limit > 0` 且队列为空但通道尚未关闭时，该方法会等待，直到有消息发送或通道关闭。
+    /// 注意：如果已经调用 [`close`]，但关闭前仍有未释放的 [`Permits`]，则这些 permit
+    /// 释放前，`recv_many` 不认为通道已完全关闭。
     ///
-    /// For non-zero values of `limit`, this method will never return `0` unless
-    /// the channel has been closed and there are no remaining messages in the
-    /// channel's queue. This indicates that no further values can ever be
-    /// received from this `Receiver`. The channel is closed when all senders
-    /// have been dropped, or when [`close`] is called.
+    /// 对非零 `limit`，只有在通道关闭且队列中没有剩余消息时才会返回 `0`。这表示该
+    /// `Receiver` 后续不会再收到值。通道会在所有发送端丢弃或调用 [`close`] 后关闭。
     ///
-    /// The capacity of `buffer` is increased as needed.
+    /// `buffer` 的容量会按需增长。
     ///
-    /// # Cancel safety
+    /// # 取消安全
     ///
-    /// This method is cancel safe. If `recv_many` is used as the event in a
-    /// [`tokio::select!`](crate::select) statement and some other branch
-    /// completes first, it is guaranteed that no messages were received on this
-    /// channel.
+    /// 该方法取消安全。如果在 [`tokio::select!`](crate::select) 中把 `recv_many` 作为分支，
+    /// 且其它分支先完成，可以保证本通道没有消息被该调用接收。
     ///
     /// [`close`]: Self::close
     /// [`Permits`]: struct@crate::sync::mpsc::Permit
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -291,26 +269,22 @@ impl<T> Receiver<T> {
     /// tx2.send("second").await.unwrap();
     /// tx2.send("third").await.unwrap();
     ///
-    /// // Call `recv_many` to receive up to `limit` (2) values.
+    /// // 调用 `recv_many`，最多接收 `limit` 个值。
     /// assert_eq!(2, rx.recv_many(&mut buffer, limit).await);
     /// assert_eq!(vec!["first", "second"], buffer);
     ///
-    /// // If the buffer is full, the next call to `recv_many`
-    /// // reserves additional capacity.
+    /// // 如果 `buffer` 已满，下次 `recv_many` 会追加容量。
     /// assert_eq!(1, rx.recv_many(&mut buffer, 1).await);
     ///
     /// tokio::spawn(async move {
     ///     tx.send("fourth").await.unwrap();
     /// });
     ///
-    /// // 'tx' is dropped, but `recv_many`
-    /// // is guaranteed not to return 0 as the channel
-    /// // is not yet closed.
+    /// // `tx` 已丢弃，但通道尚未关闭，因此 `recv_many` 保证不会返回 `0`。
     /// assert_eq!(1, rx.recv_many(&mut buffer, 1).await);
     /// assert_eq!(vec!["first", "second", "third", "fourth"], buffer);
     ///
-    /// // Once the last sender is dropped, the channel is
-    /// // closed and `recv_many` returns 0, capacity unchanged.
+    /// // 最后一个发送端丢弃后通道关闭，`recv_many` 返回 `0`，容量不变。
     /// drop(tx2);
     /// assert_eq!(0, rx.recv_many(&mut buffer, limit).await);
     /// assert_eq!(vec!["first", "second", "third", "fourth"], buffer);
@@ -321,16 +295,15 @@ impl<T> Receiver<T> {
         poll_fn(|cx| self.chan.recv_many(cx, buffer, limit)).await
     }
 
-    /// Tries to receive the next value for this receiver.
+    /// 尝试为该接收端接收下一个值。
     ///
-    /// This method returns the [`Empty`] error if the channel is currently
-    /// empty, but there are still outstanding [senders] or [permits].
+    /// 如果通道当前为空，但仍有存活的[发送端][senders]或 [permit][permits]，返回
+    /// [`Empty`]。
     ///
-    /// This method returns the [`Disconnected`] error if the channel is
-    /// currently empty, and there are no outstanding [senders] or [permits].
+    /// 如果通道当前为空，且没有存活的[发送端][senders]或 [permit][permits]，返回
+    /// [`Disconnected`]。
     ///
-    /// Unlike the [`poll_recv`] method, this method will never return an
-    /// [`Empty`] error spuriously.
+    /// 与 [`poll_recv`] 不同，该方法不会伪造 [`Empty`] 错误。
     ///
     /// [`Empty`]: crate::sync::mpsc::error::TryRecvError::Empty
     /// [`Disconnected`]: crate::sync::mpsc::error::TryRecvError::Disconnected
@@ -338,7 +311,7 @@ impl<T> Receiver<T> {
     /// [senders]: crate::sync::mpsc::Sender
     /// [permits]: crate::sync::mpsc::Permit
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -354,7 +327,7 @@ impl<T> Receiver<T> {
     /// assert_eq!(Err(TryRecvError::Empty), rx.try_recv());
     ///
     /// tx.send("hello").await.unwrap();
-    /// // Drop the last sender, closing the channel.
+    /// // 丢弃最后一个发送端，关闭通道。
     /// drop(tx);
     ///
     /// assert_eq!(Ok("hello"), rx.try_recv());
@@ -365,35 +338,28 @@ impl<T> Receiver<T> {
         self.chan.try_recv()
     }
 
-    /// Blocking receive to call outside of asynchronous contexts.
+    /// 在异步上下文外调用的阻塞接收。
     ///
-    /// This method returns `None` if the channel has been closed and there are
-    /// no remaining messages in the channel's buffer. This indicates that no
-    /// further values can ever be received from this `Receiver`. The channel is
-    /// closed when all senders have been dropped, or when [`close`] is called.
+    /// 如果通道已经关闭，且缓冲区中没有剩余消息，则返回 `None`。这表示该 `Receiver`
+    /// 后续不会再收到值。通道会在所有发送端丢弃或调用 [`close`] 后关闭。
     ///
-    /// If there are no messages in the channel's buffer, but the channel has
-    /// not yet been closed, this method will block until a message is sent or
-    /// the channel is closed.
+    /// 如果缓冲区为空但通道尚未关闭，该方法会阻塞当前线程，直到有消息发送或通道关闭。
     ///
-    /// This method is intended for use cases where you are sending from
-    /// asynchronous code to synchronous code, and will work even if the sender
-    /// is not using [`blocking_send`] to send the message.
+    /// 该方法适用于从异步代码发送到同步代码的场景；即使发送端没有使用
+    /// [`blocking_send`] 发送消息，也可以正常工作。
     ///
-    /// Note that if [`close`] is called, but there are still outstanding
-    /// [`Permits`] from before it was closed, the channel is not considered
-    /// closed by `blocking_recv` until the permits are released.
+    /// 注意：如果已经调用 [`close`]，但关闭前仍有未释放的 [`Permits`]，则这些 permit
+    /// 释放前，`blocking_recv` 不认为通道已完全关闭。
     ///
     /// [`close`]: Self::close
     /// [`Permits`]: struct@crate::sync::mpsc::Permit
     /// [`blocking_send`]: fn@crate::sync::mpsc::Sender::blocking_send
     ///
-    /// # Panics
+    /// # 触发 panic 的条件
     ///
-    /// This function panics if called within an asynchronous execution
-    /// context.
+    /// 如果在异步执行上下文中调用该函数，会 panic。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -425,9 +391,9 @@ impl<T> Receiver<T> {
         crate::future::block_on(self.recv())
     }
 
-    /// Variant of [`Self::recv_many`] for blocking contexts.
+    /// [`Self::recv_many`] 的阻塞上下文版本。
     ///
-    /// The same conditions as in [`Self::blocking_recv`] apply.
+    /// 适用条件与 [`Self::blocking_recv`] 相同。
     #[track_caller]
     #[cfg(feature = "sync")]
     #[cfg_attr(docsrs, doc(alias = "recv_many_blocking"))]
@@ -435,21 +401,18 @@ impl<T> Receiver<T> {
         crate::future::block_on(self.recv_many(buffer, limit))
     }
 
-    /// Closes the receiving half of a channel without dropping it.
+    /// 关闭通道接收半部，但不丢弃接收端。
     ///
-    /// This prevents any further messages from being sent on the channel while
-    /// still enabling the receiver to drain messages that are buffered. Any
-    /// outstanding [`Permit`] values will still be able to send messages.
+    /// 这会阻止后续消息发送，同时允许接收端继续 drain 已缓冲的消息。任何已经存在的
+    /// [`Permit`] 仍然可以发送消息。
     ///
-    /// To guarantee that no messages are dropped, after calling `close()`,
-    /// `recv()` must be called until `None` is returned. If there are
-    /// outstanding [`Permit`] or [`OwnedPermit`] values, the `recv` method will
-    /// not return `None` until those are released.
+    /// 为保证不丢消息，调用 `close()` 后必须持续调用 `recv()`，直到返回 `None`。如果仍有
+    /// [`Permit`] 或 [`OwnedPermit`] 未释放，`recv` 不会返回 `None`。
     ///
     /// [`Permit`]: Permit
     /// [`OwnedPermit`]: OwnedPermit
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -472,22 +435,22 @@ impl<T> Receiver<T> {
     ///     println!("got {}", msg);
     /// }
     ///
-    /// // Channel closed and no messages are lost.
+    /// // 通道已关闭，且没有消息丢失。
     /// # }
     /// ```
     pub fn close(&mut self) {
         self.chan.close();
     }
 
-    /// Checks if a channel is closed.
+    /// 检查通道是否已经关闭。
     ///
-    /// This method returns `true` if the channel has been closed. The channel is closed
-    /// when all [`Sender`] have been dropped, or when [`Receiver::close`] is called.
+    /// 当所有 [`Sender`] 都被丢弃，或调用 [`Receiver::close`] 后，通道视为关闭，此时返回
+    /// `true`。
     ///
     /// [`Sender`]: crate::sync::mpsc::Sender
     /// [`Receiver::close`]: crate::sync::mpsc::Receiver::close
     ///
-    /// # Examples
+    /// # 示例
     /// ```
     /// use tokio::sync::mpsc;
     ///
@@ -505,11 +468,11 @@ impl<T> Receiver<T> {
         self.chan.is_closed()
     }
 
-    /// Checks if a channel is empty.
+    /// 检查通道是否为空。
     ///
-    /// This method returns `true` if the channel has no messages.
+    /// 通道中没有消息时返回 `true`。
     ///
-    /// # Examples
+    /// # 示例
     /// ```
     /// use tokio::sync::mpsc;
     ///
@@ -527,9 +490,9 @@ impl<T> Receiver<T> {
         self.chan.is_empty()
     }
 
-    /// Returns the number of messages in the channel.
+    /// 返回通道中的消息数量。
     ///
-    /// # Examples
+    /// # 示例
     /// ```
     /// use tokio::sync::mpsc;
     ///
@@ -546,14 +509,13 @@ impl<T> Receiver<T> {
         self.chan.len()
     }
 
-    /// Returns the current capacity of the channel.
+    /// 返回通道当前可用容量。
     ///
-    /// The capacity goes down when the sender sends a value by calling [`Sender::send`] or by reserving
-    /// capacity with [`Sender::reserve`]. The capacity goes up when values are received.
-    /// This is distinct from [`max_capacity`], which always returns buffer capacity initially
-    /// specified when calling [`channel`].
+    /// 发送端调用 [`Sender::send`] 发送值或通过 [`Sender::reserve`] 预约容量时，当前容量会
+    /// 减少；接收端收到值后，当前容量会增加。这不同于 [`max_capacity`]：后者始终返回
+    /// 调用 [`channel`] 时指定的初始缓冲容量。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -564,23 +526,23 @@ impl<T> Receiver<T> {
     ///
     /// assert_eq!(rx.capacity(), 5);
     ///
-    /// // Making a reservation drops the capacity by one.
+    /// // 预约一个槽位会让当前容量减少 1。
     /// let permit = tx.reserve().await.unwrap();
     /// assert_eq!(rx.capacity(), 4);
     /// assert_eq!(rx.len(), 0);
     ///
-    /// // Sending and receiving a value increases the capacity by one.
+    /// // 发送并接收一个值后，当前容量增加 1。
     /// permit.send(());
     /// assert_eq!(rx.len(), 1);
     /// rx.recv().await.unwrap();
     /// assert_eq!(rx.capacity(), 5);
     ///
-    /// // Directly sending a message drops the capacity by one.
+    /// // 直接发送消息也会让当前容量减少 1。
     /// tx.send(()).await.unwrap();
     /// assert_eq!(rx.capacity(), 4);
     /// assert_eq!(rx.len(), 1);
     ///
-    /// // Receiving the message increases the capacity by one.
+    /// // 接收该消息后，当前容量增加 1。
     /// rx.recv().await.unwrap();
     /// assert_eq!(rx.capacity(), 5);
     /// assert_eq!(rx.len(), 0);
@@ -592,15 +554,13 @@ impl<T> Receiver<T> {
         self.chan.semaphore().semaphore.available_permits()
     }
 
-    /// Returns the maximum buffer capacity of the channel.
+    /// 返回通道的最大缓冲容量。
     ///
-    /// The maximum capacity is the buffer capacity initially specified when calling
-    /// [`channel`]. This is distinct from [`capacity`], which returns the *current*
-    /// available buffer capacity: as messages are sent and received, the value
-    /// returned by [`capacity`] will go up or down, whereas the value
-    /// returned by [`max_capacity`] will remain constant.
+    /// 最大容量是调用 [`channel`] 时指定的初始缓冲容量。这不同于 [`capacity`]，后者返回
+    /// 当前可用缓冲容量：随着消息发送和接收，[`capacity`] 返回值会上下变化，而
+    /// [`max_capacity`] 返回值保持不变。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -609,14 +569,14 @@ impl<T> Receiver<T> {
     /// # async fn main() {
     /// let (tx, rx) = mpsc::channel::<()>(5);
     ///
-    /// // both max capacity and capacity are the same at first
+    /// // 初始状态下，最大容量和当前容量相同。
     /// assert_eq!(rx.max_capacity(), 5);
     /// assert_eq!(rx.capacity(), 5);
     ///
-    /// // Making a reservation doesn't change the max capacity.
+    /// // 预约容量不会改变最大容量。
     /// let permit = tx.reserve().await.unwrap();
     /// assert_eq!(rx.max_capacity(), 5);
-    /// // but drops the capacity by one
+    /// // 但会让当前容量减少 1。
     /// assert_eq!(rx.capacity(), 4);
     /// # }
     /// ```
@@ -626,52 +586,41 @@ impl<T> Receiver<T> {
         self.chan.semaphore().bound
     }
 
-    /// Polls to receive the next message on this channel.
+    /// 轮询接收该通道的下一条消息。
     ///
-    /// This method returns:
+    /// 返回值：
     ///
-    ///  * `Poll::Pending` if no messages are available but the channel is not
-    ///    closed, or if a spurious failure happens.
-    ///  * `Poll::Ready(Some(message))` if a message is available.
-    ///  * `Poll::Ready(None)` if the channel has been closed and all messages
-    ///    sent before it was closed have been received.
+    /// - `Poll::Pending`：暂无可用消息，但通道尚未关闭，或发生了可重试的伪失败。
+    /// - `Poll::Ready(Some(message))`：有消息可接收。
+    /// - `Poll::Ready(None)`：通道已关闭，且关闭前发送的所有消息都已接收。
     ///
-    /// When the method returns `Poll::Pending`, the `Waker` in the provided
-    /// `Context` is scheduled to receive a wakeup when a message is sent on any
-    /// receiver, or when the channel is closed.  Note that on multiple calls to
-    /// `poll_recv` or `poll_recv_many`, only the `Waker` from the `Context`
-    /// passed to the most recent call is scheduled to receive a wakeup.
+    /// 返回 `Poll::Pending` 时，传入 `Context` 中的 `Waker` 会在任一发送端发送消息或通道
+    /// 关闭时被唤醒。多次调用 `poll_recv` 或 `poll_recv_many` 时，只有最近一次调用传入
+    /// 的 `Waker` 会被保留。
     ///
-    /// If this method returns `Poll::Pending` due to a spurious failure, then
-    /// the `Waker` will be notified when the situation causing the spurious
-    /// failure has been resolved. Note that receiving such a wakeup does not
-    /// guarantee that the next call will succeed — it could fail with another
-    /// spurious failure.
+    /// 如果因为伪失败返回 `Poll::Pending`，导致伪失败的状态解决后会唤醒该 `Waker`。
+    /// 收到唤醒不保证下一次调用一定成功；它仍可能再次遇到伪失败。
     pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<T>> {
         self.chan.recv(cx)
     }
 
-    /// Polls to receive multiple messages on this channel, extending the provided buffer.
+    /// 轮询接收多条消息，并追加到给定 `buffer`。
     ///
-    /// This method returns:
-    /// * `Poll::Pending` if no messages are available but the channel is not closed, or if a
-    ///   spurious failure happens.
-    /// * `Poll::Ready(count)` where `count` is the number of messages successfully received and
-    ///   stored in `buffer`. This can be less than, or equal to, `limit`.
-    /// * `Poll::Ready(0)` if `limit` is set to zero or when the channel is closed.
+    /// 返回值：
     ///
-    /// When the method returns `Poll::Pending`, the `Waker` in the provided
-    /// `Context` is scheduled to receive a wakeup when a message is sent on any
-    /// receiver, or when the channel is closed.  Note that on multiple calls to
-    /// `poll_recv` or `poll_recv_many`, only the `Waker` from the `Context`
-    /// passed to the most recent call is scheduled to receive a wakeup.
+    /// - `Poll::Pending`：暂无可用消息，但通道尚未关闭，或发生了可重试的伪失败。
+    /// - `Poll::Ready(count)`：`count` 是成功接收并写入 `buffer` 的消息数量，可能小于
+    ///   或等于 `limit`。
+    /// - `Poll::Ready(0)`：`limit` 为 `0`，或通道已关闭。
     ///
-    /// Note that this method does not guarantee that exactly `limit` messages
-    /// are received. Rather, if at least one message is available, it returns
-    /// as many messages as it can up to the given limit. This method returns
-    /// zero only if the channel is closed (or if `limit` is zero).
+    /// 返回 `Poll::Pending` 时，传入 `Context` 中的 `Waker` 会在任一发送端发送消息或通道
+    /// 关闭时被唤醒。多次调用 `poll_recv` 或 `poll_recv_many` 时，只有最近一次调用传入
+    /// 的 `Waker` 会被保留。
     ///
-    /// # Examples
+    /// 该方法不保证正好接收 `limit` 条消息。只要至少有一条消息可用，它会在给定上限内
+    /// 尽可能多地接收。只有通道关闭或 `limit` 为 `0` 时才返回 `0`。
+    ///
+    /// # 示例
     ///
     /// ```
     /// use std::task::{Context, Poll};
@@ -686,12 +635,12 @@ impl<T> Receiver<T> {
     /// }
     ///
     /// impl<'a> Future for MyReceiverFuture<'a> {
-    ///     type Output = usize; // Number of messages received
+    ///     type Output = usize; // 接收到的消息数量
     ///
     ///     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     ///         let MyReceiverFuture { receiver, buffer, limit } = &mut *self;
     ///
-    ///         // Now `receiver` and `buffer` are mutable references, and `limit` is copied
+    ///         // 此处 `receiver` 和 `buffer` 是可变引用，`limit` 已复制。
     ///         match receiver.poll_recv_many(cx, *buffer, *limit) {
     ///             Poll::Pending => Poll::Pending,
     ///             Poll::Ready(count) => Poll::Ready(count),
@@ -728,12 +677,12 @@ impl<T> Receiver<T> {
         self.chan.recv_many(cx, buffer, limit)
     }
 
-    /// Returns the number of [`Sender`] handles.
+    /// 返回 [`Sender`] 句柄数量。
     pub fn sender_strong_count(&self) -> usize {
         self.chan.sender_strong_count()
     }
 
-    /// Returns the number of [`WeakSender`] handles.
+    /// 返回 [`WeakSender`] 句柄数量。
     pub fn sender_weak_count(&self) -> usize {
         self.chan.sender_weak_count()
     }
@@ -754,43 +703,34 @@ impl<T> Sender<T> {
         Sender { chan }
     }
 
-    /// Sends a value, waiting until there is capacity.
+    /// 发送一个值，并在容量不足时等待可用槽位。
     ///
-    /// A successful send occurs when it is determined that the other end of the
-    /// channel has not hung up already. An unsuccessful send would be one where
-    /// the corresponding receiver has already been closed. Note that a return
-    /// value of `Err` means that the data will never be received, but a return
-    /// value of `Ok` does not mean that the data will be received. It is
-    /// possible for the corresponding receiver to hang up immediately after
-    /// this function returns `Ok`.
+    /// 发送成功只表示调用时确认通道另一端尚未断开；发送失败表示对应的接收端已经关闭。
+    /// 注意，返回 `Err` 表示该数据一定不会被接收，但返回 `Ok` 不保证数据最终会被接收，
+    /// 因为接收端可能在本函数返回 `Ok` 后立刻关闭。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// If the receive half of the channel is closed, either due to [`close`]
-    /// being called or the [`Receiver`] handle dropping, the function returns
-    /// an error. The error includes the value passed to `send`.
+    /// 如果通道的接收半边已经关闭，即调用了 [`close`] 或 [`Receiver`] 句柄已被丢弃，
+    /// 本函数会返回错误。错误中包含传给 `send` 的值。
     ///
     /// [`close`]: Receiver::close
     /// [`Receiver`]: Receiver
     ///
-    /// # Cancel safety
+    /// # 取消安全
     ///
-    /// If `send` is used as the event in a [`tokio::select!`](crate::select)
-    /// statement and some other branch completes first, then it is guaranteed
-    /// that the message was not sent. **However, in that case, the message
-    /// is dropped and will be lost.**
+    /// 如果将 `send` 作为 [`tokio::select!`](crate::select) 的分支使用，而其他分支先完成，
+    /// 则可以保证消息尚未发送。**但是在这种情况下，消息会被丢弃并丢失。**
     ///
-    /// To avoid losing messages, use [`reserve`](Self::reserve) to reserve
-    /// capacity, then use the returned [`Permit`] to send the message.
+    /// 如需避免消息丢失，请先用 [`reserve`](Self::reserve) 预留容量，
+    /// 再使用返回的 [`Permit`] 发送消息。
     ///
-    /// This channel uses a queue to ensure that calls to `send` and `reserve`
-    /// complete in the order they were requested.  Cancelling a call to
-    /// `send` makes you lose your place in the queue.
+    /// 该通道使用队列保证 `send` 和 `reserve` 按请求顺序完成。
+    /// 取消一次 `send` 会失去它在队列中的位置。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// In the following example, each call to `send` will block until the
-    /// previously sent value was received.
+    /// 在下面的示例中，每次调用 `send` 都会等待前一个已发送的值被接收。
     ///
     /// ```rust
     /// use tokio::sync::mpsc;
@@ -823,17 +763,16 @@ impl<T> Sender<T> {
         }
     }
 
-    /// Completes when the receiver has dropped.
+    /// 在接收端被丢弃时完成。
     ///
-    /// This allows the producers to get notified when interest in the produced
-    /// values is canceled and immediately stop doing work.
+    /// 这允许生产者在已生产值不再被消费时收到通知，并立即停止后续工作。
     ///
-    /// # Cancel safety
+    /// # 取消安全
     ///
-    /// This method is cancel safe. Once the channel is closed, it stays closed
-    /// forever and all future calls to `closed` will return immediately.
+    /// 该方法是取消安全的。通道一旦关闭，就会永久保持关闭状态；
+    /// 后续所有 `closed` 调用都会立即返回。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -863,47 +802,42 @@ impl<T> Sender<T> {
         self.chan.closed().await;
     }
 
-    /// Attempts to immediately send a message on this `Sender`.
+    /// 尝试通过此 `Sender` 立即发送一条消息。
     ///
-    /// This method differs from [`send`] by returning immediately if the channel's
-    /// buffer is full or no receiver is waiting to acquire some data. Compared
-    /// with [`send`], this function has two failure cases instead of one (one for
-    /// disconnection, one for a full buffer).
+    /// 与 [`send`] 不同，如果通道缓冲区已满，或当前没有接收端可接收数据，
+    /// 该方法会立即返回。相比 [`send`]，它有两类失败情况：通道断开和缓冲区已满。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// If the channel capacity has been reached, i.e., the channel has `n`
-    /// buffered values where `n` is the argument passed to [`channel`], then an
-    /// error is returned.
+    /// 如果通道容量已经用尽，也就是通道中已经缓冲了 `n` 个值，
+    /// 且 `n` 是传给 [`channel`] 的容量参数，则返回错误。
     ///
-    /// If the receive half of the channel is closed, either due to [`close`]
-    /// being called or the [`Receiver`] handle dropping, the function returns
-    /// an error. The error includes the value passed to `send`.
+    /// 如果通道的接收半边已经关闭，即调用了 [`close`] 或 [`Receiver`] 句柄已被丢弃，
+    /// 本函数会返回错误。错误中包含传给 `send` 的值。
     ///
     /// [`send`]: Sender::send
     /// [`channel`]: channel
     /// [`close`]: Receiver::close
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
     ///
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
-    /// // Create a channel with buffer size 1
+    /// // 创建缓冲区大小为 1 的通道。
     /// let (tx1, mut rx) = mpsc::channel(1);
     /// let tx2 = tx1.clone();
     ///
     /// tokio::spawn(async move {
     ///     tx1.send(1).await.unwrap();
     ///     tx1.send(2).await.unwrap();
-    ///     // task waits until the receiver receives a value.
+    ///     // 任务会等待接收端接收一个值。
     /// });
     ///
     /// tokio::spawn(async move {
-    ///     // This will return an error and send
-    ///     // no message if the buffer is full
+    ///     // 如果缓冲区已满，这里会返回错误且不会发送消息。
     ///     let _ = tx2.try_send(3);
     /// });
     ///
@@ -914,7 +848,7 @@ impl<T> Sender<T> {
     /// msg = rx.recv().await.unwrap();
     /// println!("message {} received", msg);
     ///
-    /// // Third message may have never been sent
+    /// // 第三条消息可能从未发送成功。
     /// match rx.recv().await {
     ///     Some(msg) => println!("message {} received", msg),
     ///     None => println!("the third message was never sent"),
@@ -928,37 +862,35 @@ impl<T> Sender<T> {
             Err(TryAcquireError::NoPermits) => return Err(TrySendError::Full(message)),
         }
 
-        // Send the message
+        // 许可证已经取得，此处只负责把消息写入通道队列。
         self.chan.send(message);
         Ok(())
     }
 
-    /// Sends a value, waiting until there is capacity, but only for a limited time.
+    /// 发送一个值，并在容量不足时最多等待指定时长。
     ///
-    /// Shares the same success and error conditions as [`send`], adding one more
-    /// condition for an unsuccessful send, which is when the provided timeout has
-    /// elapsed, and there is no capacity available.
+    /// 成功和错误条件与 [`send`] 相同，但额外增加一种失败情况：
+    /// 指定超时时间已经过去，且仍然没有可用容量。
     ///
     /// [`send`]: Sender::send
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// If the receive half of the channel is closed, either due to [`close`]
-    /// being called or the [`Receiver`] having been dropped,
-    /// the function returns an error. The error includes the value passed to `send`.
+    /// 如果通道的接收半边已经关闭，即调用了 [`close`] 或 [`Receiver`] 已被丢弃，
+    /// 本函数会返回错误。错误中包含传给 `send` 的值。
     ///
     /// [`close`]: Receiver::close
     /// [`Receiver`]: Receiver
     ///
-    /// # Panics
+    /// # 触发 panic 的条件
     ///
-    /// This function panics if it is called outside the context of a Tokio
-    /// runtime [with time enabled](crate::runtime::Builder::enable_time).
+    /// 如果在未[启用时间驱动](crate::runtime::Builder::enable_time)的 Tokio runtime
+    /// 上下文之外调用该函数，则会 panic。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// In the following example, each call to `send_timeout` will block until the
-    /// previously sent value was received, unless the timeout has elapsed.
+    /// 在下面的示例中，每次调用 `send_timeout` 都会等待前一个已发送的值被接收；
+    /// 如果等待超过超时时间，则返回超时错误。
     ///
     /// ```rust
     /// use tokio::sync::mpsc;
@@ -1004,20 +936,18 @@ impl<T> Sender<T> {
         Ok(())
     }
 
-    /// Blocking send to call outside of asynchronous contexts.
+    /// 用于异步上下文之外的阻塞发送。
     ///
-    /// This method is intended for use cases where you are sending from
-    /// synchronous code to asynchronous code, and will work even if the
-    /// receiver is not using [`blocking_recv`] to receive the message.
+    /// 该方法用于从同步代码向异步代码发送消息。即使接收端没有使用 [`blocking_recv`]
+    /// 接收消息，它也可以正常工作。
     ///
     /// [`blocking_recv`]: fn@crate::sync::mpsc::Receiver::blocking_recv
     ///
-    /// # Panics
+    /// # 触发 panic 的条件
     ///
-    /// This function panics if called within an asynchronous execution
-    /// context.
+    /// 如果在异步执行上下文中调用该函数，则会 panic。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -1047,9 +977,9 @@ impl<T> Sender<T> {
         crate::future::block_on(self.send(value))
     }
 
-    /// Checks if the channel has been closed. This happens when the
-    /// [`Receiver`] is dropped, or when the [`Receiver::close`] method is
-    /// called.
+    /// 检查通道是否已经关闭。
+    ///
+    /// 当 [`Receiver`] 被丢弃，或调用 [`Receiver::close`] 方法时，通道会进入关闭状态。
     ///
     /// [`Receiver`]: crate::sync::mpsc::Receiver
     /// [`Receiver::close`]: crate::sync::mpsc::Receiver::close
@@ -1069,28 +999,23 @@ impl<T> Sender<T> {
         self.chan.is_closed()
     }
 
-    /// Waits for channel capacity. Once capacity to send one message is
-    /// available, it is reserved for the caller.
+    /// 等待通道容量，并在一个消息槽位可用时为调用者预留该槽位。
     ///
-    /// If the channel is full, the function waits for the number of unreceived
-    /// messages to become less than the channel capacity. Capacity to send one
-    /// message is reserved for the caller. A [`Permit`] is returned to track
-    /// the reserved capacity. The [`send`] function on [`Permit`] consumes the
-    /// reserved capacity.
+    /// 如果通道已满，本函数会等待未接收消息数量低于通道容量。
+    /// 当一个消息槽位可用后，该槽位会被调用者预留。返回的 [`Permit`] 用于跟踪这份已预留容量；
+    /// 调用 [`Permit`] 上的 [`send`] 会消耗该容量。
     ///
-    /// Dropping [`Permit`] without sending a message releases the capacity back
-    /// to the channel.
+    /// 如果丢弃 [`Permit`] 时还没有发送消息，预留容量会归还给通道。
     ///
     /// [`Permit`]: Permit
     /// [`send`]: Permit::send
     ///
-    /// # Cancel safety
+    /// # 取消安全
     ///
-    /// This channel uses a queue to ensure that calls to `send` and `reserve`
-    /// complete in the order they were requested.  Cancelling a call to
-    /// `reserve` makes you lose your place in the queue.
+    /// 该通道使用队列保证 `send` 和 `reserve` 按请求顺序完成。
+    /// 取消一次 `reserve` 会失去它在队列中的位置。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -1099,17 +1024,16 @@ impl<T> Sender<T> {
     /// # async fn main() {
     /// let (tx, mut rx) = mpsc::channel(1);
     ///
-    /// // Reserve capacity
+    /// // 预留容量。
     /// let permit = tx.reserve().await.unwrap();
     ///
-    /// // Trying to send directly on the `tx` will fail due to no
-    /// // available capacity.
+    /// // 没有可用容量时，直接通过 `tx` 发送会失败。
     /// assert!(tx.try_send(123).is_err());
     ///
-    /// // Sending on the permit succeeds
+    /// // 通过 permit 发送会成功。
     /// permit.send(456);
     ///
-    /// // The value sent on the permit is received
+    /// // 接收端会收到通过 permit 发送的值。
     /// assert_eq!(rx.recv().await.unwrap(), 456);
     /// # }
     /// ```
@@ -1118,35 +1042,30 @@ impl<T> Sender<T> {
         Ok(Permit { chan: &self.chan })
     }
 
-    /// Waits for channel capacity. Once capacity to send `n` messages is
-    /// available, it is reserved for the caller.
+    /// 等待通道容量，并在 `n` 个消息槽位可用时为调用者预留这些槽位。
     ///
-    /// If the channel is full or if there are fewer than `n` permits available, the function waits
-    /// for the number of unreceived messages to become `n` less than the channel capacity.
-    /// Capacity to send `n` message is then reserved for the caller.
+    /// 如果通道已满，或当前可用 permit 少于 `n` 个，本函数会等待未接收消息数量比通道容量至少少 `n`。
+    /// 随后，用于发送 `n` 条消息的容量会被调用者预留。
     ///
-    /// A [`PermitIterator`] is returned to track the reserved capacity.
-    /// You can call this [`Iterator`] until it is exhausted to
-    /// get a [`Permit`] and then call [`Permit::send`]. This function is similar to
-    /// [`try_reserve_many`] except it waits for the slots to become available.
+    /// 返回的 [`PermitIterator`] 用于跟踪已预留容量。可以不断调用该 [`Iterator`]，
+    /// 直到它耗尽为止；每次迭代都会得到一个 [`Permit`]，之后可调用 [`Permit::send`]。
+    /// 本函数类似 [`try_reserve_many`]，但会等待槽位变为可用。
     ///
-    /// If the channel is closed, the function returns a [`SendError`].
+    /// 如果通道已经关闭，本函数会返回 [`SendError`]。
     ///
-    /// Dropping [`PermitIterator`] without consuming it entirely releases the remaining
-    /// permits back to the channel.
+    /// 如果丢弃 [`PermitIterator`] 时还没有完全消费它，剩余 permit 会归还给通道。
     ///
     /// [`PermitIterator`]: PermitIterator
     /// [`Permit`]: Permit
     /// [`send`]: Permit::send
     /// [`try_reserve_many`]: Sender::try_reserve_many
     ///
-    /// # Cancel safety
+    /// # 取消安全
     ///
-    /// This channel uses a queue to ensure that calls to `send` and `reserve_many`
-    /// complete in the order they were requested. Cancelling a call to
-    /// `reserve_many` makes you lose your place in the queue.
+    /// 该通道使用队列保证 `send` 和 `reserve_many` 按请求顺序完成。
+    /// 取消一次 `reserve_many` 会失去它在队列中的位置。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -1155,21 +1074,20 @@ impl<T> Sender<T> {
     /// # async fn main() {
     /// let (tx, mut rx) = mpsc::channel(2);
     ///
-    /// // Reserve capacity
+    /// // 预留容量。
     /// let mut permit = tx.reserve_many(2).await.unwrap();
     ///
-    /// // Trying to send directly on the `tx` will fail due to no
-    /// // available capacity.
+    /// // 没有可用容量时，直接通过 `tx` 发送会失败。
     /// assert!(tx.try_send(123).is_err());
     ///
-    /// // Sending with the permit iterator succeeds
+    /// // 通过 permit 迭代器发送会成功。
     /// permit.next().unwrap().send(456);
     /// permit.next().unwrap().send(457);
     ///
-    /// // The iterator should now be exhausted
+    /// // 此时迭代器应已耗尽。
     /// assert!(permit.next().is_none());
     ///
-    /// // The value sent on the permit is received
+    /// // 接收端会收到通过 permit 发送的值。
     /// assert_eq!(rx.recv().await.unwrap(), 456);
     /// assert_eq!(rx.recv().await.unwrap(), 457);
     /// # }
@@ -1182,35 +1100,30 @@ impl<T> Sender<T> {
         })
     }
 
-    /// Waits for channel capacity, moving the `Sender` and returning an owned
-    /// permit. Once capacity to send one message is available, it is reserved
-    /// for the caller.
+    /// 等待通道容量，移动 `Sender`，并返回一个拥有所有权的 permit。
     ///
-    /// This moves the sender _by value_, and returns an owned permit that can
-    /// be used to send a message into the channel. Unlike [`Sender::reserve`],
-    /// this method may be used in cases where the permit must be valid for the
-    /// `'static` lifetime. `Sender`s may be cloned cheaply (`Sender::clone` is
-    /// essentially a reference count increment, comparable to [`Arc::clone`]),
-    /// so when multiple [`OwnedPermit`]s are needed or the `Sender` cannot be
-    /// moved, it can be cloned prior to calling `reserve_owned`.
+    /// 当一个消息槽位可用时，该槽位会被调用者预留。
     ///
-    /// If the channel is full, the function waits for the number of unreceived
-    /// messages to become less than the channel capacity. Capacity to send one
-    /// message is reserved for the caller. An [`OwnedPermit`] is returned to
-    /// track the reserved capacity. The [`send`] function on [`OwnedPermit`]
-    /// consumes the reserved capacity.
+    /// 该方法按值移动 sender，并返回一个可用于向通道发送消息的 owned permit。
+    /// 与 [`Sender::reserve`] 不同，当 permit 必须在 `'static` 生命周期内有效时，
+    /// 可以使用该方法。`Sender` 的克隆成本很低（`Sender::clone` 本质上只是递增引用计数，
+    /// 类似 [`Arc::clone`]），所以当需要多个 [`OwnedPermit`]，或不能移动原始 `Sender` 时，
+    /// 可以先克隆再调用 `reserve_owned`。
     ///
-    /// Dropping the [`OwnedPermit`] without sending a message releases the
-    /// capacity back to the channel.
+    /// 如果通道已满，本函数会等待未接收消息数量低于通道容量。
+    /// 当一个消息槽位可用后，该槽位会被调用者预留。返回的 [`OwnedPermit`] 用于跟踪已预留容量；
+    /// 调用 [`OwnedPermit`] 上的 [`send`] 会消耗该容量。
     ///
-    /// # Cancel safety
+    /// 如果丢弃 [`OwnedPermit`] 时还没有发送消息，预留容量会归还给通道。
     ///
-    /// This channel uses a queue to ensure that calls to `send` and `reserve`
-    /// complete in the order they were requested.  Cancelling a call to
-    /// `reserve_owned` makes you lose your place in the queue.
+    /// # 取消安全
     ///
-    /// # Examples
-    /// Sending a message using an [`OwnedPermit`]:
+    /// 该通道使用队列保证 `send` 和 `reserve` 按请求顺序完成。
+    /// 取消一次 `reserve_owned` 会失去它在队列中的位置。
+    ///
+    /// # 示例
+    ///
+    /// 使用 [`OwnedPermit`] 发送消息：
     /// ```
     /// use tokio::sync::mpsc;
     ///
@@ -1218,23 +1131,22 @@ impl<T> Sender<T> {
     /// # async fn main() {
     /// let (tx, mut rx) = mpsc::channel(1);
     ///
-    /// // Reserve capacity, moving the sender.
+    /// // 预留容量，并移动 sender。
     /// let permit = tx.reserve_owned().await.unwrap();
     ///
-    /// // Send a message, consuming the permit and returning
-    /// // the moved sender.
+    /// // 发送消息，消耗 permit，并返回此前被移动的 sender。
     /// let tx = permit.send(123);
     ///
-    /// // The value sent on the permit is received.
+    /// // 接收端会收到通过 permit 发送的值。
     /// assert_eq!(rx.recv().await.unwrap(), 123);
     ///
-    /// // The sender can now be used again.
+    /// // sender 现在可以再次使用。
     /// tx.send(456).await.unwrap();
     /// # }
     /// ```
     ///
-    /// When multiple [`OwnedPermit`]s are needed, or the sender cannot be moved
-    /// by value, it can be inexpensively cloned before calling `reserve_owned`:
+    /// 当需要多个 [`OwnedPermit`]，或 sender 不能按值移动时，
+    /// 可以在调用 `reserve_owned` 前低成本克隆它：
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -1243,17 +1155,16 @@ impl<T> Sender<T> {
     /// # async fn main() {
     /// let (tx, mut rx) = mpsc::channel(1);
     ///
-    /// // Clone the sender and reserve capacity.
+    /// // 克隆 sender 并预留容量。
     /// let permit = tx.clone().reserve_owned().await.unwrap();
     ///
-    /// // Trying to send directly on the `tx` will fail due to no
-    /// // available capacity.
+    /// // 没有可用容量时，直接通过 `tx` 发送会失败。
     /// assert!(tx.try_send(123).is_err());
     ///
-    /// // Sending on the permit succeeds.
+    /// // 通过 permit 发送会成功。
     /// permit.send(456);
     ///
-    /// // The value sent on the permit is received
+    /// // 接收端会收到通过 permit 发送的值。
     /// assert_eq!(rx.recv().await.unwrap(), 456);
     /// # }
     /// ```
@@ -1281,22 +1192,19 @@ impl<T> Sender<T> {
         }
     }
 
-    /// Tries to acquire a slot in the channel without waiting for the slot to become
-    /// available.
+    /// 尝试在不等待的情况下取得通道中的一个槽位。
     ///
-    /// If the channel is full this function will return [`TrySendError`], otherwise
-    /// if there is a slot available it will return a [`Permit`] that will then allow you
-    /// to [`send`] on the channel with a guaranteed slot. This function is similar to
-    /// [`reserve`] except it does not await for the slot to become available.
+    /// 如果通道已满，本函数会返回 [`TrySendError`]；否则，只要有可用槽位，
+    /// 就会返回一个 [`Permit`]，调用者随后可用该 permit 调用 [`send`]，
+    /// 并保证已经拥有一个发送槽位。本函数类似 [`reserve`]，但不会等待槽位变为可用。
     ///
-    /// Dropping [`Permit`] without sending a message releases the capacity back
-    /// to the channel.
+    /// 如果丢弃 [`Permit`] 时还没有发送消息，预留容量会归还给通道。
     ///
     /// [`Permit`]: Permit
     /// [`send`]: Permit::send
     /// [`reserve`]: Sender::reserve
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -1305,21 +1213,19 @@ impl<T> Sender<T> {
     /// # async fn main() {
     /// let (tx, mut rx) = mpsc::channel(1);
     ///
-    /// // Reserve capacity
+    /// // 预留容量。
     /// let permit = tx.try_reserve().unwrap();
     ///
-    /// // Trying to send directly on the `tx` will fail due to no
-    /// // available capacity.
+    /// // 没有可用容量时，直接通过 `tx` 发送会失败。
     /// assert!(tx.try_send(123).is_err());
     ///
-    /// // Trying to reserve an additional slot on the `tx` will
-    /// // fail because there is no capacity.
+    /// // 没有可用容量时，继续通过 `tx` 预留额外槽位会失败。
     /// assert!(tx.try_reserve().is_err());
     ///
-    /// // Sending on the permit succeeds
+    /// // 通过 permit 发送会成功。
     /// permit.send(456);
     ///
-    /// // The value sent on the permit is received
+    /// // 接收端会收到通过 permit 发送的值。
     /// assert_eq!(rx.recv().await.unwrap(), 456);
     ///
     /// # }
@@ -1334,26 +1240,22 @@ impl<T> Sender<T> {
         Ok(Permit { chan: &self.chan })
     }
 
-    /// Tries to acquire `n` slots in the channel without waiting for the slot to become
-    /// available.
+    /// 尝试在不等待的情况下取得通道中的 `n` 个槽位。
     ///
-    /// A [`PermitIterator`] is returned to track the reserved capacity.
-    /// You can call this [`Iterator`] until it is exhausted to
-    /// get a [`Permit`] and then call [`Permit::send`]. This function is similar to
-    /// [`reserve_many`] except it does not await for the slots to become available.
+    /// 返回的 [`PermitIterator`] 用于跟踪已预留容量。可以不断调用该 [`Iterator`]，
+    /// 直到它耗尽为止；每次迭代都会得到一个 [`Permit`]，之后可调用 [`Permit::send`]。
+    /// 本函数类似 [`reserve_many`]，但不会等待槽位变为可用。
     ///
-    /// If there are fewer than `n` permits available on the channel, then
-    /// this function will return a [`TrySendError::Full`]. If the channel is closed
-    /// this function will return a [`TrySendError::Closed`].
+    /// 如果通道中的可用 permit 少于 `n` 个，本函数会返回 [`TrySendError::Full`]。
+    /// 如果通道已经关闭，本函数会返回 [`TrySendError::Closed`]。
     ///
-    /// Dropping [`PermitIterator`] without consuming it entirely releases the remaining
-    /// permits back to the channel.
+    /// 如果丢弃 [`PermitIterator`] 时还没有完全消费它，剩余 permit 会归还给通道。
     ///
     /// [`PermitIterator`]: PermitIterator
     /// [`send`]: Permit::send
     /// [`reserve_many`]: Sender::reserve_many
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -1362,38 +1264,35 @@ impl<T> Sender<T> {
     /// # async fn main() {
     /// let (tx, mut rx) = mpsc::channel(2);
     ///
-    /// // Reserve capacity
+    /// // 预留容量。
     /// let mut permit = tx.try_reserve_many(2).unwrap();
     ///
-    /// // Trying to send directly on the `tx` will fail due to no
-    /// // available capacity.
+    /// // 没有可用容量时，直接通过 `tx` 发送会失败。
     /// assert!(tx.try_send(123).is_err());
     ///
-    /// // Trying to reserve an additional slot on the `tx` will
-    /// // fail because there is no capacity.
+    /// // 没有可用容量时，继续通过 `tx` 预留额外槽位会失败。
     /// assert!(tx.try_reserve().is_err());
     ///
-    /// // Sending with the permit iterator succeeds
+    /// // 通过 permit 迭代器发送会成功。
     /// permit.next().unwrap().send(456);
     /// permit.next().unwrap().send(457);
     ///
-    /// // The iterator should now be exhausted
+    /// // 此时迭代器应已耗尽。
     /// assert!(permit.next().is_none());
     ///
-    /// // The value sent on the permit is received
+    /// // 接收端会收到通过 permit 发送的值。
     /// assert_eq!(rx.recv().await.unwrap(), 456);
     /// assert_eq!(rx.recv().await.unwrap(), 457);
     ///
-    /// // Trying to call try_reserve_many with 0 will return an empty iterator
+    /// // 使用 0 调用 try_reserve_many 会返回空迭代器。
     /// let mut permit = tx.try_reserve_many(0).unwrap();
     /// assert!(permit.next().is_none());
     ///
-    /// // Trying to call try_reserve_many with a number greater than the channel
-    /// // capacity will return an error
+    /// // 使用大于通道容量的数量调用 try_reserve_many 会返回错误。
     /// let permit = tx.try_reserve_many(3);
     /// assert!(permit.is_err());
     ///
-    /// // Trying to call try_reserve_many on a closed channel will return an error
+    /// // 在已关闭通道上调用 try_reserve_many 会返回错误。
     /// drop(rx);
     /// let permit = tx.try_reserve_many(1);
     /// assert!(permit.is_err());
@@ -1419,34 +1318,28 @@ impl<T> Sender<T> {
         })
     }
 
-    /// Tries to acquire a slot in the channel without waiting for the slot to become
-    /// available, returning an owned permit.
+    /// 尝试在不等待槽位可用的情况下取得通道中的一个槽位，并返回 owned permit。
     ///
-    /// This moves the sender _by value_, and returns an owned permit that can
-    /// be used to send a message into the channel. Unlike [`Sender::try_reserve`],
-    /// this method may be used in cases where the permit must be valid for the
-    /// `'static` lifetime.  `Sender`s may be cloned cheaply (`Sender::clone` is
-    /// essentially a reference count increment, comparable to [`Arc::clone`]),
-    /// so when multiple [`OwnedPermit`]s are needed or the `Sender` cannot be
-    /// moved, it can be cloned prior to calling `try_reserve_owned`.
+    /// 该方法按值移动 sender，并返回一个可用于向通道发送消息的 owned permit。
+    /// 与 [`Sender::try_reserve`] 不同，当 permit 必须在 `'static` 生命周期内有效时，
+    /// 可以使用该方法。`Sender` 的克隆成本很低（`Sender::clone` 本质上只是递增引用计数，
+    /// 类似 [`Arc::clone`]），所以当需要多个 [`OwnedPermit`]，或不能移动原始 `Sender` 时，
+    /// 可以先克隆再调用 `try_reserve_owned`。
     ///
-    /// If the channel is full this function will return a [`TrySendError`].
-    /// Since the sender is taken by value, the `TrySendError` returned in this
-    /// case contains the sender, so that it may be used again. Otherwise, if
-    /// there is a slot available, this method will return an [`OwnedPermit`]
-    /// that can then be used to [`send`] on the channel with a guaranteed slot.
-    /// This function is similar to  [`reserve_owned`] except it does not await
-    /// for the slot to become available.
+    /// 如果通道已满，本函数会返回 [`TrySendError`]。由于 sender 是按值传入的，
+    /// 此时返回的 `TrySendError` 会包含该 sender，调用者可以继续使用它。
+    /// 否则，只要存在可用槽位，本函数就会返回一个 [`OwnedPermit`]，
+    /// 随后可用它在已保证槽位的情况下调用 [`send`]。本函数类似 [`reserve_owned`]，
+    /// 但不会等待槽位变为可用。
     ///
-    /// Dropping the [`OwnedPermit`] without sending a message releases the capacity back
-    /// to the channel.
+    /// 如果丢弃 [`OwnedPermit`] 时还没有发送消息，预留容量会归还给通道。
     ///
     /// [`OwnedPermit`]: OwnedPermit
     /// [`send`]: OwnedPermit::send
     /// [`reserve_owned`]: Sender::reserve_owned
     /// [`Arc::clone`]: std::sync::Arc::clone
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -1455,21 +1348,19 @@ impl<T> Sender<T> {
     /// # async fn main() {
     /// let (tx, mut rx) = mpsc::channel(1);
     ///
-    /// // Reserve capacity
+    /// // 预留容量。
     /// let permit = tx.clone().try_reserve_owned().unwrap();
     ///
-    /// // Trying to send directly on the `tx` will fail due to no
-    /// // available capacity.
+    /// // 没有可用容量时，直接通过 `tx` 发送会失败。
     /// assert!(tx.try_send(123).is_err());
     ///
-    /// // Trying to reserve an additional slot on the `tx` will
-    /// // fail because there is no capacity.
+    /// // 没有可用容量时，继续通过 `tx` 预留额外槽位会失败。
     /// assert!(tx.try_reserve().is_err());
     ///
-    /// // Sending on the permit succeeds
+    /// // 通过 permit 发送会成功。
     /// permit.send(456);
     ///
-    /// // The value sent on the permit is received
+    /// // 接收端会收到通过 permit 发送的值。
     /// assert_eq!(rx.recv().await.unwrap(), 456);
     ///
     /// # }
@@ -1486,9 +1377,9 @@ impl<T> Sender<T> {
         })
     }
 
-    /// Returns `true` if senders belong to the same channel.
+    /// 如果两个 sender 属于同一个通道，则返回 `true`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// let (tx, rx) = tokio::sync::mpsc::channel::<()>(1);
@@ -1502,14 +1393,13 @@ impl<T> Sender<T> {
         self.chan.same_channel(&other.chan)
     }
 
-    /// Returns the current capacity of the channel.
+    /// 返回通道当前可用容量。
     ///
-    /// The capacity goes down when sending a value by calling [`send`] or by reserving capacity
-    /// with [`reserve`]. The capacity goes up when values are received by the [`Receiver`].
-    /// This is distinct from [`max_capacity`], which always returns buffer capacity initially
-    /// specified when calling [`channel`]
+    /// 调用 [`send`] 发送值或调用 [`reserve`] 预留容量时，当前容量会减少。
+    /// [`Receiver`] 接收值后，当前容量会增加。它不同于 [`max_capacity`]：
+    /// 后者始终返回调用 [`channel`] 时指定的初始缓冲区容量。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -1520,11 +1410,11 @@ impl<T> Sender<T> {
     ///
     /// assert_eq!(tx.capacity(), 5);
     ///
-    /// // Making a reservation drops the capacity by one.
+    /// // 预留一个槽位会让当前容量减少 1。
     /// let permit = tx.reserve().await.unwrap();
     /// assert_eq!(tx.capacity(), 4);
     ///
-    /// // Sending and receiving a value increases the capacity by one.
+    /// // 发送并接收一个值后，当前容量会增加 1。
     /// permit.send(());
     /// rx.recv().await.unwrap();
     /// assert_eq!(tx.capacity(), 5);
@@ -1539,10 +1429,10 @@ impl<T> Sender<T> {
         self.chan.semaphore().semaphore.available_permits()
     }
 
-    /// Converts the `Sender` to a [`WeakSender`] that does not count
-    /// towards RAII semantics, i.e. if all `Sender` instances of the
-    /// channel were dropped and only `WeakSender` instances remain,
-    /// the channel is closed.
+    /// 将 `Sender` 转换为不参与 RAII 关闭语义的 [`WeakSender`]。
+    ///
+    /// 换句话说，如果通道的所有 `Sender` 实例都已丢弃，只剩 [`WeakSender`] 实例，
+    /// 通道会被关闭。
     #[must_use = "Downgrade creates a WeakSender without destroying the original non-weak sender."]
     pub fn downgrade(&self) -> WeakSender<T> {
         WeakSender {
@@ -1550,15 +1440,13 @@ impl<T> Sender<T> {
         }
     }
 
-    /// Returns the maximum buffer capacity of the channel.
+    /// 返回通道最大缓冲区容量。
     ///
-    /// The maximum capacity is the buffer capacity initially specified when calling
-    /// [`channel`]. This is distinct from [`capacity`], which returns the *current*
-    /// available buffer capacity: as messages are sent and received, the
-    /// value returned by [`capacity`] will go up or down, whereas the value
-    /// returned by [`max_capacity`] will remain constant.
+    /// 最大容量是调用 [`channel`] 时指定的初始缓冲区容量。它不同于 [`capacity`]，
+    /// 后者返回*当前*可用缓冲区容量：随着消息发送和接收，[`capacity`] 的返回值会上下变化，
+    /// 而 [`max_capacity`] 的返回值保持不变。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -1567,14 +1455,14 @@ impl<T> Sender<T> {
     /// # async fn main() {
     /// let (tx, _rx) = mpsc::channel::<()>(5);
     ///
-    /// // both max capacity and capacity are the same at first
+    /// // 初始状态下，最大容量与当前容量相同。
     /// assert_eq!(tx.max_capacity(), 5);
     /// assert_eq!(tx.capacity(), 5);
     ///
-    /// // Making a reservation doesn't change the max capacity.
+    /// // 预留容量不会改变最大容量。
     /// let permit = tx.reserve().await.unwrap();
     /// assert_eq!(tx.max_capacity(), 5);
-    /// // but drops the capacity by one
+    /// // 但会让当前容量减少 1。
     /// assert_eq!(tx.capacity(), 4);
     /// # }
     /// ```
@@ -1586,12 +1474,12 @@ impl<T> Sender<T> {
         self.chan.semaphore().bound
     }
 
-    /// Returns the number of [`Sender`] handles.
+    /// 返回 [`Sender`] 句柄数量。
     pub fn strong_count(&self) -> usize {
         self.chan.strong_count()
     }
 
-    /// Returns the number of [`WeakSender`] handles.
+    /// 返回 [`WeakSender`] 句柄数量。
     pub fn weak_count(&self) -> usize {
         self.chan.weak_count()
     }
@@ -1630,19 +1518,20 @@ impl<T> Drop for WeakSender<T> {
 }
 
 impl<T> WeakSender<T> {
-    /// Tries to convert a `WeakSender` into a [`Sender`]. This will return `Some`
-    /// if there are other `Sender` instances alive and the channel wasn't
-    /// previously dropped, otherwise `None` is returned.
+    /// 尝试将 `WeakSender` 转换为 [`Sender`]。
+    ///
+    /// 如果仍有其他 `Sender` 实例存活，且通道此前没有被丢弃，则返回 `Some`；
+    /// 否则返回 `None`。
     pub fn upgrade(&self) -> Option<Sender<T>> {
         chan::Tx::upgrade(self.chan.clone()).map(Sender::new)
     }
 
-    /// Returns the number of [`Sender`] handles.
+    /// 返回 [`Sender`] 句柄数量。
     pub fn strong_count(&self) -> usize {
         self.chan.strong_count()
     }
 
-    /// Returns the number of [`WeakSender`] handles.
+    /// 返回 [`WeakSender`] 句柄数量。
     pub fn weak_count(&self) -> usize {
         self.chan.weak_count()
     }
@@ -1654,19 +1543,18 @@ impl<T> fmt::Debug for WeakSender<T> {
     }
 }
 
-// ===== impl Permit =====
+// ===== Permit 实现 =====
 
 impl<T> Permit<'_, T> {
-    /// Sends a value using the reserved capacity.
+    /// 使用已预留容量发送一个值。
     ///
-    /// Capacity for the message has already been reserved. The message is sent
-    /// to the receiver and the permit is consumed. The operation will succeed
-    /// even if the receiver half has been closed. See [`Receiver::close`] for
-    /// more details on performing a clean shutdown.
+    /// 该消息所需的容量已经提前预留。消息会被发送给接收端，permit 则被消耗。
+    /// 即使接收半边已经关闭，该操作也会成功。有关干净关闭的更多细节，
+    /// 请参见 [`Receiver::close`]。
     ///
     /// [`Receiver::close`]: Receiver::close
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -1675,17 +1563,16 @@ impl<T> Permit<'_, T> {
     /// # async fn main() {
     /// let (tx, mut rx) = mpsc::channel(1);
     ///
-    /// // Reserve capacity
+    /// // 预留容量。
     /// let permit = tx.reserve().await.unwrap();
     ///
-    /// // Trying to send directly on the `tx` will fail due to no
-    /// // available capacity.
+    /// // 没有可用容量时，直接通过 `tx` 发送会失败。
     /// assert!(tx.try_send(123).is_err());
     ///
-    /// // Send a message on the permit
+    /// // 通过 permit 发送消息。
     /// permit.send(456);
     ///
-    /// // The value sent on the permit is received
+    /// // 接收端会收到通过 permit 发送的值。
     /// assert_eq!(rx.recv().await.unwrap(), 456);
     /// # }
     /// ```
@@ -1694,7 +1581,7 @@ impl<T> Permit<'_, T> {
 
         self.chan.send(value);
 
-        // Avoid the drop logic
+        // 已经用掉 permit，避免 Drop 再把容量归还给信号量。
         mem::forget(self);
     }
 }
@@ -1705,11 +1592,11 @@ impl<T> Drop for Permit<'_, T> {
 
         let semaphore = self.chan.semaphore();
 
-        // Add the permit back to the semaphore
+        // 未发送消息就丢弃 permit 时，把容量归还给信号量。
         semaphore.add_permit();
 
-        // If this is the last sender for this channel, wake the receiver so
-        // that it can be notified that the channel is closed.
+        // 如果这是通道最后一个 sender 相关的 permit，则唤醒接收端，
+        // 使其能观察到通道已关闭且容量已经空闲。
         if semaphore.is_closed() && semaphore.is_idle() {
             self.chan.wake_rx();
         }
@@ -1724,7 +1611,7 @@ impl<T> fmt::Debug for Permit<'_, T> {
     }
 }
 
-// ===== impl PermitIterator =====
+// ===== PermitIterator 实现 =====
 
 impl<'a, T> Iterator for PermitIterator<'a, T> {
     type Item = Permit<'a, T>;
@@ -1756,11 +1643,11 @@ impl<T> Drop for PermitIterator<'_, T> {
 
         let semaphore = self.chan.semaphore();
 
-        // Add the remaining permits back to the semaphore
+        // 把迭代器中尚未消费的 permit 全部归还给信号量。
         semaphore.add_permits(self.n);
 
-        // If this is the last sender for this channel, wake the receiver so
-        // that it can be notified that the channel is closed.
+        // 如果这是通道最后一个 sender 相关的 permit 迭代器，则唤醒接收端，
+        // 使其能观察到通道已关闭且容量已经空闲。
         if semaphore.is_closed() && semaphore.is_idle() {
             self.chan.wake_rx();
         }
@@ -1776,22 +1663,20 @@ impl<T> fmt::Debug for PermitIterator<'_, T> {
     }
 }
 
-// ===== impl Permit =====
+// ===== OwnedPermit 实现 =====
 
 impl<T> OwnedPermit<T> {
-    /// Sends a value using the reserved capacity.
+    /// 使用已预留容量发送一个值。
     ///
-    /// Capacity for the message has already been reserved. The message is sent
-    /// to the receiver and the permit is consumed. The operation will succeed
-    /// even if the receiver half has been closed. See [`Receiver::close`] for
-    /// more details on performing a clean shutdown.
+    /// 该消息所需的容量已经提前预留。消息会被发送给接收端，permit 则被消耗。
+    /// 即使接收半边已经关闭，该操作也会成功。有关干净关闭的更多细节，
+    /// 请参见 [`Receiver::close`]。
     ///
-    /// Unlike [`Permit::send`], this method returns the [`Sender`] from which
-    /// the `OwnedPermit` was reserved.
+    /// 与 [`Permit::send`] 不同，该方法会返回创建此 `OwnedPermit` 时使用的 [`Sender`]。
     ///
     /// [`Receiver::close`]: Receiver::close
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -1800,16 +1685,16 @@ impl<T> OwnedPermit<T> {
     /// # async fn main() {
     /// let (tx, mut rx) = mpsc::channel(1);
     ///
-    /// // Reserve capacity
+    /// // 预留容量。
     /// let permit = tx.reserve_owned().await.unwrap();
     ///
-    /// // Send a message on the permit, returning the sender.
+    /// // 通过 permit 发送消息，并返回 sender。
     /// let tx = permit.send(456);
     ///
-    /// // The value sent on the permit is received
+    /// // 接收端会收到通过 permit 发送的值。
     /// assert_eq!(rx.recv().await.unwrap(), 456);
     ///
-    /// // We may now reuse `tx` to send another message.
+    /// // 现在可以复用 `tx` 发送另一条消息。
     /// tx.send(789).await.unwrap();
     /// # }
     /// ```
@@ -1822,10 +1707,9 @@ impl<T> OwnedPermit<T> {
         Sender { chan }
     }
 
-    /// Releases the reserved capacity *without* sending a message, returning the
-    /// [`Sender`].
+    /// 在*不发送消息*的情况下释放已预留容量，并返回 [`Sender`]。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -1834,18 +1718,16 @@ impl<T> OwnedPermit<T> {
     /// # async fn main() {
     /// let (tx, rx) = mpsc::channel(1);
     ///
-    /// // Clone the sender and reserve capacity
+    /// // 克隆 sender 并预留容量。
     /// let permit = tx.clone().reserve_owned().await.unwrap();
     ///
-    /// // Trying to send on the original `tx` will fail, since the `permit`
-    /// // has reserved all the available capacity.
+    /// // `permit` 已经预留全部可用容量，因此通过原始 `tx` 发送会失败。
     /// assert!(tx.try_send(123).is_err());
     ///
-    /// // Release the permit without sending a message, returning the clone
-    /// // of the sender.
+    /// // 不发送消息，释放 permit，并返回克隆出的 sender。
     /// let tx2 = permit.release();
     ///
-    /// // We may now reuse `tx` to send another message.
+    /// // 现在可以复用 `tx` 发送另一条消息。
     /// tx.send(789).await.unwrap();
     /// # drop(rx); drop(tx2);
     /// # }
@@ -1857,14 +1739,14 @@ impl<T> OwnedPermit<T> {
             unreachable!("OwnedPermit channel is only taken when the permit is moved")
         });
 
-        // Add the permit back to the semaphore
+        // 复用非 owned permit 的 Drop 路径，把容量归还给信号量。
         drop(Permit { chan: &chan });
         Sender { chan }
     }
 
-    /// Returns `true` if permits belong to the same channel.
+    /// 如果两个 permit 属于同一个通道，则返回 `true`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -1890,9 +1772,9 @@ impl<T> OwnedPermit<T> {
             .is_some_and(|(a, b)| a.same_channel(b))
     }
 
-    /// Returns `true` if this permit belongs to the same channel as the given [`Sender`].
+    /// 如果此 permit 与给定 [`Sender`] 属于同一个通道，则返回 `true`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -1917,13 +1799,13 @@ impl<T> OwnedPermit<T> {
 
 impl<T> Drop for OwnedPermit<T> {
     fn drop(&mut self) {
-        // Are we still holding onto the sender?
+        // 如果仍持有 sender，说明 permit 尚未通过 send/release 消耗。
         if let Some(chan) = self.chan.take() {
-            // Reuse Drop impl of non-owned Permit.
+            // 复用非 owned Permit 的 Drop 实现归还容量并处理必要唤醒。
             drop(Permit { chan: &chan });
         }
 
-        // Otherwise, do nothing.
+        // 否则 permit 已经被消耗，不需要再做任何事。
     }
 }
 

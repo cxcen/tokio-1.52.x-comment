@@ -1,8 +1,8 @@
-//! Split a single value implementing `AsyncRead + AsyncWrite` into separate
-//! `AsyncRead` and `AsyncWrite` handles.
+//! 将同时实现 `AsyncRead + AsyncWrite` 的单个值拆分成读半边和写半边。
 //!
-//! To restore this read/write object from its `split::ReadHalf` and
-//! `split::WriteHalf` use `unsplit`.
+//! 读半边和写半边共享同一个内部对象，并用互斥锁串行化访问。
+//! 如需恢复原始读写对象，可对同源的 `split::ReadHalf` 和 `split::WriteHalf`
+//! 调用 `unsplit`。
 
 use crate::io::{AsyncRead, AsyncWrite, ReadBuf};
 
@@ -14,21 +14,21 @@ use std::sync::Mutex;
 use std::task::{Context, Poll};
 
 cfg_io_util! {
-    /// The readable half of a value returned from [`split`](split()).
+    /// [`split`](split()) 返回值中的可读半边。
     pub struct ReadHalf<T> {
         inner: Arc<Inner<T>>,
     }
 
-    /// The writable half of a value returned from [`split`](split()).
+    /// [`split`](split()) 返回值中的可写半边。
     pub struct WriteHalf<T> {
         inner: Arc<Inner<T>>,
     }
 
-    /// Splits a single value implementing `AsyncRead + AsyncWrite` into separate
-    /// `AsyncRead` and `AsyncWrite` handles.
+    /// 将同时实现 `AsyncRead + AsyncWrite` 的单个值拆分成独立读半边和写半边。
     ///
-    /// To restore this read/write object from its `ReadHalf` and
-    /// `WriteHalf` use [`unsplit`](ReadHalf::unsplit()).
+    /// 两个半边通过 `Arc<Mutex<T>>` 共享原始对象，因此读写调用不会并发进入底层对象。
+    /// 如需恢复原始对象，可对同源的 `ReadHalf` 和 `WriteHalf` 调用
+    /// [`unsplit`](ReadHalf::unsplit())。
     pub fn split<T>(stream: T) -> (ReadHalf<T>, WriteHalf<T>)
     where
         T: AsyncRead + AsyncWrite,
@@ -59,7 +59,7 @@ impl<T> Inner<T> {
     fn with_lock<R>(&self, f: impl FnOnce(Pin<&mut T>) -> R) -> R {
         let mut guard = self.stream.lock().unwrap();
 
-        // safety: we do not move the stream.
+        // 安全性：只创建被固定的可变引用并在闭包内使用，不会移动锁中的 I/O 对象。
         let stream = unsafe { Pin::new_unchecked(&mut *guard) };
 
         f(stream)
@@ -67,19 +67,17 @@ impl<T> Inner<T> {
 }
 
 impl<T> ReadHalf<T> {
-    /// Checks if this `ReadHalf` and some `WriteHalf` were split from the same
-    /// stream.
+    /// 检查此 `ReadHalf` 与给定 `WriteHalf` 是否来自同一次 [`split`]。
     pub fn is_pair_of(&self, other: &WriteHalf<T>) -> bool {
         other.is_pair_of(self)
     }
 
-    /// Reunites with a previously split `WriteHalf`.
+    /// 与之前拆出的 `WriteHalf` 重新合并，取回原始读写对象。
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
-    /// If this `ReadHalf` and the given `WriteHalf` do not originate from the
-    /// same `split` operation this method will panic.
-    /// This can be checked ahead of time by calling [`is_pair_of()`](Self::is_pair_of).
+    /// 如果此 `ReadHalf` 和给定 `WriteHalf` 不是来自同一次 [`split`]，该方法会 panic。
+    /// 调用方可以先通过 [`is_pair_of()`](Self::is_pair_of) 检查。
     #[track_caller]
     pub fn unsplit(self, wr: WriteHalf<T>) -> T
     where
@@ -100,8 +98,7 @@ impl<T> ReadHalf<T> {
 }
 
 impl<T> WriteHalf<T> {
-    /// Checks if this `WriteHalf` and some `ReadHalf` were split from the same
-    /// stream.
+    /// 检查此 `WriteHalf` 与给定 `ReadHalf` 是否来自同一次 [`split`]。
     pub fn is_pair_of(&self, other: &ReadHalf<T>) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
     }

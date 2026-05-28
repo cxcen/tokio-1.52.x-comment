@@ -1,4 +1,10 @@
-//! A concurrent, lock-free, FIFO list.
+//! 并发、无锁、FIFO 的块链表。
+//!
+//! # 实现说明
+//!
+//! 发送端通过递增的 `tail_position` 认领全局槽位，再定位到对应 `Block` 写入消息。
+//! 接收端只有一个，它按 `index` 顺序读取，并负责把已经不再被发送端访问的空块释放或
+//! 复用。链表只表达发送端关闭状态；接收端主动关闭由上层 `chan` 负责处理。
 
 use crate::loom::sync::atomic::{AtomicPtr, AtomicUsize};
 use crate::loom::thread;
@@ -8,48 +14,53 @@ use std::fmt;
 use std::ptr::NonNull;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 
-/// List queue transmit handle.
+/// 块链表发送句柄。
 pub(crate) struct Tx<T> {
-    /// Tail in the `Block` mpmc list.
+    /// 发送端当前看到的链表尾块。
+    ///
+    /// # 实现说明
+    ///
+    /// 该指针可以滞后于真正的最后一个块。发送端在遍历时顺手推进它，以减少后续发送的
+    /// 遍历成本，但不会越过尚未进入最终状态的块。
     block_tail: AtomicPtr<Block<T>>,
 
-    /// Position to push the next message. This references a block and offset
-    /// into the block.
+    /// 下一个待认领槽位的全局位置。
+    ///
+    /// 该值同时决定目标块和块内偏移；发送端先递增它，再写入对应槽位。
     tail_position: AtomicUsize,
 }
 
-/// List queue receive handle
+/// 块链表接收句柄。
 pub(crate) struct Rx<T> {
-    /// Pointer to the block being processed.
+    /// 当前正在读取的块。
     head: NonNull<Block<T>>,
 
-    /// Next slot index to process.
+    /// 下一个待处理槽位的全局索引。
     index: usize,
 
-    /// Pointer to the next block pending release.
+    /// 等待释放或复用的最早块。
     free_head: NonNull<Block<T>>,
 }
 
-/// Return value of `Rx::try_pop`.
+/// `Rx::try_pop` 的结果。
 pub(crate) enum TryPopResult<T> {
-    /// Successfully popped a value.
+    /// 成功弹出一个值。
     Ok(T),
-    /// The channel is empty.
+    /// 当前链表为空。
     ///
-    /// Note that `list.rs` only tracks the close state set by senders. If the
-    /// channel is closed by `Rx::close()`, then `TryPopResult::Empty` is still
-    /// returned, and the close state needs to be handled by `chan.rs`.
+    /// `list.rs` 只跟踪发送端写入的关闭标记。如果通道是由 `Rx::close()` 主动关闭，
+    /// 这里仍会返回 `Empty`，上层 `chan.rs` 需要结合 semaphore 状态判断关闭语义。
     Empty,
-    /// The channel is empty and closed.
+    /// 链表为空且发送半部已经关闭。
     ///
-    /// Returned when the send half is closed (all senders dropped).
+    /// 所有发送端丢弃后，接收端读到发送端关闭标记时返回。
     Closed,
-    /// The channel is not empty, but the first value is being written.
+    /// 链表非空，但 FIFO 队首值仍在写入中。
     Busy,
 }
 
 pub(crate) fn channel<T>() -> (Tx<T>, Rx<T>) {
-    // Create the initial block shared between the tx and rx halves.
+    // 创建发送端和接收端共享的初始块。
     let initial_block = Block::new(0);
     let initial_block_ptr = Box::into_raw(initial_block);
 
@@ -70,28 +81,27 @@ pub(crate) fn channel<T>() -> (Tx<T>, Rx<T>) {
 }
 
 impl<T> Tx<T> {
-    /// Pushes a value into the list.
+    /// 向链表追加一个值。
     pub(crate) fn push(&self, value: T) {
-        // First, claim a slot for the value. `Acquire` is used here to
-        // synchronize with the `fetch_add` in `reclaim_blocks`.
+        // 先为该值认领一个槽位。这里使用 `Acquire` 与 `reclaim_blocks` 中用于发布块回收
+        // 进度的操作同步，避免发送端访问已经交给接收端回收的块。
         let slot_index = self.tail_position.fetch_add(1, Acquire);
 
-        // Load the current block and write the value
+        // 找到槽位所在块并写入值。
         let block = self.find_block(slot_index);
 
         unsafe {
-            // Write the value to the block
+            // Safety: `slot_index` 由当前发送端唯一认领，因此该槽位没有并发写入者。
             block.as_ref().write(slot_index, value);
         }
     }
 
-    /// Closes the send half of the list.
+    /// 关闭链表发送半部。
     ///
-    /// Similar process as pushing a value, but instead of writing the value &
-    /// setting the ready flag, the `TX_CLOSED` flag is set on the block.
+    /// 关闭流程与发送值类似：先认领最后一个槽位，再在该槽位所在块设置 `TX_CLOSED`
+    /// 标记，而不是写入真实值。
     pub(crate) fn close(&self) {
-        // First, claim a slot for the value. This is the last slot that will be
-        // claimed.
+        // 认领最后一个槽位，用它承载发送端关闭标记。
         let slot_index = self.tail_position.fetch_add(1, Acquire);
 
         let block = self.find_block(slot_index);
@@ -100,33 +110,29 @@ impl<T> Tx<T> {
     }
 
     fn find_block(&self, slot_index: usize) -> NonNull<Block<T>> {
-        // The start index of the block that contains `index`.
+        // 包含 `slot_index` 的块起始索引。
         let start_index = block::start_index(slot_index);
 
-        // The index offset into the block
+        // `slot_index` 在目标块内的偏移。
         let offset = block::offset(slot_index);
 
-        // Load the current head of the block
+        // 加载发送端当前看到的链表尾块。
         let mut block_ptr = self.block_tail.load(Acquire);
 
         let block = unsafe { &*block_ptr };
 
-        // Calculate the distance between the tail ptr and the target block
+        // 计算当前尾块与目标块之间的距离。
         let distance = block.distance(start_index);
 
-        // Decide if this call to `find_block` should attempt to update the
-        // `block_tail` pointer.
+        // 判断本次查找是否应尝试推进 `block_tail`。
         //
-        // Updating `block_tail` is not always performed in order to reduce
-        // contention.
+        // 为降低竞争，并非每次发送都会推进 `block_tail`。
         //
-        // When set, as the routine walks the linked list, it attempts to update
-        // `block_tail`. If the update cannot be performed, `try_updating_tail`
-        // is unset.
+        // 如果开启，遍历链表时会顺手尝试更新 `block_tail`。一旦 CAS 失败，说明其它发送端
+        // 正在推进该指针，本线程会停止继续尝试。
         let mut try_updating_tail = distance > offset;
 
-        // Walk the linked list of blocks until the block with `start_index` is
-        // found.
+        // 沿块链表前进，直到找到 `start_index` 对应的块。
         loop {
             let block = unsafe { &(*block_ptr) };
 
@@ -136,44 +142,34 @@ impl<T> Tx<T> {
 
             let next_block = block
                 .load_next(Acquire)
-                // There is no allocated next block, grow the linked list.
+                // 没有已分配的后继块时，尝试增长链表。
                 .unwrap_or_else(|| block.grow());
 
-            // If the block is **not** final, then the tail pointer cannot be
-            // advanced any more.
+            // 只有最终状态的块才能被 `block_tail` 越过；否则可能仍有发送端写入其中。
             try_updating_tail &= block.is_final();
 
             if try_updating_tail {
-                // Advancing `block_tail` must happen when walking the linked
-                // list. `block_tail` may not advance passed any blocks that are
-                // not "final". At the point a block is finalized, it is unknown
-                // if there are any prior blocks that are unfinalized, which
-                // makes it impossible to advance `block_tail`.
+                // # 推进 `block_tail`
                 //
-                // While walking the linked list, `block_tail` can be advanced
-                // as long as finalized blocks are traversed.
+                // `block_tail` 只能在遍历链表时推进，并且不能越过非最终状态的块。块进入
+                // 最终状态时，前面是否还有未最终化块并不一定可知；沿遍历路径推进可以
+                // 保证只越过已经确认最终化的块。
                 //
-                // Release ordering is used to ensure that any subsequent reads
-                // are able to see the memory pointed to by `block_tail`.
-                //
-                // Acquire is not needed as any "actual" value is not accessed.
-                // At this point, the linked list is walked to acquire blocks.
+                // 成功推进时使用 `Release`，使后续读取者能看到 `block_tail` 指向的内存。
+                // 此处没有读取真实消息值，因此失败路径使用 `Relaxed` 即可。
                 if self
                     .block_tail
                     .compare_exchange(block_ptr, next_block.as_ptr(), Release, Relaxed)
                     .is_ok()
                 {
-                    // Synchronize with any senders
+                    // 发布当前观察到的 `tail_position`，供接收端判断块回收时机。
                     let tail_position = self.tail_position.fetch_add(0, Release);
 
                     unsafe {
                         block.tx_release(tail_position);
                     }
                 } else {
-                    // A concurrent sender is also working on advancing
-                    // `block_tail` and this thread is falling behind.
-                    //
-                    // Stop trying to advance the tail pointer
+                    // 其它发送端也在推进 `block_tail`，本线程落后后停止继续尝试。
                     try_updating_tail = false;
                 }
             }
@@ -186,39 +182,32 @@ impl<T> Tx<T> {
 
     /// # Safety
     ///
-    /// Behavior is undefined if any of the following conditions are violated:
+    /// 调用方必须保证：
     ///
-    /// - The `block` was created by [`Box::into_raw`].
-    /// - The `block` is not currently part of any linked list.
-    /// - The `block` is a valid pointer to a [`Block<T>`].
+    /// - `block` 由 [`Box::into_raw`] 创建。
+    /// - `block` 当前不属于任何链表。
+    /// - `block` 是指向 [`Block<T>`] 的有效指针。
     pub(crate) unsafe fn reclaim_block(&self, mut block: NonNull<Block<T>>) {
-        // The block has been removed from the linked list and ownership
-        // is reclaimed.
+        // 该块已经从链表中移除，所有权回到接收端。真正释放前，先尝试将它重置并接到
+        // 链表尾部复用。
         //
-        // Before dropping the block, see if it can be reused by
-        // inserting it back at the end of the linked list.
-        //
-        // First, reset the data
-        //
-        // Safety: caller guarantees the block is valid and not in any list.
+        // Safety: 调用方保证该块有效，且当前不在任何链表中。
         unsafe {
             block.as_mut().reclaim();
         }
 
         let mut reused = false;
 
-        // Attempt to insert the block at the end
-        //
-        // Walk at most three times
+        // 尝试把块重新接到链表尾部；最多向后走三步，避免回收路径长时间自旋。
         let curr_ptr = self.block_tail.load(Acquire);
 
-        // The pointer can never be null
+        // `block_tail` 始终指向某个块，不能为 null。
         debug_assert!(!curr_ptr.is_null());
 
-        // Safety: curr_ptr is never null.
+        // Safety: 上面的断言说明 `curr_ptr` 非空。
         let mut curr = unsafe { NonNull::new_unchecked(curr_ptr) };
 
-        // TODO: Unify this logic with Block::grow
+        // TODO: 这段逻辑可以与 `Block::grow` 的追加逻辑统一。
         for _ in 0..3 {
             match unsafe { curr.as_ref().try_push(&mut block, AcqRel, Acquire) } {
                 Ok(()) => {
@@ -234,8 +223,8 @@ impl<T> Tx<T> {
         if !reused {
             // Safety:
             //
-            // 1. Caller guarantees the block is valid and not in any list.
-            // 2. The block was created by `Box::into_raw`.
+            // 1. 调用方保证该块有效，且当前不在任何链表中。
+            // 2. 该块由 `Box::into_raw` 创建。
             let _ = unsafe { Box::from_raw(block.as_ptr()) };
         }
     }
@@ -257,35 +246,30 @@ impl<T> Rx<T> {
             return false;
         }
 
-        // It is possible that a block has no value "now" but the list is still not empty.
-        // To be sure, it is necessary to check the length of the list.
+        // 当前块此刻没有值，并不代表整个链表为空；还需要结合尾部位置计算长度。
         self.len(tx) == 0
     }
 
-    // Guaranteed to return true if `slot_index` is the fake message sent on channel close.
-    // Guaranteed to return false if `slot_index` is a fully sent message.
+    // 如果 `slot_index` 是关闭时写入的合成消息，则一定返回 `true`。
+    // 如果 `slot_index` 是已经完整发送的真实消息，则一定返回 `false`。
     //
-    // For messages that are partially sent, may return either true or false.
+    // 对于正在写入中的消息，可以返回 `true` 或 `false`；调用方只用它避免把关闭标记计入长度。
     fn is_maybe_closed(&self, tx: &Tx<T>, slot_index: usize) -> bool {
         let start_index = block::start_index(slot_index);
 
         let tail = tx.block_tail.load(Acquire);
-        // SAFETY: Only the receiver frees blocks, so since we are the receiver, this will not be
-        // freed right now.
+        // Safety: 只有接收端会释放块；当前就在接收端路径中，因此该块不会在此刻被释放。
         let tail_ref = unsafe { &*tail };
         if tail_ref.is_at_index(start_index) {
             return !tail_ref.has_value(slot_index);
         }
 
-        // This method is optimized for checking whether the last value is present, so most of the
-        // time it is in `block_tail`. However, this isn't always the case since it's possible
-        // that the list was grown with an empty block, in which case `block_tail` points one block
-        // too far. To handle this case, we walk the list from the head.
+        // 该函数主要检查最后一个槽位是否存在，大多数时候目标块就是 `block_tail`。但如果
+        // 链表刚增长出一个空块，`block_tail` 可能指向更靠后的块；此时从 `head` 重新遍历。
         let mut block_ptr = Some(self.head);
 
         while let Some(block) = block_ptr {
-            // SAFETY: Only the receiver frees blocks, so since we are the receiver, this will not
-            // be freed right now.
+            // Safety: 只有接收端会释放块；当前就在接收端路径中，因此该块不会在此刻被释放。
             let block_ref = unsafe { block.as_ref() };
             if block_ref.is_at_index(start_index) {
                 return !block_ref.has_value(slot_index);
@@ -302,23 +286,20 @@ impl<T> Rx<T> {
         if len == 0 {
             return 0;
         }
-        // There are messages present in the queue. However, it's possible that the last message is
-        // a fake "closed" message that we do not wish to count. To avoid counting it, we do not
-        // count the last message if the ready bit is unset.
+        // 队列中有槽位，但最后一个槽位可能是发送端关闭时写入的合成关闭标记，不应计入
+        // 长度。这里用“ready 位未设置”作为近似判断来排除它。
         //
-        // Note that it is also possible for the ready bit to be unset on a normal message, but
-        // this happens only if that message is currently being sent *right now* in parallel on
-        // another thread. That is okay because it is optional to count messages that are currently
-        // being sent.
+        // 普通消息也可能暂时未设置 ready 位，但这只会发生在另一个线程正在发送该消息时；
+        // `len` 允许不统计正在写入中的消息。
         if self.is_maybe_closed(tx, tail_position.wrapping_sub(1)) {
             len -= 1;
         }
         len
     }
 
-    /// Pops the next value off the queue.
+    /// 从队列中弹出下一个值。
     pub(crate) fn pop(&mut self, tx: &Tx<T>) -> Option<block::Read<T>> {
-        // Advance `head`, if needed
+        // 如有必要，先把 `head` 推进到 `self.index` 所在块。
         if !self.try_advancing_head() {
             return None;
         }
@@ -338,14 +319,10 @@ impl<T> Rx<T> {
         }
     }
 
-    /// Pops the next value off the queue, detecting whether the block
-    /// is busy or empty on failure.
+    /// 从队列中弹出下一个值，并在失败时区分队首忙碌还是队列为空。
     ///
-    /// This function exists because `Rx::pop` can return `None` even if the
-    /// channel's queue contains a message that has been completely written.
-    /// This can happen if the fully delivered message is behind another message
-    /// that is in the middle of being written to the block, since the channel
-    /// can't return the messages out of order.
+    /// `Rx::pop` 可能在队列中已有完整消息时返回 `None`：如果 FIFO 队首消息仍在写入，
+    /// 后面的完整消息也不能越过它被返回。`try_pop` 用 `Busy` 暴露这个状态。
     pub(crate) fn try_pop(&mut self, tx: &Tx<T>) -> TryPopResult<T> {
         let tail_position = tx.tail_position.load(Acquire);
         let result = self.pop(tx);
@@ -358,9 +335,9 @@ impl<T> Rx<T> {
         }
     }
 
-    /// Tries advancing the block pointer to the block referenced by `self.index`.
+    /// 尝试把 `head` 推进到 `self.index` 所在的块。
     ///
-    /// Returns `true` if successful, `false` if there is no next block to load.
+    /// 成功时返回 `true`；如果还没有可加载的后继块，返回 `false`。
     fn try_advancing_head(&mut self) -> bool {
         let block_index = block::start_index(self.index);
 
@@ -391,8 +368,7 @@ impl<T> Rx<T> {
     fn reclaim_blocks(&mut self, tx: &Tx<T>) {
         while self.free_head != self.head {
             unsafe {
-                // Get a handle to the block that will be freed and update
-                // `free_head` to point to the next block.
+                // 取出即将释放或复用的块。
                 let block = self.free_head;
 
                 let observed_tail_position = block.as_ref().observed_tail_position();
@@ -406,17 +382,14 @@ impl<T> Rx<T> {
                     return;
                 }
 
-                // We may read the next pointer with `Relaxed` ordering as it is
-                // guaranteed that the `reclaim_blocks` routine trails the `recv`
-                // routine. Any memory accessed by `reclaim_blocks` has already
-                // been acquired by `recv`.
+                // `reclaim_blocks` 一定落后于接收流程；它访问的内存已经由接收路径完成
+                // `Acquire`，因此这里用 `Relaxed` 读取后继指针即可。
                 let next_block = block.as_ref().load_next(Relaxed);
 
-                // Update the free list head
+                // 推进等待释放链表的头指针。
                 self.free_head = next_block.unwrap();
 
-                // Push the emptied block onto the back of the queue, making it
-                // available to senders.
+                // 将空块尝试接回链表尾部，供发送端复用；失败时由 `reclaim_block` 释放。
                 tx.reclaim_block(block);
             }
 
@@ -424,8 +397,11 @@ impl<T> Rx<T> {
         }
     }
 
-    /// Effectively `Drop` all the blocks. Should only be called once, when
-    /// the list is dropping.
+    /// 释放链表中仍然保留的所有块。
+    ///
+    /// # Safety
+    ///
+    /// 只能在整个链表即将销毁时调用一次；调用方必须保证没有发送端或接收端还会访问这些块。
     pub(super) unsafe fn free_blocks(&mut self) {
         debug_assert_ne!(self.free_head, NonNull::dangling());
 
@@ -433,8 +409,7 @@ impl<T> Rx<T> {
 
         #[cfg(debug_assertions)]
         {
-            // to trigger the debug assert above so as to catch that we
-            // don't call `free_blocks` more than once.
+            // 故意改成悬垂指针，让上方 debug 断言能捕获重复调用。
             self.free_head = NonNull::dangling();
             self.head = NonNull::dangling();
         }

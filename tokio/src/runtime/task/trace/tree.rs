@@ -4,22 +4,24 @@ use std::hash::{Hash, Hasher};
 
 use super::{Backtrace, Symbol, SymbolTrace, Trace};
 
-/// An adjacency list representation of an execution tree.
+/// # 执行树的邻接表表示
 ///
-/// This tree provides a convenient intermediate representation for formatting
-/// [`Trace`] as a tree.
+/// `Tree` 是 `Trace` 格式化前的中间表示：
+///
+/// - `roots` 保存执行树根节点。
+/// - `edges` 保存符号到子符号集合的邻接关系。
 pub(super) struct Tree {
-    /// The roots of the trees.
+    /// 执行树根节点集合。
     ///
-    /// There should only be one root, but the code is robust to multiple roots.
+    /// 正常情况下只有一个 root，但实现允许多个 root 以兼容不完整或异常的 backtrace。
     roots: HashSet<Symbol>,
 
-    /// The adjacency list of symbols in the execution tree(s).
+    /// 执行树中符号之间的邻接表。
     edges: HashMap<Symbol, HashSet<Symbol>>,
 }
 
 impl Tree {
-    /// Constructs a [`Tree`] from [`Trace`]
+    /// 从 `Trace` 构造 `Tree`。
     pub(super) fn from_trace(trace: Trace) -> Self {
         let mut roots: HashSet<Symbol> = HashSet::default();
         let mut edges: HashMap<Symbol, HashSet<Symbol>> = HashMap::default();
@@ -43,12 +45,12 @@ impl Tree {
         Tree { roots, edges }
     }
 
-    /// Produces the sub-symbols of a given symbol.
+    /// 返回指定符号的子符号集合。
     fn consequences(&self, frame: &Symbol) -> Option<impl ExactSizeIterator<Item = &Symbol>> {
         Some(self.edges.get(frame)?.iter())
     }
 
-    /// Format this [`Tree`] as a textual tree.
+    /// 将 `Tree` 格式化为文本树。
     fn display<W: fmt::Write>(
         &self,
         f: &mut W,
@@ -98,17 +100,16 @@ impl fmt::Display for Tree {
     }
 }
 
-/// Resolve a sequence of [`backtrace::BacktraceFrame`]s into a sequence of
-/// [`Symbol`]s.
+/// 将一组 `backtrace::BacktraceFrame` 解析为一组 `Symbol`。
 fn to_symboltrace(backtrace: Backtrace) -> SymbolTrace {
-    // Resolve the backtrace frames to symbols.
+    // 将 backtrace frame 解析为符号。
     let backtrace: Backtrace = {
         let mut backtrace = backtrace::Backtrace::from(backtrace);
         backtrace.resolve();
         backtrace.into()
     };
 
-    // Accumulate the symbols in descending order into `symboltrace`.
+    // 按从根到叶的顺序累积符号，并用滚动 hash 区分递归深度。
     let mut symboltrace: SymbolTrace = vec![];
     let mut state = DefaultHasher::new();
     for frame in backtrace.into_iter().rev() {

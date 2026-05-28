@@ -1,39 +1,29 @@
-//! Traits, helpers, and type definitions for asynchronous I/O functionality.
+//! 异步 I/O 的特征、辅助工具和类型定义。
 //!
-//! This module is the asynchronous version of `std::io`. Primarily, it
-//! defines two traits, [`AsyncRead`] and [`AsyncWrite`], which are asynchronous
-//! versions of the [`Read`] and [`Write`] traits in the standard library.
+//! 该模块可以看作 `std::io` 的异步版本。它最核心的两个特征是 [`AsyncRead`]
+//! 和 [`AsyncWrite`]，分别对应标准库中的 [`Read`] 和 [`Write`]。
 //!
-//! # `AsyncRead` and `AsyncWrite`
+//! # `AsyncRead` 与 `AsyncWrite`
 //!
-//! Like the standard library's [`Read`] and [`Write`] traits, [`AsyncRead`] and
-//! [`AsyncWrite`] provide the most general interface for reading and writing
-//! input and output. Unlike the standard library's traits, however, they are
-//! _asynchronous_ &mdash; meaning that reading from or writing to a `tokio::io`
-//! type will _yield_ to the Tokio scheduler when IO is not ready, rather than
-//! blocking. This allows other tasks to run while waiting on IO.
+//! 与标准库的 [`Read`] 和 [`Write`] 类似，[`AsyncRead`] 与 [`AsyncWrite`]
+//! 提供最通用的输入/输出读写接口。不同之处在于它们是_异步_接口：
+//! 当 I/O 尚未就绪时，`tokio::io` 类型会把执行权让回 Tokio 调度器，而不是阻塞当前线程。
+//! 因此，等待 I/O 就绪期间，运行时仍可调度其它任务。
 //!
-//! Another difference is that `AsyncRead` and `AsyncWrite` only contain
-//! core methods needed to provide asynchronous reading and writing
-//! functionality. Instead, utility methods are defined in the [`AsyncReadExt`]
-//! and [`AsyncWriteExt`] extension traits. These traits are automatically
-//! implemented for all values that implement `AsyncRead` and `AsyncWrite`
-//! respectively.
+//! 另一个区别是：`AsyncRead` 和 `AsyncWrite` 只包含实现异步读写所需的核心 poll 方法。
+//! `read_to_end`、`write_all`、`flush` 等便捷方法定义在 [`AsyncReadExt`] 和
+//! [`AsyncWriteExt`] 扩展特征中；所有实现了 `AsyncRead` / `AsyncWrite`
+//! 的类型都会自动获得这些扩展方法。
 //!
-//! End users will rarely interact directly with `AsyncRead` and
-//! `AsyncWrite`. Instead, they will use the async functions defined in the
-//! extension traits. Library authors are expected to implement `AsyncRead`
-//! and `AsyncWrite` in order to provide types that behave like byte streams.
+//! 普通使用者通常不会直接手写这些特征的 poll 方法，而是通过扩展特征提供的异步函数操作。
+//! 库作者则通过实现 `AsyncRead` 和 `AsyncWrite`，让自定义类型表现为异步字节流。
 //!
-//! Even with these differences, Tokio's `AsyncRead` and `AsyncWrite` traits
-//! can be used in almost exactly the same manner as the standard library's
-//! `Read` and `Write`. Most types in the standard library that implement `Read`
-//! and `Write` have asynchronous equivalents in `tokio` that implement
-//! `AsyncRead` and `AsyncWrite`, such as [`File`] and [`TcpStream`].
+//! 尽管内部依赖 poll/wake 语义，Tokio 的 `AsyncRead` / `AsyncWrite` 使用方式仍与标准库的
+//! `Read` / `Write` 很接近。标准库中许多实现 `Read` 和 `Write` 的类型，在 Tokio 中都有
+//! 对应的异步版本，例如 [`File`] 和 [`TcpStream`]。
 //!
-//! For example, the standard library documentation introduces `Read` by
-//! [demonstrating][std_example] reading some bytes from a [`std::fs::File`]. We
-//! can do the same with [`tokio::fs::File`][`File`]:
+//! 例如，标准库文档通过[示例][std_example]展示如何从 [`std::fs::File`] 读取字节。
+//! 使用 [`tokio::fs::File`][`File`] 可以写出同样结构的异步代码：
 //!
 //! ```no_run
 //! # #[cfg(not(target_family = "wasm"))]
@@ -46,7 +36,7 @@
 //!     let mut f = File::open("foo.txt").await?;
 //!     let mut buffer = [0; 10];
 //!
-//!     // read up to 10 bytes
+//!     // 最多读取 10 个字节。
 //!     let n = f.read(&mut buffer).await?;
 //!
 //!     println!("The bytes: {:?}", &buffer[..n]);
@@ -60,20 +50,16 @@
 //! [`std::fs::File`]: std::fs::File
 //! [std_example]: std::io#read-and-write
 //!
-//! ## Buffered Readers and Writers
+//! ## 缓冲读写器
 //!
-//! Byte-based interfaces are unwieldy and can be inefficient, as we'd need to be
-//! making near-constant calls to the operating system. To help with this,
-//! `std::io` comes with [support for _buffered_ readers and writers][stdbuf],
-//! and therefore, `tokio::io` does as well.
+//! 直接以字节为单位调用系统 I/O 往往不方便，也可能因为频繁进入操作系统而效率较低。
+//! 标准库 `std::io` 提供了[缓冲 reader/writer][stdbuf]；`tokio::io` 也提供对应异步版本。
 //!
-//! Tokio provides an async version of the [`std::io::BufRead`] trait,
-//! [`AsyncBufRead`]; and async [`BufReader`] and [`BufWriter`] structs, which
-//! wrap readers and writers. These wrappers use a buffer, reducing the number
-//! of calls and providing nicer methods for accessing exactly what you want.
+//! Tokio 提供 [`std::io::BufRead`] 的异步版本 [`AsyncBufRead`]，以及包装读写器的
+//! [`BufReader`] 和 [`BufWriter`]。这些包装器通过内部缓冲区减少底层调用次数，
+//! 并提供更适合按行或批量处理数据的方法。
 //!
-//! For example, [`BufReader`] works with the [`AsyncBufRead`] trait to add
-//! extra methods to any async reader:
+//! 例如，[`BufReader`] 结合 [`AsyncBufRead`]，可以为任意异步 reader 增加按行读取能力：
 //!
 //! ```no_run
 //! # #[cfg(not(target_family = "wasm"))]
@@ -87,7 +73,7 @@
 //!     let mut reader = BufReader::new(f);
 //!     let mut buffer = String::new();
 //!
-//!     // read a line into buffer
+//!     // 读取一行文本到 buffer。
 //!     reader.read_line(&mut buffer).await?;
 //!
 //!     println!("{}", buffer);
@@ -96,9 +82,9 @@
 //! # }
 //! ```
 //!
-//! [`BufWriter`] doesn't add any new ways of writing; it just buffers every call
-//! to [`write`](crate::io::AsyncWriteExt::write). However, you **must** flush
-//! [`BufWriter`] to ensure that any buffered data is written.
+//! [`BufWriter`] 不会引入新的写入语义，只是缓冲每次
+//! [`write`](crate::io::AsyncWriteExt::write) 调用。调用方**必须**刷新
+//! [`BufWriter`]，才能确保缓冲数据写到底层对象。
 //!
 //! ```no_run
 //! # #[cfg(not(target_family = "wasm"))]
@@ -112,13 +98,13 @@
 //!     {
 //!         let mut writer = BufWriter::new(f);
 //!
-//!         // Write a byte to the buffer.
+//!         // 写入一个字节到缓冲区。
 //!         writer.write(&[42u8]).await?;
 //!
-//!         // Flush the buffer before it goes out of scope.
+//!         // 在 writer 离开作用域前刷新缓冲区。
 //!         writer.flush().await?;
 //!
-//!     } // Unless flushed or shut down, the contents of the buffer is discarded on drop.
+//!     } // 如果没有 flush 或 shutdown，缓冲区内容会在 drop 时被丢弃。
 //!
 //!     Ok(())
 //! }
@@ -131,50 +117,42 @@
 //! [`BufReader`]: crate::io::BufReader
 //! [`BufWriter`]: crate::io::BufWriter
 //!
-//! ## Implementing `AsyncRead` and `AsyncWrite`
+//! ## 实现 `AsyncRead` 和 `AsyncWrite`
 //!
-//! Because they are traits, we can implement [`AsyncRead`] and [`AsyncWrite`] for
-//! our own types, as well. Note that these traits must only be implemented for
-//! non-blocking I/O types that integrate with the futures type system. In
-//! other words, these types must never block the thread, and instead the
-//! current task is notified when the I/O resource is ready.
+//! 由于它们是特征，库作者也可以为自定义类型实现 [`AsyncRead`] 和 [`AsyncWrite`]。
+//! 需要注意：这些特征只能实现给已经接入 `Future`/`poll` 模型的非阻塞 I/O 类型。
+//! 换句话说，实现不应阻塞线程；当 I/O 资源就绪时，应通过唤醒器通知当前任务继续 poll。
 //!
-//! ## Conversion to and from Stream/Sink
+//! ## 与 Stream/Sink 相互转换
 //!
-//! It is often convenient to encapsulate the reading and writing of bytes in a
-//! [`Stream`] or [`Sink`] of data.
+//! 有时把字节读写封装成数据 [`Stream`] 或 [`Sink`] 更方便。
 //!
-//! Tokio provides simple wrappers for converting [`AsyncRead`] to [`Stream`]
-//! and vice-versa in the [tokio-util] crate, see [`ReaderStream`] and
-//! [`StreamReader`].
+//! [tokio-util] crate 提供了在 [`AsyncRead`] 与 [`Stream`] 之间转换的简单包装器，
+//! 见 [`ReaderStream`] 和 [`StreamReader`]。
 //!
-//! There are also utility traits that abstract the asynchronous buffering
-//! necessary to write your own adaptors for encoding and decoding bytes to/from
-//! your structured data, allowing to transform something that implements
-//! [`AsyncRead`]/[`AsyncWrite`] into a [`Stream`]/[`Sink`], see [`Decoder`] and
-//! [`Encoder`] in the [tokio-util::codec] module.
+//! [tokio-util::codec] 模块还提供 [`Decoder`] 和 [`Encoder`]。
+//! 它们封装编解码时所需的异步缓冲逻辑，便于把实现 [`AsyncRead`] / [`AsyncWrite`]
+//! 的字节流转换为结构化数据的 [`Stream`] / [`Sink`]。
 //!
 //! [tokio-util]: https://docs.rs/tokio-util
 //! [tokio-util::codec]: https://docs.rs/tokio-util/latest/tokio_util/codec/index.html
 //!
-//! # Standard input and output
+//! # 标准输入和输出
 //!
-//! Tokio provides asynchronous APIs to standard [input], [output], and [error].
-//! These APIs are very similar to the ones provided by `std`, but they also
-//! implement [`AsyncRead`] and [`AsyncWrite`].
+//! Tokio 为标准[输入][input]、[输出][output]和[错误][error]提供异步 API。
+//! 这些 API 与 `std` 的对应函数类似，但额外实现 [`AsyncRead`] 和 [`AsyncWrite`]。
 //!
-//! Note that the standard input / output APIs  **must** be used from the
-//! context of the Tokio runtime, as they require Tokio-specific features to
-//! function. Calling these functions outside of a Tokio runtime will panic.
+//! 注意：标准输入/输出 API **必须**在 Tokio 运行时上下文中使用，因为它们依赖 Tokio
+//! 的阻塞线程池和唤醒机制。脱离 Tokio 运行时调用这些函数会 panic。
 //!
 //! [input]: fn@stdin
 //! [output]: fn@stdout
 //! [error]: fn@stderr
 //!
-//! # `std` re-exports
+//! # `std` 重新导出
 //!
-//! Additionally, [`Error`], [`ErrorKind`], [`Result`], and [`SeekFrom`] are
-//! re-exported from `std::io` for ease of use.
+//! 为了便于使用，本模块还从 `std::io` 重新导出 [`Error`]、[`ErrorKind`]、
+//! [`Result`] 和 [`SeekFrom`]。
 //!
 //! [`AsyncRead`]: trait@AsyncRead
 //! [`AsyncWrite`]: trait@AsyncWrite
@@ -218,8 +196,7 @@ pub use self::async_write::AsyncWrite;
 mod read_buf;
 pub use self::read_buf::ReadBuf;
 
-// Re-export some types from `std::io` so that users don't have to deal
-// with conflicts when `use`ing `tokio::io` and `std::io`.
+// 重新导出部分 `std::io` 类型，避免用户同时 `use tokio::io` 与 `std::io` 时处理名称冲突。
 #[doc(no_inline)]
 pub use std::io::{Error, ErrorKind, Result, SeekFrom};
 
@@ -240,11 +217,10 @@ cfg_io_driver_impl! {
     pub(crate) use poll_evented::PollEvented;
 }
 
-// The bsd module can't be build on Windows, so we completely ignore it, even
-// when building documentation.
+// BSD 模块不能在 Windows 上构建；即使生成文档时也完全忽略它。
 #[cfg(unix)]
 cfg_aio! {
-    /// BSD-specific I/O types.
+        /// BSD 专用 I/O 类型。
     pub mod bsd {
         mod poll_aio;
 
@@ -256,7 +232,7 @@ cfg_net_unix! {
     mod async_fd;
 
     pub mod unix {
-        //! Asynchronous IO structures specific to Unix-like operating systems.
+        //! 类 Unix 操作系统专用的异步 I/O 结构。
         pub use super::async_fd::{AsyncFd, AsyncFdTryNewError, AsyncFdReadyGuard, AsyncFdReadyMutGuard, TryIoError};
     }
 }
@@ -295,9 +271,9 @@ cfg_not_io_util! {
 }
 
 cfg_io_blocking! {
-    /// Types in this module can be mocked out in tests.
+    /// 该模块中的类型可在测试中替换成 mock 实现。
     mod sys {
-        // TODO: don't rename
+        // TODO: 避免这里的重命名，让阻塞运行入口更直观。
         pub(crate) use crate::blocking::spawn_blocking as run;
         pub(crate) use crate::blocking::JoinHandle as Blocking;
     }

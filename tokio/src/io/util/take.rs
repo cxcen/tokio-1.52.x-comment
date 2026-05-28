@@ -7,14 +7,17 @@ use std::task::{ready, Context, Poll};
 use std::{cmp, io};
 
 pin_project! {
-    /// Stream for the [`take`](super::AsyncReadExt::take) method.
+    /// [`take`](super::AsyncReadExt::take) 方法返回的限量读取适配器。
+    ///
+    /// 该适配器在内部维护剩余可读字节数；达到限制后，即使底层读取端仍有数据，
+    /// 也会向调用方表现为 EOF。
     #[derive(Debug)]
     #[must_use = "streams do nothing unless you `.await` or poll them"]
     #[cfg_attr(docsrs, doc(cfg(feature = "io-util")))]
     pub struct Take<R> {
         #[pin]
         inner: R,
-        // Add '_' to avoid conflicts with `limit` method.
+        // 末尾下划线用于避免和 `limit` 方法同名。
         limit_: u64,
     }
 }
@@ -27,49 +30,45 @@ pub(super) fn take<R: AsyncRead>(inner: R, limit: u64) -> Take<R> {
 }
 
 impl<R: AsyncRead> Take<R> {
-    /// Returns the remaining number of bytes that can be
-    /// read before this instance will return EOF.
+    /// 返回该实例在表现为 EOF 之前还允许读取的剩余字节数。
     ///
-    /// # Note
+    /// # 注意
     ///
-    /// This instance may reach `EOF` after reading fewer bytes than indicated by
-    /// this method if the underlying [`AsyncRead`] instance reaches EOF.
+    /// 如果底层 [`AsyncRead`] 提前到达 EOF，则实际读取字节数可能少于这里返回的限制。
     pub fn limit(&self) -> u64 {
         self.limit_
     }
 
-    /// Sets the number of bytes that can be read before this instance will
-    /// return EOF. This is the same as constructing a new `Take` instance, so
-    /// the amount of bytes read and the previous limit value don't matter when
-    /// calling this method.
+    /// 设置该实例在表现为 EOF 之前还允许读取的字节数。
+    ///
+    /// 这等价于用当前底层读取端重新构造一个 `Take`：之前已经读取多少字节、
+    /// 旧限制是多少，都不会参与新限制的计算。
     pub fn set_limit(&mut self, limit: u64) {
         self.limit_ = limit;
     }
 
-    /// Gets a reference to the underlying reader.
+    /// 获取底层读取端的共享引用。
     pub fn get_ref(&self) -> &R {
         &self.inner
     }
 
-    /// Gets a mutable reference to the underlying reader.
+    /// 获取底层读取端的可变引用。
     ///
-    /// Care should be taken to avoid modifying the internal I/O state of the
-    /// underlying reader as doing so may corrupt the internal limit of this
-    /// `Take`.
+    /// 修改底层读取端的内部 I/O 状态时需要谨慎：外部读取或 seek 可能让 `Take`
+    /// 的剩余字节数与真实流位置不再匹配。
     pub fn get_mut(&mut self) -> &mut R {
         &mut self.inner
     }
 
-    /// Gets a pinned mutable reference to the underlying reader.
+    /// 获取底层读取端的固定可变引用。
     ///
-    /// Care should be taken to avoid modifying the internal I/O state of the
-    /// underlying reader as doing so may corrupt the internal limit of this
-    /// `Take`.
+    /// 修改底层读取端的内部 I/O 状态时需要谨慎：外部读取或 seek 可能让 `Take`
+    /// 的剩余字节数与真实流位置不再匹配。
     pub fn get_pin_mut(self: Pin<&mut Self>) -> Pin<&mut R> {
         self.project().inner
     }
 
-    /// Consumes the `Take`, returning the wrapped reader.
+    /// 消费该 `Take`，返回被包装的读取端。
     pub fn into_inner(self) -> R {
         self.inner
     }
@@ -94,7 +93,7 @@ impl<R: AsyncRead> AsyncRead for Take<R> {
 
         let n = b.filled().len();
 
-        // We need to update the original ReadBuf
+        // `buf.take` 只更新临时 ReadBuf；这里把实际读取结果同步回原始 ReadBuf。
         unsafe {
             buf.assume_init(n);
         }
@@ -108,7 +107,7 @@ impl<R: AsyncBufRead> AsyncBufRead for Take<R> {
     fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
         let me = self.project();
 
-        // Don't call into inner reader at all at EOF because it may still block
+        // 限制耗尽后直接返回 EOF，不再轮询底层读取端；底层读取端此时可能仍会阻塞。
         if *me.limit_ == 0 {
             return Poll::Ready(Ok(&[]));
         }
@@ -120,7 +119,7 @@ impl<R: AsyncBufRead> AsyncBufRead for Take<R> {
 
     fn consume(self: Pin<&mut Self>, amt: usize) {
         let me = self.project();
-        // Don't let callers reset the limit by passing an overlarge value
+        // 消费量不能超过剩余额度，避免调用方传入过大值反向增加限制。
         let amt = cmp::min(amt as u64, *me.limit_) as usize;
         *me.limit_ -= amt as u64;
         me.inner.consume(amt);

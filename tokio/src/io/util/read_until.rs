@@ -10,18 +10,20 @@ use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 
 pin_project! {
-    /// Future for the [`read_until`](crate::io::AsyncBufReadExt::read_until) method.
-    /// The delimiter is included in the resulting vector.
+    /// [`read_until`](crate::io::AsyncBufReadExt::read_until) 方法返回的异步值。
+    ///
+    /// 该异步值持续从缓冲读取端取数据，直到遇到分隔符、EOF 或错误。找到分隔符时，
+    /// 分隔符本身也会追加到结果 `Vec` 中。
     #[derive(Debug)]
     #[must_use = "futures do nothing unless you `.await` or poll them"]
     pub struct ReadUntil<'a, R: ?Sized> {
         reader: &'a mut R,
         delimiter: u8,
         buf: &'a mut Vec<u8>,
-        // The number of bytes appended to buf. This can be less than buf.len() if
-        // the buffer was not empty when the operation was started.
+        // 本次操作追加到 `buf` 的字节数；如果调用开始前 `buf` 已有内容，
+        // 该值会小于 `buf.len()`。
         read: usize,
-        // Make this future `!Unpin` for compatibility with async trait methods.
+        // 让该异步值保持 `!Unpin`，与异步特征方法生成的 `Future` 行为兼容。
         #[pin]
         _pin: PhantomPinned,
     }

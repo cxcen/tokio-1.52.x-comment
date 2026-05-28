@@ -1,9 +1,9 @@
-//! A collection of tasks spawned on a Tokio runtime.
+//! 在 Tokio 运行时上派生的一组任务。
 //!
-//! This module provides the [`JoinSet`] type, a collection which stores a set
-//! of spawned tasks and allows asynchronously awaiting the output of those
-//! tasks as they complete. See the documentation for the [`JoinSet`] type for
-//! details.
+//! 本模块提供 [`JoinSet`] 类型。它保存一组已派生任务，并允许按任务完成顺序异步取回输出。
+//! `JoinSet` 负责保留任务的 join 权限；任务完成、panic 或被 abort 后，都要通过集合的 join
+//! 方法取走结果，集合才会移除对应任务。
+//! 详细行为见 [`JoinSet`] 类型文档。
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -14,19 +14,20 @@ use crate::task::Id;
 use crate::task::{unconstrained, AbortHandle, JoinError, JoinHandle, LocalSet};
 use crate::util::IdleNotifiedSet;
 
-/// A collection of tasks spawned on a Tokio runtime.
+/// 在 Tokio 运行时上派生的一组任务。
 ///
-/// A `JoinSet` can be used to await the completion of some or all of the tasks
-/// in the set. The set is not ordered, and the tasks will be returned in the
-/// order they complete.
+/// `JoinSet` 可用于等待集合中部分或全部任务完成。
+/// 该集合不保证派生顺序；调用 join 相关方法时，任务会按实际完成顺序返回。
+/// 这适合“同时启动一批工作，谁先完成就先处理谁”的场景。
 ///
-/// All of the tasks must have the same return type `T`.
+/// 集合中的所有任务必须拥有相同返回类型 `T`。
 ///
-/// When the `JoinSet` is dropped, all tasks in the `JoinSet` are immediately aborted.
+/// 当 `JoinSet` 被丢弃时，集合中仍被跟踪的所有任务都会立刻被 abort。
+/// 如果希望任务在集合丢弃后继续后台运行，应先调用 [`JoinSet::detach_all`] 移除跟踪关系。
 ///
-/// # Examples
+/// # 示例
 ///
-/// Spawn multiple tasks and wait for them.
+/// 派生多个任务并等待它们全部完成。
 ///
 /// ```
 /// use tokio::task::JoinSet;
@@ -51,12 +52,12 @@ use crate::util::IdleNotifiedSet;
 /// # }
 /// ```
 ///
-/// # Task ID guarantees
+/// # 任务 ID 保证
 ///
-/// While a task is tracked in a `JoinSet`, that task's ID is unique relative
-/// to all other running tasks in Tokio. For this purpose, tracking a task in a
-/// `JoinSet` is equivalent to holding a [`JoinHandle`] to it. See the [task ID]
-/// documentation for more info.
+/// 只要任务仍被 `JoinSet` 跟踪，该任务 ID 相对于 Tokio 中所有其他正在运行的任务就是唯一的。
+/// 在这方面，由 `JoinSet` 跟踪任务等价于持有该任务的 [`JoinHandle`]。
+/// 当任务结果被取走并从集合移除后，这个 ID 保证也随之结束。
+/// 更多信息见 [task ID] 文档。
 ///
 /// [`JoinHandle`]: crate::task::JoinHandle
 /// [task ID]: crate::task::Id
@@ -65,8 +66,10 @@ pub struct JoinSet<T> {
     inner: IdleNotifiedSet<JoinHandle<T>>,
 }
 
-/// A variant of [`task::Builder`] that spawns tasks on a [`JoinSet`] rather
-/// than on the current default runtime.
+/// [`task::Builder`] 的变体，用于把任务派生到 [`JoinSet`] 中，而不是只派生到当前默认运行时。
+///
+/// 该构造器保留普通 task builder 的配置能力，同时把创建出的 [`JoinHandle`]
+/// 立即插入目标集合，使后续完成通知和远程取消都由该 `JoinSet` 统一管理。
 ///
 /// [`task::Builder`]: crate::task::Builder
 #[cfg(all(tokio_unstable, feature = "tracing"))]
@@ -78,29 +81,33 @@ pub struct Builder<'a, T> {
 }
 
 impl<T> JoinSet<T> {
-    /// Create a new `JoinSet`.
+    /// 创建一个空的 `JoinSet`。
     pub fn new() -> Self {
         Self {
             inner: IdleNotifiedSet::new(),
         }
     }
 
-    /// Returns the number of tasks currently in the `JoinSet`.
+    /// 返回当前仍被 `JoinSet` 跟踪的任务数量。
+    ///
+    /// 已完成但尚未通过 join 方法取走结果的任务仍计入该数量。
     pub fn len(&self) -> usize {
         self.inner.len()
     }
 
-    /// Returns whether the `JoinSet` is empty.
+    /// 返回 `JoinSet` 当前是否没有任何被跟踪任务。
     pub fn is_empty(&self) -> bool {
         self.inner.is_empty()
     }
 }
 
 impl<T: 'static> JoinSet<T> {
-    /// Returns a [`Builder`] that can be used to configure a task prior to
-    /// spawning it on this `JoinSet`.
+    /// 返回一个 [`Builder`]，用于在把任务派生到当前 `JoinSet` 前配置任务属性。
     ///
-    /// # Examples
+    /// 目前主要用于设置任务名称；构造器最终会把任务的 [`AbortHandle`] 返回给调用者，
+    /// 并把 join 权限留在当前集合中。
+    ///
+    /// # 示例
     ///
     /// ```
     /// use tokio::task::JoinSet;
@@ -109,7 +116,7 @@ impl<T: 'static> JoinSet<T> {
     /// async fn main() -> std::io::Result<()> {
     ///     let mut set = JoinSet::new();
     ///
-    ///     // Use the builder to configure a task's name before spawning it.
+    ///     // 在派生前使用 builder 配置任务名称。
     ///     set.build_task()
     ///         .name("my_task")
     ///         .spawn(async { /* ... */ })?;
@@ -126,16 +133,16 @@ impl<T: 'static> JoinSet<T> {
         }
     }
 
-    /// Spawn the provided task on the `JoinSet`, returning an [`AbortHandle`]
-    /// that can be used to remotely cancel the task.
+    /// 在当前运行时上派生给定任务，并把它加入此 `JoinSet`。
     ///
-    /// The provided future will start running in the background immediately
-    /// when this method is called, even if you don't await anything on this
-    /// `JoinSet`.
+    /// 返回的 [`AbortHandle`] 可用于远程取消任务；任务的输出仍由 `JoinSet` 保存，
+    /// 需要后续通过 `join_next`、`try_join_next` 或相关方法取回。
     ///
-    /// # Panics
+    /// 调用此方法后，给定 future 会立刻在后台开始运行，即使当前没有等待此 `JoinSet`。
     ///
-    /// This method panics if called outside of a Tokio runtime.
+    /// # 何时 panic
+    ///
+    /// 如果在 Tokio 运行时之外调用此方法，则 panic。
     ///
     /// [`AbortHandle`]: crate::task::AbortHandle
     #[track_caller]
@@ -148,13 +155,12 @@ impl<T: 'static> JoinSet<T> {
         self.insert(crate::spawn(task))
     }
 
-    /// Spawn the provided task on the provided runtime and store it in this
-    /// `JoinSet` returning an [`AbortHandle`] that can be used to remotely
-    /// cancel the task.
+    /// 在指定运行时上派生给定任务，并把任务加入此 `JoinSet`。
     ///
-    /// The provided future will start running in the background immediately
-    /// when this method is called, even if you don't await anything on this
-    /// `JoinSet`.
+    /// 返回的 [`AbortHandle`] 可用于远程取消任务。
+    /// 任务实际由传入的运行时句柄调度，但完成结果和 join 权限由当前 `JoinSet` 持有。
+    ///
+    /// 调用此方法后，给定 future 会立刻在后台开始运行，即使当前没有等待此 `JoinSet`。
     ///
     /// [`AbortHandle`]: crate::task::AbortHandle
     #[track_caller]
@@ -167,17 +173,16 @@ impl<T: 'static> JoinSet<T> {
         self.insert(handle.spawn(task))
     }
 
-    /// Spawn the provided task on the current [`LocalSet`] or [`LocalRuntime`]
-    /// and store it in this `JoinSet`, returning an [`AbortHandle`] that can
-    /// be used to remotely cancel the task.
+    /// 在当前 [`LocalSet`] 或 [`LocalRuntime`] 上派生给定任务，并把它加入此 `JoinSet`。
     ///
-    /// The provided future will start running in the background immediately
-    /// when this method is called, even if you don't await anything on this
-    /// `JoinSet`.
+    /// 返回的 [`AbortHandle`] 可用于远程取消任务。
+    /// 该方法用于 `!Send` future；任务会固定在本地任务集所属线程上运行。
     ///
-    /// # Panics
+    /// 调用此方法后，给定 future 会在本地任务集内开始运行，即使当前没有等待此 `JoinSet`。
     ///
-    /// This method panics if it is called outside of a `LocalSet` or `LocalRuntime`.
+    /// # 何时 panic
+    ///
+    /// 如果在 `LocalSet` 或 `LocalRuntime` 之外调用此方法，则 panic。
     ///
     /// [`LocalSet`]: crate::task::LocalSet
     /// [`LocalRuntime`]: crate::runtime::LocalRuntime
@@ -191,13 +196,12 @@ impl<T: 'static> JoinSet<T> {
         self.insert(crate::task::spawn_local(task))
     }
 
-    /// Spawn the provided task on the provided [`LocalSet`] and store it in
-    /// this `JoinSet`, returning an [`AbortHandle`] that can be used to
-    /// remotely cancel the task.
+    /// 在指定 [`LocalSet`] 上派生给定任务，并把任务加入此 `JoinSet`。
     ///
-    /// Unlike the [`spawn_local`] method, this method may be used to spawn local
-    /// tasks on a `LocalSet` that is _not_ currently running. The provided
-    /// future will start running whenever the `LocalSet` is next started.
+    /// 返回的 [`AbortHandle`] 可用于远程取消任务。
+    ///
+    /// 不同于 [`spawn_local`]，该方法可用于向一个当前_未运行_的 `LocalSet` 派生本地任务。
+    /// 给定 future 会在该 `LocalSet` 下一次启动时开始运行；在此之前，任务只被排入本地集合。
     ///
     /// [`LocalSet`]: crate::task::LocalSet
     /// [`AbortHandle`]: crate::task::AbortHandle
@@ -211,13 +215,15 @@ impl<T: 'static> JoinSet<T> {
         self.insert(local_set.spawn_local(task))
     }
 
-    /// Spawn the blocking code on the blocking threadpool and store
-    /// it in this `JoinSet`, returning an [`AbortHandle`] that can be
-    /// used to remotely cancel the task.
+    /// 在阻塞线程池上派生给定阻塞代码，并把任务加入此 `JoinSet`。
     ///
-    /// # Examples
+    /// 返回的 [`AbortHandle`] 可用于远程取消任务。
+    /// 与普通 `spawn_blocking` 一样，已开始运行的阻塞闭包通常无法被真正中止；
+    /// abort 主要能阻止尚未开始运行的阻塞任务。
     ///
-    /// Spawn multiple blocking tasks and wait for them.
+    /// # 示例
+    ///
+    /// 派生多个阻塞任务并等待它们全部完成。
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -245,9 +251,9 @@ impl<T: 'static> JoinSet<T> {
     /// # }
     /// ```
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
-    /// This method panics if called outside of a Tokio runtime.
+    /// 如果在 Tokio 运行时之外调用此方法，则 panic。
     ///
     /// [`AbortHandle`]: crate::task::AbortHandle
     #[track_caller]
@@ -260,9 +266,10 @@ impl<T: 'static> JoinSet<T> {
         self.insert(crate::runtime::spawn_blocking(f))
     }
 
-    /// Spawn the blocking code on the blocking threadpool of the
-    /// provided runtime and store it in this `JoinSet`, returning an
-    /// [`AbortHandle`] that can be used to remotely cancel the task.
+    /// 在指定运行时的阻塞线程池上派生给定阻塞代码，并把任务加入此 `JoinSet`。
+    ///
+    /// 返回的 [`AbortHandle`] 可用于远程取消任务。
+    /// 任务由指定运行时的阻塞线程池执行，但结果仍由当前 `JoinSet` 汇聚。
     ///
     /// [`AbortHandle`]: crate::task::AbortHandle
     #[track_caller]
@@ -279,37 +286,36 @@ impl<T: 'static> JoinSet<T> {
         let abort = jh.abort_handle();
         let mut entry = self.inner.insert_idle(jh);
 
-        // Set the waker that is notified when the task completes.
+        // 设置任务完成时要通知的 waker，使 JoinSet 的等待者能被唤醒。
         entry.with_value_and_context(|jh, ctx| jh.set_join_waker(ctx.waker()));
         abort
     }
 
-    /// Waits until one of the tasks in the set completes and returns its output.
+    /// 等待集合中的任意一个任务完成，并返回该任务的输出。
     ///
-    /// Returns `None` if the set is empty.
+    /// 如果集合为空，则返回 `None`。
+    /// 如果任务 panic 或被 abort，则返回对应 [`JoinError`]。
     ///
-    /// # Cancel Safety
+    /// # 取消安全
     ///
-    /// This method is cancel safe. If `join_next` is used as the event in a `tokio::select!`
-    /// statement and some other branch completes first, it is guaranteed that no tasks were
-    /// removed from this `JoinSet`.
+    /// 此方法是取消安全的。如果把 `join_next` 用作 `tokio::select!` 的一个分支，
+    /// 且其他分支先完成，则保证没有任务会从此 `JoinSet` 中被移除。
+    /// 换言之，只有当此方法实际返回某个任务结果时，集合才会失去该任务的 join 权限。
     pub async fn join_next(&mut self) -> Option<Result<T, JoinError>> {
         std::future::poll_fn(|cx| self.poll_join_next(cx)).await
     }
 
-    /// Waits until one of the tasks in the set completes and returns its
-    /// output, along with the [task ID] of the completed task.
+    /// 等待集合中的任意一个任务完成，并返回该任务的输出和已完成任务的 [task ID]。
     ///
-    /// Returns `None` if the set is empty.
+    /// 如果集合为空，则返回 `None`。
     ///
-    /// When this method returns an error, then the id of the task that failed can be accessed
-    /// using the [`JoinError::id`] method.
+    /// 如果此方法返回错误，可使用 [`JoinError::id`] 访问失败任务的 ID。
+    /// 成功返回时，ID 会与任务输出一起返回；失败返回时，ID 已包含在 `JoinError` 中。
     ///
-    /// # Cancel Safety
+    /// # 取消安全
     ///
-    /// This method is cancel safe. If `join_next_with_id` is used as the event in a `tokio::select!`
-    /// statement and some other branch completes first, it is guaranteed that no tasks were
-    /// removed from this `JoinSet`.
+    /// 此方法是取消安全的。如果把 `join_next_with_id` 用作 `tokio::select!` 的一个分支，
+    /// 且其他分支先完成，则保证没有任务会从此 `JoinSet` 中被移除。
     ///
     /// [task ID]: crate::task::Id
     /// [`JoinError::id`]: fn@crate::task::JoinError::id
@@ -317,17 +323,18 @@ impl<T: 'static> JoinSet<T> {
         std::future::poll_fn(|cx| self.poll_join_next_with_id(cx)).await
     }
 
-    /// Tries to join one of the tasks in the set that has completed and return its output.
+    /// 尝试取回集合中某个已经完成的任务输出。
     ///
-    /// Returns `None` if there are no completed tasks, or if the set is empty.
+    /// 如果当前没有已完成任务，或集合为空，则返回 `None`。
+    /// 该方法不会等待，也不会注册调用者 waker；它只检查已经处于 notified 状态的任务。
     pub fn try_join_next(&mut self) -> Option<Result<T, JoinError>> {
-        // Loop over all notified `JoinHandle`s to find one that's ready, or until none are left.
+        // 遍历所有已通知的 `JoinHandle`，寻找已经 ready 的任务；没有剩余通知项时结束。
         loop {
             let mut entry = self.inner.try_pop_notified()?;
 
             let res = entry.with_value_and_context(|jh, ctx| {
-                // Since this function is not async and cannot be forced to yield, we should
-                // disable budgeting when we want to check for the `JoinHandle` readiness.
+                // 此函数不是 async，无法被协作式预算强制让出；
+                // 因此检查 `JoinHandle` readiness 时要关闭预算约束，避免同步 try 路径误返回 Pending。
                 Pin::new(&mut unconstrained(jh)).poll(ctx)
             });
 
@@ -339,24 +346,23 @@ impl<T: 'static> JoinSet<T> {
         }
     }
 
-    /// Tries to join one of the tasks in the set that has completed and return its output,
-    /// along with the [task ID] of the completed task.
+    /// 尝试取回集合中某个已经完成任务的输出，并同时返回该任务的 [task ID]。
     ///
-    /// Returns `None` if there are no completed tasks, or if the set is empty.
+    /// 如果当前没有已完成任务，或集合为空，则返回 `None`。
     ///
-    /// When this method returns an error, then the id of the task that failed can be accessed
-    /// using the [`JoinError::id`] method.
+    /// 如果此方法返回错误，可使用 [`JoinError::id`] 访问失败任务的 ID。
+    /// 成功路径会从集合条目读取 ID；失败路径的 ID 已保存在 `JoinError` 中。
     ///
     /// [task ID]: crate::task::Id
     /// [`JoinError::id`]: fn@crate::task::JoinError::id
     pub fn try_join_next_with_id(&mut self) -> Option<Result<(Id, T), JoinError>> {
-        // Loop over all notified `JoinHandle`s to find one that's ready, or until none are left.
+        // 遍历所有已通知的 `JoinHandle`，寻找已经 ready 的任务；没有剩余通知项时结束。
         loop {
             let mut entry = self.inner.try_pop_notified()?;
 
             let res = entry.with_value_and_context(|jh, ctx| {
-                // Since this function is not async and cannot be forced to yield, we should
-                // disable budgeting when we want to check for the `JoinHandle` readiness.
+                // 此函数不是 async，无法被协作式预算强制让出；
+                // 因此检查 `JoinHandle` readiness 时要关闭预算约束，避免同步 try 路径误返回 Pending。
                 Pin::new(&mut unconstrained(jh)).poll(ctx)
             });
 
@@ -368,13 +374,13 @@ impl<T: 'static> JoinSet<T> {
         }
     }
 
-    /// Aborts all tasks and waits for them to finish shutting down.
+    /// Abort 所有任务，并等待它们完成关闭。
     ///
-    /// Calling this method is equivalent to calling [`abort_all`] and then calling [`join_next`] in
-    /// a loop until it returns `None`.
+    /// 调用此方法等价于先调用 [`abort_all`]，
+    /// 然后循环调用 [`join_next`]，直到它返回 `None`。
     ///
-    /// This method ignores any panics in the tasks shutting down. When this call returns, the
-    /// `JoinSet` will be empty.
+    /// 此方法会忽略任务关闭过程中产生的 panic。
+    /// 当此调用返回时，`JoinSet` 一定为空；所有被跟踪任务的 join 结果都已被消费或丢弃。
     ///
     /// [`abort_all`]: fn@Self::abort_all
     /// [`join_next`]: fn@Self::join_next
@@ -383,18 +389,16 @@ impl<T: 'static> JoinSet<T> {
         while self.join_next().await.is_some() {}
     }
 
-    /// Awaits the completion of all tasks in this `JoinSet`, returning a vector of their results.
+    /// 等待此 `JoinSet` 中所有任务完成，并返回它们的结果向量。
     ///
-    /// The results will be stored in the order they completed not the order they were spawned.
-    /// This is a convenience method that is equivalent to calling [`join_next`] in
-    /// a loop. If any tasks on the `JoinSet` fail with an [`JoinError`], then this call
-    /// to `join_all` will panic and all remaining tasks on the `JoinSet` are
-    /// cancelled. To handle errors in any other way, manually call [`join_next`]
-    /// in a loop.
+    /// 结果按任务完成顺序保存，而不是按派生顺序保存。
+    /// 这是一个便捷方法，等价于循环调用 [`join_next`]。
+    /// 如果 `JoinSet` 中任意任务以 [`JoinError`] 失败，`join_all` 会 panic，
+    /// 并取消集合中所有剩余任务。若需要自定义错误处理，请手动循环调用 [`join_next`]。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Spawn multiple tasks and `join_all` them.
+    /// 派生多个任务并用 `join_all` 等待它们。
     ///
     /// ```
     /// use tokio::task::JoinSet;
@@ -416,7 +420,7 @@ impl<T: 'static> JoinSet<T> {
     /// # }
     /// ```
     ///
-    /// Equivalent implementation of `join_all`, using [`join_next`] and loop.
+    /// 使用 [`join_next`] 和循环实现的等价 `join_all` 逻辑。
     ///
     /// ```
     /// use tokio::task::JoinSet;
@@ -456,57 +460,56 @@ impl<T: 'static> JoinSet<T> {
         output
     }
 
-    /// Aborts all tasks on this `JoinSet`.
+    /// Abort 此 `JoinSet` 上的所有任务。
     ///
-    /// This does not remove the tasks from the `JoinSet`. To wait for the tasks to complete
-    /// cancellation, you should call `join_next` in a loop until the `JoinSet` is empty.
+    /// 这不会立即把任务从 `JoinSet` 中移除。
+    /// 若要等待任务完成取消流程，应循环调用 `join_next`，直到 `JoinSet` 为空。
+    /// 对已经开始运行的阻塞任务，abort 可能无法立即停止其闭包执行。
     pub fn abort_all(&mut self) {
         self.inner.for_each(|jh| jh.abort());
     }
 
-    /// Removes all tasks from this `JoinSet` without aborting them.
+    /// 从此 `JoinSet` 中移除所有任务，但不 abort 它们。
     ///
-    /// The tasks removed by this call will continue to run in the background even if the `JoinSet`
-    /// is dropped.
+    /// 被此调用移除的任务会继续在后台运行，即使之后丢弃 `JoinSet` 也不会被集合取消。
+    /// 调用后，集合不再持有这些任务的 join 权限，也无法再通过集合取得它们的结果。
     pub fn detach_all(&mut self) {
         self.inner.drain(drop);
     }
 
-    /// Polls for one of the tasks in the set to complete.
+    /// Poll 集合中的任意一个任务是否完成。
     ///
-    /// If this returns `Poll::Ready(Some(_))`, then the task that completed is removed from the set.
+    /// 如果返回 `Poll::Ready(Some(_))`，则已完成任务会从集合中移除。
     ///
-    /// When the method returns `Poll::Pending`, the `Waker` in the provided `Context` is scheduled
-    /// to receive a wakeup when a task in the `JoinSet` completes. Note that on multiple calls to
-    /// `poll_join_next`, only the `Waker` from the `Context` passed to the most recent call is
-    /// scheduled to receive a wakeup.
+    /// 当此方法返回 `Poll::Pending` 时，传入 `Context` 中的 `Waker`
+    /// 会被注册为 `JoinSet` 中任务完成时的唤醒目标。
+    /// 多次调用 `poll_join_next` 时，只有最近一次传入的 `Context` 中的 `Waker` 会接收唤醒。
     ///
-    /// # Returns
+    /// # 返回值
     ///
-    /// This function returns:
+    /// 此函数返回：
     ///
-    ///  * `Poll::Pending` if the `JoinSet` is not empty but there is no task whose output is
-    ///    available right now.
-    ///  * `Poll::Ready(Some(Ok(value)))` if one of the tasks in this `JoinSet` has completed.
-    ///    The `value` is the return value of one of the tasks that completed.
-    ///  * `Poll::Ready(Some(Err(err)))` if one of the tasks in this `JoinSet` has panicked or been
-    ///    aborted. The `err` is the `JoinError` from the panicked/aborted task.
-    ///  * `Poll::Ready(None)` if the `JoinSet` is empty.
+    /// * 如果 `JoinSet` 非空，但当前没有可用任务输出，则返回 `Poll::Pending`。
+    /// * 如果此 `JoinSet` 中某个任务已完成，则返回 `Poll::Ready(Some(Ok(value)))`；
+    ///   `value` 是某个已完成任务的返回值。
+    /// * 如果此 `JoinSet` 中某个任务 panic 或被 abort，则返回 `Poll::Ready(Some(Err(err)))`；
+    ///   `err` 是该任务对应的 `JoinError`。
+    /// * 如果 `JoinSet` 为空，则返回 `Poll::Ready(None)`。
     ///
-    /// Note that this method may return `Poll::Pending` even if one of the tasks has completed.
-    /// This can happen if the [coop budget] is reached.
+    /// 需要注意，即使某个任务已经完成，此方法也可能返回 `Poll::Pending`。
+    /// 当达到 [coop budget] 时会发生这种情况，调用者应按标准 poll 约定等待后续唤醒。
     ///
     /// [coop budget]: crate::task::coop#cooperative-scheduling
     pub fn poll_join_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<T, JoinError>>> {
-        // The call to `pop_notified` moves the entry to the `idle` list. It is moved back to
-        // the `notified` list if the waker is notified in the `poll` call below.
+        // `pop_notified` 会把条目移动到 `idle` 链表。
+        // 如果下面 poll 期间 waker 被通知，条目会被移回 `notified` 链表。
         let mut entry = match self.inner.pop_notified(cx.waker()) {
             Some(entry) => entry,
             None => {
                 if self.is_empty() {
                     return Poll::Ready(None);
                 } else {
-                    // The waker was set by `pop_notified`.
+                    // waker 已由 `pop_notified` 设置。
                     return Poll::Pending;
                 }
             }
@@ -518,38 +521,35 @@ impl<T: 'static> JoinSet<T> {
             let _entry = entry.remove();
             Poll::Ready(Some(res))
         } else {
-            // A JoinHandle generally won't emit a wakeup without being ready unless
-            // the coop limit has been reached. We yield to the executor in this
-            // case.
+            // 一般情况下，JoinHandle 不会在未 ready 时发出 wakeup；
+            // 例外通常是达到协作式预算限制。此时让出给执行器，等待后续重新 poll。
             cx.waker().wake_by_ref();
             Poll::Pending
         }
     }
 
-    /// Polls for one of the tasks in the set to complete.
+    /// Poll 集合中的任意一个任务是否完成，并返回该任务的 ID。
     ///
-    /// If this returns `Poll::Ready(Some(_))`, then the task that completed is removed from the set.
+    /// 如果返回 `Poll::Ready(Some(_))`，则已完成任务会从集合中移除。
     ///
-    /// When the method returns `Poll::Pending`, the `Waker` in the provided `Context` is scheduled
-    /// to receive a wakeup when a task in the `JoinSet` completes. Note that on multiple calls to
-    /// `poll_join_next`, only the `Waker` from the `Context` passed to the most recent call is
-    /// scheduled to receive a wakeup.
+    /// 当此方法返回 `Poll::Pending` 时，传入 `Context` 中的 `Waker`
+    /// 会被注册为 `JoinSet` 中任务完成时的唤醒目标。
+    /// 多次调用 `poll_join_next_with_id` 时，只有最近一次传入的 `Context` 中的 `Waker`
+    /// 会接收唤醒。
     ///
-    /// # Returns
+    /// # 返回值
     ///
-    /// This function returns:
+    /// 此函数返回：
     ///
-    ///  * `Poll::Pending` if the `JoinSet` is not empty but there is no task whose output is
-    ///    available right now.
-    ///  * `Poll::Ready(Some(Ok((id, value))))` if one of the tasks in this `JoinSet` has completed.
-    ///    The `value` is the return value of one of the tasks that completed, and
-    ///    `id` is the [task ID] of that task.
-    ///  * `Poll::Ready(Some(Err(err)))` if one of the tasks in this `JoinSet` has panicked or been
-    ///    aborted. The `err` is the `JoinError` from the panicked/aborted task.
-    ///  * `Poll::Ready(None)` if the `JoinSet` is empty.
+    /// * 如果 `JoinSet` 非空，但当前没有可用任务输出，则返回 `Poll::Pending`。
+    /// * 如果此 `JoinSet` 中某个任务已完成，则返回 `Poll::Ready(Some(Ok((id, value))))`；
+    ///   `value` 是某个已完成任务的返回值，`id` 是该任务的 [task ID]。
+    /// * 如果此 `JoinSet` 中某个任务 panic 或被 abort，则返回 `Poll::Ready(Some(Err(err)))`；
+    ///   `err` 是该任务对应的 `JoinError`，其中已经包含失败任务的 ID。
+    /// * 如果 `JoinSet` 为空，则返回 `Poll::Ready(None)`。
     ///
-    /// Note that this method may return `Poll::Pending` even if one of the tasks has completed.
-    /// This can happen if the [coop budget] is reached.
+    /// 需要注意，即使某个任务已经完成，此方法也可能返回 `Poll::Pending`。
+    /// 当达到 [coop budget] 时会发生这种情况，调用者应按标准 poll 约定等待后续唤醒。
     ///
     /// [coop budget]: crate::task::coop#cooperative-scheduling
     /// [task ID]: crate::task::Id
@@ -557,15 +557,15 @@ impl<T: 'static> JoinSet<T> {
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<(Id, T), JoinError>>> {
-        // The call to `pop_notified` moves the entry to the `idle` list. It is moved back to
-        // the `notified` list if the waker is notified in the `poll` call below.
+        // `pop_notified` 会把条目移动到 `idle` 链表。
+        // 如果下面 poll 期间 waker 被通知，条目会被移回 `notified` 链表。
         let mut entry = match self.inner.pop_notified(cx.waker()) {
             Some(entry) => entry,
             None => {
                 if self.is_empty() {
                     return Poll::Ready(None);
                 } else {
-                    // The waker was set by `pop_notified`.
+                    // waker 已由 `pop_notified` 设置。
                     return Poll::Pending;
                 }
             }
@@ -575,13 +575,12 @@ impl<T: 'static> JoinSet<T> {
 
         if let Poll::Ready(res) = res {
             let entry = entry.remove();
-            // If the task succeeded, add the task ID to the output. Otherwise, the
-            // `JoinError` will already have the task's ID.
+            // 如果任务成功完成，将任务 ID 附加到输出中。
+            // 如果任务失败，`JoinError` 中已经带有该任务 ID。
             Poll::Ready(Some(res.map(|output| (entry.id(), output))))
         } else {
-            // A JoinHandle generally won't emit a wakeup without being ready unless
-            // the coop limit has been reached. We yield to the executor in this
-            // case.
+            // 一般情况下，JoinHandle 不会在未 ready 时发出 wakeup；
+            // 例外通常是达到协作式预算限制。此时让出给执行器，等待后续重新 poll。
             cx.waker().wake_by_ref();
             Poll::Pending
         }
@@ -606,13 +605,14 @@ impl<T> Default for JoinSet<T> {
     }
 }
 
-/// Collect an iterator of futures into a [`JoinSet`].
+/// 将 future 迭代器收集为 [`JoinSet`]。
 ///
-/// This is equivalent to calling [`JoinSet::spawn`] on each element of the iterator.
+/// 这等价于对迭代器中的每个元素调用 [`JoinSet::spawn`]。
+/// 每个 future 都会立刻被派生，并由新建的 `JoinSet` 跟踪其完成结果。
 ///
-/// # Examples
+/// # 示例
 ///
-/// The main example from [`JoinSet`]'s documentation can also be written using [`collect`]:
+/// [`JoinSet`] 文档中的主示例也可以用 [`collect`] 写成：
 ///
 /// ```
 /// use tokio::task::JoinSet;
@@ -649,11 +649,12 @@ where
     }
 }
 
-/// Extend a [`JoinSet`] with futures from an iterator.
+/// 用迭代器中的 future 扩展 [`JoinSet`]。
 ///
-/// This is equivalent to calling [`JoinSet::spawn`] on each element of the iterator.
+/// 这等价于对迭代器中的每个元素调用 [`JoinSet::spawn`]。
+/// 新派生的任务会与集合中已有任务一起按完成顺序被 join。
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```
 /// # #[cfg(not(target_family = "wasm"))]
@@ -694,28 +695,27 @@ where
     }
 }
 
-// === impl Builder ===
+// === `Builder` 实现 ===
 
 #[cfg(all(tokio_unstable, feature = "tracing"))]
 #[cfg_attr(docsrs, doc(cfg(all(tokio_unstable, feature = "tracing"))))]
 impl<'a, T: 'static> Builder<'a, T> {
-    /// Assigns a name to the task which will be spawned.
+    /// 为即将派生的任务设置名称。
     pub fn name(self, name: &'a str) -> Self {
         let builder = self.builder.name(name);
         Self { builder, ..self }
     }
 
-    /// Spawn the provided task with this builder's settings and store it in the
-    /// [`JoinSet`], returning an [`AbortHandle`] that can be used to remotely
-    /// cancel the task.
+    /// 使用此构造器的设置派生给定任务，并将其存入 [`JoinSet`]。
     ///
-    /// # Returns
+    /// # 返回值
     ///
-    /// An [`AbortHandle`] that can be used to remotely cancel the task.
+    /// 返回可用于远程取消任务的 [`AbortHandle`]。
+    /// join 权限仍保留在 `JoinSet` 中，后续需要通过集合取回任务结果。
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
-    /// This method panics if called outside of a Tokio runtime.
+    /// 如果在 Tokio 运行时之外调用此方法，则 panic。
     ///
     /// [`AbortHandle`]: crate::task::AbortHandle
     #[track_caller]
@@ -728,12 +728,11 @@ impl<'a, T: 'static> Builder<'a, T> {
         Ok(self.joinset.insert(self.builder.spawn(future)?))
     }
 
-    /// Spawn the provided task on the provided [runtime handle] with this
-    /// builder's settings, and store it in the [`JoinSet`].
+    /// 使用此构造器的设置，在指定[运行时句柄][runtime handle]上派生给定任务，并存入 [`JoinSet`]。
     ///
-    /// # Returns
+    /// # 返回值
     ///
-    /// An [`AbortHandle`] that can be used to remotely cancel the task.
+    /// 返回可用于远程取消任务的 [`AbortHandle`]。
     ///
     ///
     /// [`AbortHandle`]: crate::task::AbortHandle
@@ -748,16 +747,16 @@ impl<'a, T: 'static> Builder<'a, T> {
         Ok(self.joinset.insert(self.builder.spawn_on(future, handle)?))
     }
 
-    /// Spawn the blocking code on the blocking threadpool with this builder's
-    /// settings, and store it in the [`JoinSet`].
+    /// 使用此构造器的设置，在阻塞线程池上派生阻塞代码，并存入 [`JoinSet`]。
     ///
-    /// # Returns
+    /// # 返回值
     ///
-    /// An [`AbortHandle`] that can be used to remotely cancel the task.
+    /// 返回可用于远程取消任务的 [`AbortHandle`]。
+    /// 已经开始运行的阻塞闭包通常不会因为 abort 立即停止。
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
-    /// This method panics if called outside of a Tokio runtime.
+    /// 如果在 Tokio 运行时之外调用此方法，则 panic。
     ///
     /// [`JoinSet`]: crate::task::JoinSet
     /// [`AbortHandle`]: crate::task::AbortHandle
@@ -771,13 +770,11 @@ impl<'a, T: 'static> Builder<'a, T> {
         Ok(self.joinset.insert(self.builder.spawn_blocking(f)?))
     }
 
-    /// Spawn the blocking code on the blocking threadpool of the provided
-    /// runtime handle with this builder's settings, and store it in the
-    /// [`JoinSet`].
+    /// 使用此构造器的设置，在指定运行时句柄的阻塞线程池上派生阻塞代码，并存入 [`JoinSet`]。
     ///
-    /// # Returns
+    /// # 返回值
     ///
-    /// An [`AbortHandle`] that can be used to remotely cancel the task.
+    /// 返回可用于远程取消任务的 [`AbortHandle`]。
     ///
     /// [`JoinSet`]: crate::task::JoinSet
     /// [`AbortHandle`]: crate::task::AbortHandle
@@ -793,16 +790,17 @@ impl<'a, T: 'static> Builder<'a, T> {
             .insert(self.builder.spawn_blocking_on(f, handle)?))
     }
 
-    /// Spawn the provided task on the current [`LocalSet`] or [`LocalRuntime`]
-    /// with this builder's settings, and store it in the [`JoinSet`].
+    /// 使用此构造器的设置，在当前 [`LocalSet`] 或 [`LocalRuntime`] 上派生任务，并存入 [`JoinSet`]。
     ///
-    /// # Returns
+    /// 该方法用于本地 `!Send` future；任务会在本地任务集所属线程上运行。
     ///
-    /// An [`AbortHandle`] that can be used to remotely cancel the task.
+    /// # 返回值
     ///
-    /// # Panics
+    /// 返回可用于远程取消任务的 [`AbortHandle`]。
     ///
-    /// This method panics if it is called outside of a `LocalSet` or `LocalRuntime`.
+    /// # 何时 panic
+    ///
+    /// 如果在 `LocalSet` 或 `LocalRuntime` 之外调用此方法，则 panic。
     ///
     /// [`LocalSet`]: crate::task::LocalSet
     /// [`LocalRuntime`]: crate::runtime::LocalRuntime
@@ -816,12 +814,12 @@ impl<'a, T: 'static> Builder<'a, T> {
         Ok(self.joinset.insert(self.builder.spawn_local(future)?))
     }
 
-    /// Spawn the provided task on the provided [`LocalSet`] with this builder's
-    /// settings, and store it in the [`JoinSet`].
+    /// 使用此构造器的设置，在指定 [`LocalSet`] 上派生任务，并存入 [`JoinSet`]。
     ///
-    /// # Returns
+    /// # 返回值
     ///
-    /// An [`AbortHandle`] that can be used to remotely cancel the task.
+    /// 返回可用于远程取消任务的 [`AbortHandle`]。
+    /// 如果目标 `LocalSet` 尚未运行，任务会等到它下一次被驱动时才开始执行。
     ///
     /// [`LocalSet`]: crate::task::LocalSet
     /// [`AbortHandle`]: crate::task::AbortHandle
@@ -837,8 +835,7 @@ impl<'a, T: 'static> Builder<'a, T> {
     }
 }
 
-// Manual `Debug` impl so that `Builder` is `Debug` regardless of whether `T` is
-// `Debug`.
+// 手写 `Debug` 实现，使 `Builder` 不论 `T` 是否实现 `Debug` 都可以被格式化。
 #[cfg(all(tokio_unstable, feature = "tracing"))]
 #[cfg_attr(docsrs, doc(cfg(all(tokio_unstable, feature = "tracing"))))]
 impl<'a, T> fmt::Debug for Builder<'a, T> {

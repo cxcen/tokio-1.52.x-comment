@@ -1,16 +1,19 @@
-//! This file contains mocks of the metrics types used in the I/O driver.
+//! I/O driver metrics 的轻量替身。
 //!
-//! The reason these mocks don't live in `src/runtime/mock.rs` is because
-//! these need to be available in the case when `net` is enabled but
-//! `rt` is not.
+//! 当启用 `net` 但未启用 `rt` 时，网络类型仍需要引用这些 metrics 类型，
+//! 但完整的 runtime metrics 不会编译进来。因此这里提供 no-op 版本，
+//! 而不是放到 `src/runtime/mock.rs` 中。
 
 cfg_not_rt_and_metrics_and_net! {
     #[derive(Default)]
     pub(crate) struct IoDriverMetrics {}
 
     impl IoDriverMetrics {
+        /// no-op：无 runtime 时不维护 fd 数量指标。
         pub(crate) fn incr_fd_count(&self) {}
+        /// no-op：无 runtime 时不维护 fd 数量指标。
         pub(crate) fn dec_fd_count(&self) {}
+        /// no-op：无 runtime 时不维护 ready event 数量指标。
         pub(crate) fn incr_ready_count_by(&self, _amt: u64) {}
     }
 }

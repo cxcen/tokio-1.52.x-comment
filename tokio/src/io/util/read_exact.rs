@@ -8,10 +8,10 @@ use std::marker::Unpin;
 use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 
-/// A future which can be used to easily read exactly enough bytes to fill
-/// a buffer.
+/// 用于读取恰好足够字节以填满缓冲区的异步值。
 ///
-/// Created by the [`AsyncReadExt::read_exact`][read_exact].
+/// 由 [`AsyncReadExt::read_exact`][read_exact] 创建。它会持续轮询底层读取端，
+/// 直到 `ReadBuf` 填满；如果在填满前读不到更多字节，则返回 `UnexpectedEof`。
 /// [`read_exact`]: [`crate::io::AsyncReadExt::read_exact`]
 pub(crate) fn read_exact<'a, A>(reader: &'a mut A, buf: &'a mut [u8]) -> ReadExact<'a, A>
 where
@@ -25,16 +25,15 @@ where
 }
 
 pin_project! {
-    /// Creates a future which will read exactly enough bytes to fill `buf`,
-    /// returning an error if EOF is hit sooner.
+    /// 读取恰好足够字节以填满 `buf` 的异步值；如果过早遇到 EOF，则返回错误。
     ///
-    /// On success the number of bytes is returned
+    /// 成功时返回目标缓冲区容量，也就是已经填充的字节数。
     #[derive(Debug)]
     #[must_use = "futures do nothing unless you `.await` or poll them"]
     pub struct ReadExact<'a, A: ?Sized> {
         reader: &'a mut A,
         buf: ReadBuf<'a>,
-        // Make this future `!Unpin` for compatibility with async trait methods.
+        // 让该异步值保持 `!Unpin`，与异步特征方法生成的 `Future` 行为兼容。
         #[pin]
         _pin: PhantomPinned,
     }
@@ -54,7 +53,7 @@ where
         let me = self.project();
 
         loop {
-            // if our buffer is empty, then we need to read some data to continue.
+            // 缓冲区还有剩余空间时继续读取；若本轮读取没有推进，则说明提前遇到 EOF。
             let rem = me.buf.remaining();
             if rem != 0 {
                 ready!(Pin::new(&mut *me.reader).poll_read(cx, me.buf))?;

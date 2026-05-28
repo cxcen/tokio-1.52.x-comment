@@ -32,7 +32,7 @@ cfg_rt! {
     /// - spawn 不会同步 poll 任务（持锁时 spawn 不会死锁）
     /// - 运行时关闭时，所有未完成的任务都会被 drop（无论其生命周期）
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
     /// 在 Tokio 运行时上下文之外调用时 panic。
     #[track_caller]
@@ -43,7 +43,7 @@ cfg_rt! {
     {
         let fut_size = std::mem::size_of::<F>();
         if fut_size > BOX_FUTURE_THRESHOLD {
-            // Future 太大，装箱后再 spawn（避免栈上大对象移动）
+            // Future 太大，装箱后再 spawn，避免栈上大对象移动。
             spawn_inner(Box::pin(future), SpawnMeta::new_unnamed(fut_size))
         } else {
             spawn_inner(future, SpawnMeta::new_unnamed(fut_size))
@@ -65,7 +65,7 @@ cfg_rt! {
     {
         use crate::runtime::{context, task};
 
-        // taskdump 支持：用 Trace::root 包装 future，使其可被追踪
+        // taskdump 支持：用 Trace::root 包装 future，使其可被追踪。
         #[cfg(all(
             tokio_unstable,
             feature = "taskdump",
@@ -79,13 +79,13 @@ cfg_rt! {
         ))]
         let future = task::trace::Trace::root(future);
 
-        // 分配全局唯一的任务 ID
+        // 分配全局唯一的任务 ID。
         let id = task::Id::next();
-        // 用 tracing 包装 future（在 tracing feature 下记录 poll 事件）
+        // 用 tracing 包装 future，在 tracing feature 下记录 poll 事件。
         let task = crate::util::trace::task(future, "task", meta, id.as_u64());
 
-        // 通过当前运行时 Handle 绑定并调度任务
-        // with_current 从线程局部变量获取当前运行时 Handle
+        // 通过当前运行时 Handle 绑定并调度任务。
+        // with_current 从线程局部变量获取当前运行时 Handle。
         match context::with_current(|handle| handle.spawn(task, id, meta.spawned_at)) {
             Ok(join_handle) => join_handle,
             Err(e) => panic!("{}", e),

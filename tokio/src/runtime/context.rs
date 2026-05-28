@@ -1,14 +1,20 @@
 // 运行时线程上下文（Thread-Local Context）
 //
 // 每个线程通过线程局部变量 CONTEXT 存储与当前运行时相关的状态。
-// 这是 Tokio 运行时与线程交互的核心机制：
+// 这是 Tokio 运行时与线程交互的核心机制。它不持有运行时本身的所有权，
+// 只记录“这个线程此刻被哪个运行时/调度器借用”的短期上下文：
 //
-//   - current：当前活跃的调度器 Handle（用于 spawn、访问驱动器等）
-//   - scheduler：调度器内部上下文（worker 的 Core、defer 队列等）
+//   - current：当前可见的调度器 Handle（用于 spawn、访问驱动器等）
+//   - scheduler：正在 poll 任务的 worker 内部上下文（Core、defer 队列等）
 //   - current_task_id：当前正在执行的任务 ID（用于 tokio::task::id()）
 //   - runtime：当前线程是否在运行时上下文中（EnterRuntime 状态）
 //   - budget：协作式调度的剩余 budget（coop 机制）
 //   - rng：线程局部随机数生成器
+//
+// `current` 与 `runtime` 是两个相关但不等价的概念：线程可以通过
+// `Handle::enter` 只设置 current Handle，也可以在 `Runtime::block_on`
+// 中同时标记 runtime entered。某些路径还会在运行时内部临时切换 current
+// Handle，因此判断“是否正在驱动运行时”必须看 `runtime` 字段。
 //
 // # 关键函数
 //
@@ -62,17 +68,17 @@ struct Context {
     #[cfg(feature = "rt")]
     thread_id: Cell<Option<ThreadId>>,
 
-    /// 当前活跃的调度器 Handle（通过 enter_runtime 或 Handle::enter 设置）。
+    /// 当前可见的调度器 Handle（通过 enter_runtime 或 Handle::enter 设置）。
     ///
     /// 用于 tokio::spawn、访问 I/O 驱动器等需要调度器的操作。
-    /// 支持嵌套（depth 计数器追踪嵌套层数）。
+    /// 支持嵌套（depth 计数器追踪嵌套层数），drop 时按栈顺序恢复上一个 Handle。
     #[cfg(feature = "rt")]
     current: current::HandleCell,
 
     /// 调度器内部上下文（worker 线程的 Core、defer 队列等）。
     ///
-    /// 仅在 worker 线程执行任务期间有效。
-    /// 通过 set_scheduler/with_scheduler 访问。
+    /// 仅在 worker 线程执行任务期间有效，通过 Scoped 保存借用指针而不是拥有
+    /// scheduler::Context。任务 poll 结束后会恢复为之前的指针或空指针。
     #[cfg(feature = "rt")]
     scheduler: Scoped<scheduler::Context>,
 
@@ -86,10 +92,13 @@ struct Context {
     ///
     /// 注意：即使设置了 "entered"，current 中的 Handle 也可能不是当前执行的运行时，
     /// 因为可以在运行时内部设置其他运行时 Handle 为 current。
+    /// 这个字段主要用于阻止嵌套 block_on，并携带 block_in_place 是否允许的策略位。
     #[cfg(feature = "rt")]
     runtime: Cell<EnterRuntime>,
 
-    /// 线程局部随机数生成器（用于 tokio::select! 的随机分支选择等）
+    /// 线程局部随机数生成器（用于 tokio::select! 的随机分支选择等）。
+    ///
+    /// 进入运行时时会替换为由运行时种子派生的新状态，退出时恢复旧种子。
     #[cfg(any(feature = "rt", feature = "macros"))]
     rng: Cell<Option<FastRand>>,
 
@@ -111,7 +120,7 @@ struct Context {
     trace: trace::Context,
 }
 
-/// 线程局部 CONTEXT 实例（每个线程一份，const 初始化）
+// 线程局部 CONTEXT 实例（每个线程一份，const 初始化）。
 tokio_thread_local! {
     static CONTEXT: Context = const {
         Context {
@@ -155,10 +164,13 @@ tokio_thread_local! {
     }
 }
 
-/// 获取线程局部随机数（用于 tokio::select! 等）
+/// 获取线程局部随机数（用于 tokio::select! 等）。
+///
+/// FastRand 按需创建并放回 TLS；这样 `macros` 特性单独启用时也不需要运行时存在。
 #[cfg(any(feature = "macros", all(feature = "sync", feature = "rt")))]
 pub(crate) fn thread_rng_n(n: u32) -> u32 {
     CONTEXT.with(|ctx| {
+        // FastRand 不是 Copy，取出后原地推进状态，再写回线程局部槽位。
         let mut rng = ctx.rng.get().unwrap_or_else(FastRand::new);
         let ret = rng.fastrand_n(n);
         ctx.rng.set(Some(rng));
@@ -166,7 +178,9 @@ pub(crate) fn thread_rng_n(n: u32) -> u32 {
     })
 }
 
-/// 访问当前线程的 coop budget（用于 coop::poll_proceed 等）
+/// 访问当前线程的 coop budget（用于 coop::poll_proceed 等）。
+///
+/// 这里返回 AccessError，而不是静默兜底，因为 coop 调用点需要区分 TLS 已销毁的情况。
 pub(crate) fn budget<R>(f: impl FnOnce(&Cell<coop::Budget>) -> R) -> Result<R, AccessError> {
     CONTEXT.try_with(|ctx| f(&ctx.budget))
 }
@@ -180,6 +194,8 @@ cfg_rt! {
             match ctx.thread_id.get() {
                 Some(id) => id,
                 None => {
+                    // ThreadId 是 Tokio 内部的轻量 ID，不等同于 std::thread::ThreadId。
+                    // 只有真正被运行时逻辑读取时才分配，避免每个 TLS 初始化都递增全局计数。
                     let id = ThreadId::next();
                     ctx.thread_id.set(Some(id));
                     id
@@ -214,7 +230,8 @@ cfg_rt! {
             if let Some(scheduler) = maybe_scheduler {
                 scheduler.defer(waker);
             } else {
-                // 不在运行时上下文中，立即唤醒
+                // 没有 worker 上下文时不能写入本地 defer 队列。
+                // 直接唤醒能保证 yield_now 等路径不会因为缺少 scheduler::Context 而丢失通知。
                 waker.wake_by_ref();
             }
         });
@@ -230,10 +247,12 @@ cfg_rt! {
     /// 若当前线程不在运行时上下文中（runtime != Entered），传入 None。
     #[track_caller]
     pub(super) fn with_scheduler<R>(f: impl FnOnce(Option<&scheduler::Context>) -> R) -> R {
+        // f 是 FnOnce；放进 Option 后，TLS 正常路径和 TLS 已销毁兜底路径可以共享同一个闭包。
         let mut f = Some(f);
         CONTEXT.try_with(|c| {
             let f = f.take().unwrap();
             if matches!(c.runtime.get(), EnterRuntime::Entered { .. }) {
+                // 只有线程确实处于运行时 entered 状态时，Scoped 中的 scheduler 指针才有意义。
                 c.scheduler.with(f)
             } else {
                 f(None)

@@ -1,4 +1,5 @@
-// Signal handling
+// Signal handling：Unix 平台额外注册一个保留 token，把 signal driver 的唤醒
+// 合并进普通 I/O poll 循环。
 cfg_signal_internal_and_unix! {
     mod signal;
 }
@@ -63,10 +64,13 @@ pub(crate) struct Handle {
     /// mio 注册表，用于向内核注册/注销 I/O 资源（fd）
     registry: mio::Registry,
 
-    /// 所有已注册 I/O 资源的追踪集合（slab 分配器）
+    /// 所有已注册 I/O 资源的追踪集合。
+    ///
+    /// 该集合负责延迟释放 `ScheduledIo`，确保 mio 事件中携带的指针 token 不会
+    /// 在驱动器仍可能读取它时被释放。
     registrations: RegistrationSet,
 
-    /// 需要互斥保护的注册集合状态（关闭标志、待删除列表等）
+    /// 需要互斥保护的注册集合状态（关闭标志、活跃链表、待释放列表）。
     synced: Mutex<registration_set::Synced>,
 
     /// 用于从外部唤醒正在 poll 的 Driver（通过向 epoll 写入一个字节）。
@@ -74,6 +78,7 @@ pub(crate) struct Handle {
     #[cfg(not(target_os = "wasi"))]
     waker: mio::Waker,
 
+    /// I/O driver 指标，记录注册 fd 数量和本轮 ready 事件数量。
     pub(crate) metrics: IoDriverMetrics,
 
     #[cfg(all(
@@ -83,6 +88,10 @@ pub(crate) struct Handle {
         feature = "fs",
         target_os = "linux",
     ))]
+    /// io-uring 后端的共享上下文。
+    ///
+    /// 只在 Linux + unstable + fs + io-uring 下启用；mio driver 仍负责等待 uring fd
+    /// 的可读事件，然后在 `turn` 末尾分发 completion queue。
     pub(crate) uring_context: Mutex<UringContext>,
 
     #[cfg(all(
@@ -92,6 +101,9 @@ pub(crate) struct Handle {
         feature = "fs",
         target_os = "linux",
     ))]
+    /// io-uring probe 的懒初始化结果。
+    ///
+    /// `None` 表示已经探测过但当前系统不可用，调用方应回退到 blocking 路径。
     pub(crate) uring_probe: OnceCell<Option<io_uring::Probe>>,
 }
 
@@ -222,7 +234,8 @@ impl Driver {
         let handle = rt_handle.io();
         let ios = handle.registrations.shutdown(&mut handle.synced.lock());
 
-        // `shutdown()` must be called without holding the lock.
+        // `shutdown()` 内部会获取 `ScheduledIo::waiters` 锁；先释放 RegistrationSet 锁，
+        // 避免 shutdown 唤醒路径与注册集合锁形成不必要的锁嵌套。
         for io in ios {
             io.shutdown();
         }
@@ -245,36 +258,35 @@ impl Driver {
 
         let events = &mut self.events;
 
-        // Block waiting for an event to happen, peeling out how many events
-        // happened.
+        // 阻塞等待内核事件。`max_wait == None` 表示可无限等待；
+        // time driver 调用 `park_timeout` 时会传入上层计算出的最长睡眠时间。
         match self.poll.poll(events, max_wait) {
             Ok(()) => {}
             Err(ref e) if e.kind() == io::ErrorKind::Interrupted => {}
             #[cfg(target_os = "wasi")]
             Err(e) if e.kind() == io::ErrorKind::InvalidInput => {
-                // In case of wasm32_wasi this error happens, when trying to poll without subscriptions
-                // just return from the park, as there would be nothing, which wakes us up.
+                // wasm32-wasi 在没有 subscriptions 时 poll 会返回 InvalidInput。
+                // 此时没有任何对象能唤醒当前 park，直接返回给调度器重新决策。
             }
             Err(e) => panic!("unexpected error when polling the I/O driver: {e:?}"),
         }
 
-        // Process all the events that came in, dispatching appropriately
+        // 分发本轮收到的所有事件，并统计真实 I/O ready 事件数量。
         let mut ready_count = 0;
         for event in events.iter() {
             let token = event.token();
 
             if token == TOKEN_WAKEUP {
-                // Nothing to do, the event is used to unblock the I/O driver
+                // 仅用于解除 mio::Poll::poll 阻塞，不对应任何 ScheduledIo。
             } else if token == TOKEN_SIGNAL {
                 self.signal_ready = true;
             } else {
                 let ready = Ready::from_mio(event);
                 let ptr = super::EXPOSE_IO.from_exposed_addr(token.0);
 
-                // Safety: we ensure that the pointers used as tokens are not freed
-                // until they are both deregistered from mio **and** we know the I/O
-                // driver is not concurrently polling. The I/O driver holds ownership of
-                // an `Arc<ScheduledIo>` so we can safely cast this to a ref.
+                // Safety: 指针 token 对应的 `ScheduledIo` 至少仍被 RegistrationSet 的
+                // 活跃链表或 pending_release 列表持有。注销时会先从 mio deregister，
+                // 再延迟到后续 turn 起点释放，确保当前 poll 批次不会读到已释放内存。
                 let io: &ScheduledIo = unsafe { &*ptr };
 
                 io.set_readiness(Tick::Set, |curr| curr | ready);
@@ -294,6 +306,8 @@ impl Driver {
         {
             let mut guard = handle.get_uring().lock();
             let ctx = &mut *guard;
+            // io-uring 的 fd 被注册为 TOKEN_WAKEUP；mio 只负责把线程唤醒，
+            // 真正的 CQE 分发在这里统一完成。
             ctx.dispatch_completions();
         }
 
@@ -308,23 +322,18 @@ impl fmt::Debug for Driver {
 }
 
 impl Handle {
-    /// Forces a reactor blocked in a call to `turn` to wakeup, or otherwise
-    /// makes the next call to `turn` return immediately.
+    /// 唤醒正在 `turn` 中阻塞的 reactor，或让下一次 `turn` 立即返回。
     ///
-    /// This method is intended to be used in situations where a notification
-    /// needs to otherwise be sent to the main reactor. If the reactor is
-    /// currently blocked inside of `turn` then it will wake up and soon return
-    /// after this method has been called. If the reactor is not currently
-    /// blocked in `turn`, then the next call to `turn` will not block and
-    /// return immediately.
+    /// 用于注册释放、外部 driver 通知等需要打断 mio::Poll::poll 的路径。
     pub(crate) fn unpark(&self) {
         #[cfg(not(target_os = "wasi"))]
         self.waker.wake().expect("failed to wake I/O driver");
     }
 
-    /// Registers an I/O resource with the reactor for a given `mio::Ready` state.
+    /// 将 I/O 资源注册到 reactor，并返回对应的 `ScheduledIo`。
     ///
-    /// The registration token is returned.
+    /// 顺序很关键：先在 RegistrationSet 中分配 `ScheduledIo`，再用它的指针 token
+    /// 注册到底层 mio。若 mio 注册失败，必须把刚分配的节点从集合中移除，避免泄漏。
     pub(super) fn add_source(
         &self,
         source: &mut impl mio::event::Source,
@@ -333,10 +342,9 @@ impl Handle {
         let scheduled_io = self.registrations.allocate(&mut self.synced.lock())?;
         let token = scheduled_io.token();
 
-        // we should remove the `scheduled_io` from the `registrations` set if registering
-        // the `source` with the OS fails. Otherwise it will leak the `scheduled_io`.
+        // 如果 OS 注册失败，必须回滚 RegistrationSet 中的节点。
         if let Err(e) = self.registry.register(source, token, interest.to_mio()) {
-            // safety: `scheduled_io` is part of the `registrations` set.
+            // Safety: `scheduled_io` 是刚由 `allocate` 插入的节点，仍属于 registrations。
             unsafe {
                 self.registrations
                     .remove(&mut self.synced.lock(), &scheduled_io)
@@ -351,14 +359,16 @@ impl Handle {
         Ok(scheduled_io)
     }
 
-    /// Deregisters an I/O resource from the reactor.
+    /// 从 reactor 注销 I/O 资源。
+    ///
+    /// 先从 OS poller 注销，再把 `ScheduledIo` 放入延迟释放列表；即使 OS 注销返回错误，
+    /// 本地清理也必须继续执行，避免 waiters 和注册集合泄漏。
     pub(super) fn deregister_source(
         &self,
         registration: &Arc<ScheduledIo>,
         source: &mut impl Source,
     ) -> io::Result<()> {
-        // Deregister the source with the OS poller **first**
-        // Cleanup ALWAYS happens
+        // 先解除 OS 监听；后续本地清理无论结果如何都要执行。
         let os_result = self.registry.deregister(source);
 
         if self
@@ -370,11 +380,12 @@ impl Handle {
 
         self.metrics.dec_fd_count();
 
-        os_result // Return error after cleanup
+        os_result // 清理完成后再把 OS 注销结果返回给调用方。
     }
 
     fn release_pending_registrations(&self) {
         if self.registrations.needs_release() {
+            // 仅在原子计数显示有待释放节点时才加锁，降低普通 park 轮次的开销。
             self.registrations.release(&mut self.synced.lock());
         }
     }

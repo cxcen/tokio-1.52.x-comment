@@ -7,21 +7,18 @@ use std::task::Context;
 use std::task::Poll;
 
 cfg_io_std! {
-    /// A handle to the standard input stream of a process.
+    /// 当前进程标准输入流的异步句柄。
     ///
-    /// The handle implements the [`AsyncRead`] trait, but beware that concurrent
-    /// reads of `Stdin` must be executed with care.
+    /// 该句柄实现 [`AsyncRead`]，但并发读取 `Stdin` 时需要谨慎：底层标准输入是进程级资源，
+    /// 多个读取者会竞争同一输入流。
     ///
-    /// This handle is best used for non-interactive uses, such as when a file
-    /// is piped into the application. For technical reasons, `stdin` is
-    /// implemented by using an ordinary blocking read on a separate thread, and
-    /// it is impossible to cancel that read. This can make shutdown of the
-    /// runtime hang until the user presses enter.
+    /// 该句柄最适合非交互式场景，例如把文件通过管道传入应用。
+    /// 出于实现限制，`stdin` 会在独立线程上执行普通阻塞读，且无法取消该读操作。
+    /// 因此运行时关闭可能一直等待，直到用户按下回车或输入流结束。
     ///
-    /// For interactive uses, it is recommended to spawn a thread dedicated to
-    /// user input and use blocking IO directly in that thread.
+    /// 对于交互式输入，建议创建专用线程处理用户输入，并在该线程中直接使用阻塞 I/O。
     ///
-    /// Created by the [`stdin`] function.
+    /// 由 [`stdin`] 函数创建。
     ///
     /// [`stdin`]: fn@stdin
     /// [`AsyncRead`]: trait@AsyncRead
@@ -30,21 +27,17 @@ cfg_io_std! {
         std: Blocking<std::io::Stdin>,
     }
 
-    /// Constructs a new handle to the standard input of the current process.
+    /// 构造当前进程标准输入的新句柄。
     ///
-    /// This handle is best used for non-interactive uses, such as when a file
-    /// is piped into the application. For technical reasons, `stdin` is
-    /// implemented by using an ordinary blocking read on a separate thread, and
-    /// it is impossible to cancel that read. This can make shutdown of the
-    /// runtime hang until the user presses enter.
+    /// 该句柄最适合非交互式场景，例如把文件通过管道传入应用。
+    /// 它内部使用独立线程上的普通阻塞读，读操作一旦开始无法取消。
+    /// 因此运行时关闭可能等待标准输入继续产生数据或结束。
     ///
-    /// For interactive uses, it is recommended to spawn a thread dedicated to
-    /// user input and use blocking IO directly in that thread.
+    /// 对于交互式输入，建议创建专用线程处理用户输入，并在该线程中直接使用阻塞 I/O。
     pub fn stdin() -> Stdin {
         let std = io::stdin();
-        // SAFETY: The `Read` implementation of `std` does not read from the
-        // buffer it is borrowing and correctly reports the length of the data
-        // written into the buffer.
+        // 安全性：标准输入的 `Read` 实现只会向借入缓冲区写入数据，不会读取其中旧内容，
+        // 并会正确报告写入长度，满足 `Blocking::new` 的初始化边界要求。
         let std = unsafe { Blocking::new(std) };
         Stdin {
             std,

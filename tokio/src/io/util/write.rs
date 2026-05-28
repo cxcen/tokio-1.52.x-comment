@@ -8,20 +8,22 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 pin_project! {
-    /// A future to write some of the buffer to an `AsyncWrite`.
+    /// 把缓冲区中的部分字节写入 [`AsyncWrite`] 的异步值。
     #[derive(Debug)]
     #[must_use = "futures do nothing unless you `.await` or poll them"]
     pub struct Write<'a, W: ?Sized> {
         writer: &'a mut W,
         buf: &'a [u8],
-        // Make this future `!Unpin` for compatibility with async trait methods.
+        // 让该异步值保持 `!Unpin`，与异步特征方法生成的 `Future` 行为兼容。
         #[pin]
         _pin: PhantomPinned,
     }
 }
 
-/// Tries to write some bytes from the given `buf` to the writer in an
-/// asynchronous manner, returning a future.
+/// 创建一个异步值，尝试把 `buf` 中的部分字节写入 `writer`。
+///
+/// 该异步值只执行一次底层 `poll_write`。成功返回的字节数可能小于 `buf.len()`；
+/// 需要写完整个缓冲区时应使用 `write_all`。
 pub(crate) fn write<'a, W>(writer: &'a mut W, buf: &'a [u8]) -> Write<'a, W>
 where
     W: AsyncWrite + Unpin + ?Sized,

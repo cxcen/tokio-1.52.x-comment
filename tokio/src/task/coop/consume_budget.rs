@@ -1,15 +1,12 @@
-/// Consumes a unit of budget and returns the execution back to the Tokio
-/// runtime *if* the task's coop budget was exhausted.
+/// 消耗一个协作式预算单位；如果任务的协作式预算已经耗尽，则把执行权交还给 Tokio 运行时。
 ///
-/// The task will only yield if its entire coop budget has been exhausted.
-/// This function can be used in order to insert optional yield points into long
-/// computations that do not use Tokio resources like sockets or semaphores,
-/// without redundantly yielding to the runtime each time.
+/// 只有当整个协作式预算已经耗尽时，任务才会让出执行权。
+/// 对于不使用 socket、semaphore 等 Tokio 资源的长时间计算，
+/// 可以用此函数插入可选让出点，避免每次循环都无条件让出给运行时。
 ///
-/// # Examples
+/// # 示例
 ///
-/// Make sure that a function which returns a sum of (potentially lots of)
-/// iterated values is cooperative.
+/// 让一个可能遍历大量值并求和的函数参与协作式调度。
 ///
 /// ```
 /// async fn sum_iterator(input: &mut impl std::iter::Iterator<Item=i64>) -> i64 {

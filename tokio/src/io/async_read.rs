@@ -4,54 +4,43 @@ use std::ops::DerefMut;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-/// Reads bytes from a source.
+/// 从数据源异步读取字节。
 ///
-/// This trait is analogous to the [`std::io::Read`] trait, but integrates with
-/// the asynchronous task system. In particular, the [`poll_read`] method,
-/// unlike [`Read::read`], will automatically queue the current task for wakeup
-/// and return if data is not yet available, rather than blocking the calling
-/// thread.
+/// 该特征类似 [`std::io::Read`]，但与异步任务系统集成。
+/// 与会阻塞当前线程的 [`Read::read`] 不同，[`poll_read`] 在数据尚不可用时会注册当前任务的
+/// 唤醒器并返回，让执行器可以继续推进其它任务。
 ///
-/// Specifically, this means that the `poll_read` function will return one of
-/// the following:
+/// `poll_read` 的返回值语义如下：
 ///
-/// * `Poll::Ready(Ok(()))` means that data was immediately read and placed into
-///   the output buffer. The amount of data read can be determined by the
-///   increase in the length of the slice returned by `ReadBuf::filled`. If the
-///   difference is 0, either EOF has been reached, or the output buffer had zero
-///   capacity (i.e. `buf.remaining()` == 0).
+/// - `Poll::Ready(Ok(()))` 表示本次 poll 已把数据放入输出缓冲区。
+///   实际读取字节数可通过 [`ReadBuf::filled`] 长度的增长量判断。
+///   如果增长量为 0，表示到达 EOF，或输出缓冲区没有剩余容量
+///   （即 `buf.remaining() == 0`）。
 ///
-/// * `Poll::Pending` means that no data was read into the buffer
-///   provided. The I/O object is not currently readable but may become readable
-///   in the future. Most importantly, **the current future's task is scheduled
-///   to get unparked when the object is readable**. This means that like
-///   `Future::poll` you'll receive a notification when the I/O object is
-///   readable again.
+/// - `Poll::Pending` 表示没有向提供的缓冲区写入数据。I/O 对象当前不可读，但以后可能变为可读。
+///   最重要的是：**当前任务已经安排在对象可读时被唤醒**。这与 `Future::poll`
+///   的约定一致，调用方收到唤醒后应再次 poll。
 ///
-/// * `Poll::Ready(Err(e))` for other errors are standard I/O errors coming from the
-///   underlying object.
+/// - `Poll::Ready(Err(e))` 表示底层对象返回了标准 I/O 错误。
 ///
-/// This trait importantly means that the `read` method only works in the
-/// context of a future's task. The object may panic if used outside of a task.
+/// 该特征的方法只应在异步任务的 poll 上下文中使用。脱离任务上下文调用时，
+/// 实现可以 `panic`，因为它无法取得用于注册唤醒的唤醒器。
 ///
-/// Utilities for working with `AsyncRead` values are provided by
-/// [`AsyncReadExt`].
+/// 操作 `AsyncRead` 值的便捷方法由 [`AsyncReadExt`] 提供。
 ///
 /// [`poll_read`]: AsyncRead::poll_read
 /// [`std::io::Read`]: std::io::Read
 /// [`Read::read`]: std::io::Read::read
 /// [`AsyncReadExt`]: crate::io::AsyncReadExt
 pub trait AsyncRead {
-    /// Attempts to read from the `AsyncRead` into `buf`.
+    /// 尝试从 `AsyncRead` 读取数据到 `buf`。
     ///
-    /// On success, returns `Poll::Ready(Ok(()))` and places data in the
-    /// unfilled portion of `buf`. If no data was read (`buf.filled().len()` is
-    /// unchanged), it implies that EOF has been reached, or the output buffer
-    /// had zero capacity (i.e. `buf.remaining()` == 0).
+    /// 成功时返回 `Poll::Ready(Ok(()))`，并把数据写入 `buf` 尚未填充的区域。
+    /// 如果没有读到数据（`buf.filled().len()` 没有变化），表示已经到达 EOF，
+    /// 或输出缓冲区没有剩余容量（即 `buf.remaining() == 0`）。
     ///
-    /// If no data is available for reading, the method returns `Poll::Pending`
-    /// and arranges for the current task (via `cx.waker()`) to receive a
-    /// notification when the object becomes readable or is closed.
+    /// 如果当前没有可读数据，该方法返回 `Poll::Pending`，并通过 `cx.waker()`
+    /// 安排当前任务在对象变为可读或关闭时收到通知。
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -116,14 +105,14 @@ impl<T: AsRef<[u8]> + Unpin> AsyncRead for io::Cursor<T> {
         let pos = self.position();
         let slice: &[u8] = (*self).get_ref().as_ref();
 
-        // The position could technically be out of bounds, so don't panic...
+        // 位置可能已经越过切片末尾；按 EOF 处理，不因为游标状态异常而 panic。
         if pos > slice.len() as u64 {
             return Poll::Ready(Ok(()));
         }
 
         let start = pos as usize;
         let amt = std::cmp::min(slice.len() - start, buf.remaining());
-        // Add won't overflow because of pos check above.
+        // 上面对 `pos` 的边界检查保证这里的加法不会溢出。
         let end = start + amt;
         buf.put_slice(&slice[start..end]);
         self.set_position(end as u64);

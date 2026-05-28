@@ -26,33 +26,23 @@ const MAX_READS: u32 = u32::MAX >> 3;
 #[cfg(loom)]
 const MAX_READS: u32 = 10;
 
-/// An asynchronous reader-writer lock.
+/// 异步读写锁。
 ///
-/// This type of lock allows a number of readers or at most one writer at any
-/// point in time. The write portion of this lock typically allows modification
-/// of the underlying data (exclusive access) and the read portion of this lock
-/// typically allows for read-only access (shared access).
+/// 这种锁在任意时刻允许多个读者同时持有共享访问权，或者最多一个写者持有独占访问权。
+/// 写锁通常用于修改被保护的数据，读锁通常只提供只读访问。
 ///
-/// In comparison, a [`Mutex`] does not distinguish between readers or writers
-/// that acquire the lock, therefore causing any tasks waiting for the lock to
-/// become available to yield. An `RwLock` will allow any number of readers to
-/// acquire the lock as long as a writer is not holding the lock.
+/// 与 [`Mutex`] 相比，[`RwLock`] 会区分读者和写者。只要当前没有写者持锁，
+/// 任意数量的读者都可以同时进入临界区；而 `Mutex` 不区分访问模式，所有等待者都必须等到锁完全空闲。
 ///
-/// The priority policy of Tokio's read-write lock is _fair_ (or
-/// [_write-preferring_]), in order to ensure that readers cannot starve
-/// writers. Fairness is ensured using a first-in, first-out queue for the tasks
-/// awaiting the lock; a read lock will not be given out until all write lock
-/// requests that were queued before it have been acquired and released. This is
-/// in contrast to the Rust standard library's `std::sync::RwLock`, where the
-/// priority policy is dependent on the operating system's implementation.
+/// Tokio 的读写锁采用公平策略，也就是 [_write-preferring_] 写优先策略，以避免写者被持续到来的读者饿死。
+/// 等待者会进入先进先出的队列；如果某个写锁请求已经排在前面，后续读锁请求必须等该写锁完成获取并释放后才会被授予。
+/// 这与标准库的 `std::sync::RwLock` 不同，后者的优先级策略取决于操作系统实现。
 ///
-/// The type parameter `T` represents the data that this lock protects. It is
-/// required that `T` satisfies [`Send`] to be shared across threads. The RAII guards
-/// returned from the locking methods implement [`Deref`](trait@std::ops::Deref)
-/// (and [`DerefMut`](trait@std::ops::DerefMut)
-/// for the `write` methods) to allow access to the content of the lock.
+/// 类型参数 `T` 是锁保护的数据。跨线程共享 `RwLock<T>` 时，`T` 必须满足 [`Send`]。
+/// 加锁方法返回的 RAII 保护对象会实现 [`Deref`](trait@std::ops::Deref)，写保护对象还会实现
+/// [`DerefMut`](trait@std::ops::DerefMut)，从而把受保护数据的访问绑定到保护对象生命周期。
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```
 /// use tokio::sync::RwLock;
@@ -61,20 +51,20 @@ const MAX_READS: u32 = 10;
 /// # async fn main() {
 /// let lock = RwLock::new(5);
 ///
-/// // many reader locks can be held at once
+/// // 可以同时持有多个读锁。
 /// {
 ///     let r1 = lock.read().await;
 ///     let r2 = lock.read().await;
 ///     assert_eq!(*r1, 5);
 ///     assert_eq!(*r2, 5);
-/// } // read locks are dropped at this point
+/// } // 读锁在这里被释放。
 ///
-/// // only one write lock may be held, however
+/// // 写锁是独占的，同一时间只能持有一个。
 /// {
 ///     let mut w = lock.write().await;
 ///     *w += 1;
 ///     assert_eq!(*w, 6);
-/// } // write lock is dropped here
+/// } // 写锁在这里被释放。
 /// # }
 /// ```
 ///
@@ -88,13 +78,13 @@ pub struct RwLock<T: ?Sized> {
     #[cfg(all(tokio_unstable, feature = "tracing"))]
     resource_span: tracing::Span,
 
-    // maximum number of concurrent readers
+    // 允许同时持有读锁的最大读者数。
     mr: u32,
 
-    //semaphore to coordinate read and write access to T
+    // 用于协调 `T` 的读访问和写访问的信号量。
     s: Semaphore,
 
-    //inner data T
+    // 被读写锁保护的内部数据。
     c: UnsafeCell<T>,
 }
 
@@ -104,7 +94,7 @@ fn bounds() {
     fn check_send<T: Send>() {}
     fn check_sync<T: Sync>() {}
     fn check_unpin<T: Unpin>() {}
-    // This has to take a value, since the async fn's return type is unnameable.
+    // 这里必须接收具体值，因为 async fn 的返回类型无法直接命名。
     fn check_send_sync_val<T: Send + Sync>(_t: T) {}
 
     check_send::<RwLock<u32>>();
@@ -142,18 +132,16 @@ fn bounds() {
     check_send_sync_val(Arc::clone(&rwlock).write_owned());
 }
 
-// As long as T: Send + Sync, it's fine to send and share RwLock<T> between threads.
-// If T were not Send, sending and sharing a RwLock<T> would be bad, since you can access T through
-// RwLock<T>.
+// 只要 `T: Send + Sync`，在线程之间发送和共享 `RwLock<T>` 就是安全的。
+// 如果 `T` 不是 `Send`，通过 `RwLock<T>` 仍然可以访问 `T`，跨线程发送该锁会破坏 `T` 的线程边界。
 unsafe impl<T> Send for RwLock<T> where T: ?Sized + Send {}
 unsafe impl<T> Sync for RwLock<T> where T: ?Sized + Send + Sync {}
-// NB: These impls need to be explicit since we're storing a raw pointer.
-// Safety: Stores a raw pointer to `T`, so if `T` is `Sync`, the lock guard over
-// `T` is `Send`.
+// 这些实现需要显式写出，因为保护对象内部保存的是原始指针。
+// Safety: 保护对象只保存指向 `T` 的原始指针；当 `T: Sync` 时，跨线程移动只读保护对象不会允许非同步的可变访问。
 unsafe impl<T> Send for RwLockReadGuard<'_, T> where T: ?Sized + Sync {}
 unsafe impl<T> Sync for RwLockReadGuard<'_, T> where T: ?Sized + Send + Sync {}
-// T is required to be `Send` because an OwnedRwLockReadGuard can be used to drop the value held in
-// the RwLock, unlike RwLockReadGuard.
+// `OwnedRwLockReadGuard` 持有 `Arc<RwLock<T>>`，因此可能成为释放锁内 `T` 的最后一个所有者；
+// 不同于借用型 `RwLockReadGuard`，这里要求 `T: Send` 来保证跨线程释放的语义安全。
 unsafe impl<T, U> Send for OwnedRwLockReadGuard<T, U>
 where
     T: ?Sized + Send + Sync,
@@ -175,10 +163,8 @@ where
     U: ?Sized + Send + Sync,
 {
 }
-// Safety: Stores a raw pointer to `T`, so if `T` is `Sync`, the lock guard over
-// `T` is `Send` - but since this is also provides mutable access, we need to
-// make sure that `T` is `Send` since its value can be sent across thread
-// boundaries.
+// Safety: 写保护对象保存指向 `T` 的原始指针，并提供独占可变访问。
+// 因此除了 `T: Sync` 以外，还必须要求 `T: Send`，确保保护对象被移动到其他线程后仍能安全地访问和释放该值。
 unsafe impl<T> Send for RwLockWriteGuard<'_, T> where T: ?Sized + Send + Sync {}
 unsafe impl<T> Send for OwnedRwLockWriteGuard<T> where T: ?Sized + Send + Sync {}
 unsafe impl<T> Send for RwLockMappedWriteGuard<'_, T> where T: ?Sized + Send + Sync {}
@@ -190,9 +176,9 @@ where
 }
 
 impl<T: ?Sized> RwLock<T> {
-    /// Creates a new instance of an `RwLock<T>` which is unlocked.
+    /// 创建一个未加锁的 `RwLock<T>`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::RwLock;
@@ -252,10 +238,9 @@ impl<T: ?Sized> RwLock<T> {
         }
     }
 
-    /// Creates a new instance of an `RwLock<T>` which is unlocked
-    /// and allows a maximum of `max_reads` concurrent readers.
+    /// 创建一个未加锁的 `RwLock<T>`，并限制最多允许 `max_reads` 个读者同时持有读锁。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::RwLock;
@@ -263,9 +248,9 @@ impl<T: ?Sized> RwLock<T> {
     /// let lock = RwLock::with_max_readers(5, 1024);
     /// ```
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
-    /// Panics if `max_reads` is `0` or is bigger than `u32::MAX >> 3`.
+    /// 如果 `max_reads` 为 `0` 或大于 `u32::MAX >> 3`，则 panic。
     #[track_caller]
     pub fn with_max_readers(value: T, max_reads: u32) -> RwLock<T>
     where
@@ -326,14 +311,12 @@ impl<T: ?Sized> RwLock<T> {
         }
     }
 
-    /// Creates a new instance of an `RwLock<T>` which is unlocked.
+    /// 创建一个未加锁的 `RwLock<T>`，可用于常量上下文。
     ///
-    /// When using the `tracing` [unstable feature], a `RwLock` created with
-    /// `const_new` will not be instrumented. As such, it will not be visible
-    /// in [`tokio-console`]. Instead, [`RwLock::new`] should be used to create
-    /// an instrumented object if that is needed.
+    /// 启用 `tracing` [不稳定功能] 时，通过 `const_new` 创建的 `RwLock` 不会被插桩，
+    /// 因而不会显示在 [`tokio-console`] 中。如果需要观测该锁，应使用 [`RwLock::new`] 创建带插桩的对象。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::RwLock;
@@ -342,7 +325,7 @@ impl<T: ?Sized> RwLock<T> {
     /// ```
     ///
     /// [`tokio-console`]: https://github.com/tokio-rs/console
-    /// [unstable feature]: crate#unstable-features
+    /// [不稳定功能]: crate#unstable-features
     #[cfg(not(all(loom, test)))]
     pub const fn const_new(value: T) -> RwLock<T>
     where
@@ -357,10 +340,9 @@ impl<T: ?Sized> RwLock<T> {
         }
     }
 
-    /// Creates a new instance of an `RwLock<T>` which is unlocked
-    /// and allows a maximum of `max_reads` concurrent readers.
+    /// 创建一个未加锁的 `RwLock<T>`，可用于常量上下文，并限制最多允许 `max_reads` 个读者同时持有读锁。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::RwLock;
@@ -368,9 +350,9 @@ impl<T: ?Sized> RwLock<T> {
     /// static LOCK: RwLock<i32> = RwLock::const_with_max_readers(5, 1024);
     /// ```
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
-    /// Panics if `max_reads` is `0` or is bigger than `u32::MAX >> 3`.
+    /// 如果 `max_reads` 为 `0` 或大于 `u32::MAX >> 3`，则 panic。
     #[cfg(not(all(loom, test)))]
     pub const fn const_with_max_readers(value: T, max_reads: u32) -> RwLock<T>
     where
@@ -388,28 +370,20 @@ impl<T: ?Sized> RwLock<T> {
         }
     }
 
-    /// Locks this `RwLock` with shared read access, causing the current task
-    /// to yield until the lock has been acquired.
+    /// 以共享读访问锁定此 `RwLock`，当前任务会让出执行权直到获取读锁。
     ///
-    /// The calling task will yield until there are no writers which hold the
-    /// lock. There may be other readers inside the lock when the task resumes.
+    /// 调用任务会等待到没有写者持锁为止。任务恢复执行时，临界区内可能仍有其他读者。
     ///
-    /// Note that under the priority policy of [`RwLock`], read locks are not
-    /// granted until prior write locks, to prevent starvation. Therefore
-    /// deadlock may occur if a read lock is held by the current task, a write
-    /// lock attempt is made, and then a subsequent read lock attempt is made
-    /// by the current task.
+    /// 根据 [`RwLock`] 的优先级策略，为了避免写者饥饿，排在前面的写锁请求未完成前不会授予后续读锁。
+    /// 因此，如果当前任务已经持有读锁，又尝试获取写锁，随后再次尝试获取读锁，可能造成死锁。
     ///
-    /// Returns an RAII guard which will drop this read access of the `RwLock`
-    /// when dropped.
+    /// 返回一个 RAII 保护对象；该对象被释放时会释放对 `RwLock` 的读访问。
     ///
-    /// # Cancel safety
+    /// # 取消安全
     ///
-    /// This method uses a queue to fairly distribute locks in the order they
-    /// were requested. Cancelling a call to `read` makes you lose your place in
-    /// the queue.
+    /// 此方法使用队列按请求顺序公平分配锁。取消一次 `read` 调用会丢失当前在队列中的位置。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -424,20 +398,19 @@ impl<T: ?Sized> RwLock<T> {
     /// assert_eq!(*n, 1);
     ///
     /// tokio::spawn(async move {
-    ///     // While main has an active read lock, we acquire one too.
+    ///     // main 持有读锁时，另一个任务也可以获取读锁。
     ///     let r = c_lock.read().await;
     ///     assert_eq!(*r, 1);
     /// }).await.expect("The spawned task has panicked");
     ///
-    /// // Drop the guard after the spawned task finishes.
+    /// // 派生任务结束后再释放保护对象。
     /// drop(n);
     /// # }
     /// ```
     pub async fn read(&self) -> RwLockReadGuard<'_, T> {
         let acquire_fut = async {
             self.s.acquire(1).await.unwrap_or_else(|_| {
-                // The semaphore was closed. but, we never explicitly close it, and we have a
-                // handle to it through the Arc, which means that this can never happen.
+                // 信号量不会被显式关闭；当前锁仍持有它的句柄，因此这里理论上不可达。
                 unreachable!()
             });
 
@@ -459,7 +432,7 @@ impl<T: ?Sized> RwLock<T> {
             false,
         );
 
-        #[allow(clippy::let_and_return)] // this lint triggers when disabling tracing
+        #[allow(clippy::let_and_return)] // 禁用 tracing 时会触发该 lint。
         let guard = acquire_fut.await;
 
         #[cfg(all(tokio_unstable, feature = "tracing"))]
@@ -474,24 +447,21 @@ impl<T: ?Sized> RwLock<T> {
         guard
     }
 
-    /// Blockingly locks this `RwLock` with shared read access.
+    /// 以阻塞方式获取此 `RwLock` 的共享读访问。
     ///
-    /// This method is intended for use cases where you
-    /// need to use this rwlock in asynchronous code as well as in synchronous code.
+    /// 该方法适用于同一个读写锁既要在异步代码中使用，也要在同步代码中使用的场景。
     ///
-    /// Returns an RAII guard which will drop the read access of this `RwLock` when dropped.
+    /// 返回一个 RAII 保护对象；该对象被释放时会释放对 `RwLock` 的读访问。
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
-    /// This function panics if called within an asynchronous execution context.
+    /// 如果在异步执行上下文中调用此函数，则 panic。
     ///
-    ///   - If you find yourself in an asynchronous execution context and needing
-    ///     to call some (synchronous) function which performs one of these
-    ///     `blocking_` operations, then consider wrapping that call inside
-    ///     [`spawn_blocking()`][crate::runtime::Handle::spawn_blocking]
-    ///     (or [`block_in_place()`][crate::task::block_in_place]).
+    /// - 如果你已经处于异步执行上下文，但需要调用执行这类 `blocking_` 操作的同步函数，
+    ///   请考虑把该调用包装在 [`spawn_blocking()`][crate::runtime::Handle::spawn_blocking]
+    ///   或 [`block_in_place()`][crate::task::block_in_place] 中。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -507,19 +477,19 @@ impl<T: ?Sized> RwLock<T> {
     ///     let blocking_task = tokio::task::spawn_blocking({
     ///         let rwlock = Arc::clone(&rwlock);
     ///         move || {
-    ///             // This shall block until the `write_lock` is released.
+    ///             // 这里会阻塞到 `write_lock` 被释放。
     ///             let read_lock = rwlock.blocking_read();
     ///             assert_eq!(*read_lock, 0);
     ///         }
     ///     });
     ///
     ///     *write_lock -= 1;
-    ///     drop(write_lock); // release the lock.
+    ///     drop(write_lock); // 释放锁。
     ///
-    ///     // Await the completion of the blocking task.
+    ///     // 等待阻塞任务完成。
     ///     blocking_task.await.unwrap();
     ///
-    ///     // Assert uncontended.
+    ///     // 确认此时没有竞争者。
     ///     assert!(rwlock.try_write().is_ok());
     /// }
     /// # }
@@ -530,34 +500,24 @@ impl<T: ?Sized> RwLock<T> {
         crate::future::block_on(self.read())
     }
 
-    /// Locks this `RwLock` with shared read access, causing the current task
-    /// to yield until the lock has been acquired.
+    /// 以共享读访问锁定此 `RwLock`，当前任务会让出执行权直到获取读锁。
     ///
-    /// The calling task will yield until there are no writers which hold the
-    /// lock. There may be other readers inside the lock when the task resumes.
+    /// 调用任务会等待到没有写者持锁为止。任务恢复执行时，临界区内可能仍有其他读者。
     ///
-    /// This method is identical to [`RwLock::read`], except that the returned
-    /// guard references the `RwLock` with an [`Arc`] rather than by borrowing
-    /// it. Therefore, the `RwLock` must be wrapped in an `Arc` to call this
-    /// method, and the guard will live for the `'static` lifetime, as it keeps
-    /// the `RwLock` alive by holding an `Arc`.
+    /// 此方法与 [`RwLock::read`] 语义相同，但返回的保护对象通过 [`Arc`] 持有 `RwLock`，
+    /// 而不是借用它。因此调用此方法时 `RwLock` 必须包在 `Arc` 中；保护对象通过持有 `Arc`
+    /// 保证锁仍然存活，所以可以拥有 `'static` 生命周期。
     ///
-    /// Note that under the priority policy of [`RwLock`], read locks are not
-    /// granted until prior write locks, to prevent starvation. Therefore
-    /// deadlock may occur if a read lock is held by the current task, a write
-    /// lock attempt is made, and then a subsequent read lock attempt is made
-    /// by the current task.
+    /// 根据 [`RwLock`] 的优先级策略，为了避免写者饥饿，排在前面的写锁请求未完成前不会授予后续读锁。
+    /// 因此，如果当前任务已经持有读锁，又尝试获取写锁，随后再次尝试获取读锁，可能造成死锁。
     ///
-    /// Returns an RAII guard which will drop this read access of the `RwLock`
-    /// when dropped.
+    /// 返回一个 RAII 保护对象；该对象被释放时会释放对 `RwLock` 的读访问。
     ///
-    /// # Cancel safety
+    /// # 取消安全
     ///
-    /// This method uses a queue to fairly distribute locks in the order they
-    /// were requested. Cancelling a call to `read_owned` makes you lose your
-    /// place in the queue.
+    /// 此方法使用队列按请求顺序公平分配锁。取消一次 `read_owned` 调用会丢失当前在队列中的位置。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -572,12 +532,12 @@ impl<T: ?Sized> RwLock<T> {
     /// assert_eq!(*n, 1);
     ///
     /// tokio::spawn(async move {
-    ///     // While main has an active read lock, we acquire one too.
+    ///     // main 持有读锁时，另一个任务也可以获取读锁。
     ///     let r = c_lock.read_owned().await;
     ///     assert_eq!(*r, 1);
     /// }).await.expect("The spawned task has panicked");
     ///
-    /// // Drop the guard after the spawned task finishes.
+    /// // 派生任务结束后再释放保护对象。
     /// drop(n);
     ///}
     /// ```
@@ -587,8 +547,7 @@ impl<T: ?Sized> RwLock<T> {
 
         let acquire_fut = async {
             self.s.acquire(1).await.unwrap_or_else(|_| {
-                // The semaphore was closed. but, we never explicitly close it, and we have a
-                // handle to it through the Arc, which means that this can never happen.
+                // 信号量不会被显式关闭；当前锁仍持有它的句柄，因此这里理论上不可达。
                 unreachable!()
             });
 
@@ -610,7 +569,7 @@ impl<T: ?Sized> RwLock<T> {
             false,
         );
 
-        #[allow(clippy::let_and_return)] // this lint triggers when disabling tracing
+        #[allow(clippy::let_and_return)] // 禁用 tracing 时会触发该 lint。
         let guard = acquire_fut.await;
 
         #[cfg(all(tokio_unstable, feature = "tracing"))]
@@ -625,15 +584,14 @@ impl<T: ?Sized> RwLock<T> {
         guard
     }
 
-    /// Attempts to acquire this `RwLock` with shared read access.
+    /// 尝试立即获取此 `RwLock` 的共享读访问。
     ///
-    /// If the access couldn't be acquired immediately, returns [`TryLockError`].
-    /// Otherwise, an RAII guard is returned which will release read access
-    /// when dropped.
+    /// 如果无法立即获取访问权，则返回 [`TryLockError`]。否则返回一个 RAII 保护对象；
+    /// 该对象被释放时会释放读访问。
     ///
     /// [`TryLockError`]: TryLockError
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -648,12 +606,12 @@ impl<T: ?Sized> RwLock<T> {
     /// assert_eq!(*v, 1);
     ///
     /// tokio::spawn(async move {
-    ///     // While main has an active read lock, we acquire one too.
+    ///     // main 持有读锁时，另一个任务也可以获取读锁。
     ///     let n = c_lock.read().await;
     ///     assert_eq!(*n, 1);
     /// }).await.expect("The spawned task has panicked");
     ///
-    /// // Drop the guard when spawned task finishes.
+    /// // 派生任务结束后释放保护对象。
     /// drop(v);
     /// # }
     /// ```
@@ -684,21 +642,18 @@ impl<T: ?Sized> RwLock<T> {
         Ok(guard)
     }
 
-    /// Attempts to acquire this `RwLock` with shared read access.
+    /// 尝试立即获取此 `RwLock` 的共享读访问。
     ///
-    /// If the access couldn't be acquired immediately, returns [`TryLockError`].
-    /// Otherwise, an RAII guard is returned which will release read access
-    /// when dropped.
+    /// 如果无法立即获取访问权，则返回 [`TryLockError`]。否则返回一个 RAII 保护对象；
+    /// 该对象被释放时会释放读访问。
     ///
-    /// This method is identical to [`RwLock::try_read`], except that the
-    /// returned guard references the `RwLock` with an [`Arc`] rather than by
-    /// borrowing it. Therefore, the `RwLock` must be wrapped in an `Arc` to
-    /// call this method, and the guard will live for the `'static` lifetime,
-    /// as it keeps the `RwLock` alive by holding an `Arc`.
+    /// 此方法与 [`RwLock::try_read`] 语义相同，但返回的保护对象通过 [`Arc`] 持有 `RwLock`，
+    /// 而不是借用它。因此调用此方法时 `RwLock` 必须包在 `Arc` 中；保护对象通过持有 `Arc`
+    /// 保证锁仍然存活，所以可以拥有 `'static` 生命周期。
     ///
     /// [`TryLockError`]: TryLockError
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -713,12 +668,12 @@ impl<T: ?Sized> RwLock<T> {
     /// assert_eq!(*v, 1);
     ///
     /// tokio::spawn(async move {
-    ///     // While main has an active read lock, we acquire one too.
+    ///     // main 持有读锁时，另一个任务也可以获取读锁。
     ///     let n = c_lock.read_owned().await;
     ///     assert_eq!(*n, 1);
     /// }).await.expect("The spawned task has panicked");
     ///
-    /// // Drop the guard when spawned task finishes.
+    /// // 派生任务结束后释放保护对象。
     /// drop(v);
     /// # }
     /// ```
@@ -749,22 +704,17 @@ impl<T: ?Sized> RwLock<T> {
         Ok(guard)
     }
 
-    /// Locks this `RwLock` with exclusive write access, causing the current
-    /// task to yield until the lock has been acquired.
+    /// 以独占写访问锁定此 `RwLock`，当前任务会让出执行权直到获取写锁。
     ///
-    /// The calling task will yield while other writers or readers currently
-    /// have access to the lock.
+    /// 只要仍有其他写者或读者持有该锁，调用任务就会继续等待。
     ///
-    /// Returns an RAII guard which will drop the write access of this `RwLock`
-    /// when dropped.
+    /// 返回一个 RAII 保护对象；该对象被释放时会释放对 `RwLock` 的写访问。
     ///
-    /// # Cancel safety
+    /// # 取消安全
     ///
-    /// This method uses a queue to fairly distribute locks in the order they
-    /// were requested. Cancelling a call to `write` makes you lose your place
-    /// in the queue.
+    /// 此方法使用队列按请求顺序公平分配锁。取消一次 `write` 调用会丢失当前在队列中的位置。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::RwLock;
@@ -781,8 +731,7 @@ impl<T: ?Sized> RwLock<T> {
         let acquire_fut = async {
             debug_assert_ne!(self.mr, 0);
             self.s.acquire(self.mr as usize).await.unwrap_or_else(|_| {
-                // The semaphore was closed. but, we never explicitly close it, and we have a
-                // handle to it through the Arc, which means that this can never happen.
+                // 信号量不会被显式关闭；当前锁仍持有它的句柄，因此这里理论上不可达。
                 unreachable!()
             });
 
@@ -805,7 +754,7 @@ impl<T: ?Sized> RwLock<T> {
             false,
         );
 
-        #[allow(clippy::let_and_return)] // this lint triggers when disabling tracing
+        #[allow(clippy::let_and_return)] // 禁用 tracing 时会触发该 lint。
         let guard = acquire_fut.await;
 
         #[cfg(all(tokio_unstable, feature = "tracing"))]
@@ -820,24 +769,21 @@ impl<T: ?Sized> RwLock<T> {
         guard
     }
 
-    /// Blockingly locks this `RwLock` with exclusive write access.
+    /// 以阻塞方式获取此 `RwLock` 的独占写访问。
     ///
-    /// This method is intended for use cases where you
-    /// need to use this rwlock in asynchronous code as well as in synchronous code.
+    /// 该方法适用于同一个读写锁既要在异步代码中使用，也要在同步代码中使用的场景。
     ///
-    /// Returns an RAII guard which will drop the write access of this `RwLock` when dropped.
+    /// 返回一个 RAII 保护对象；该对象被释放时会释放对 `RwLock` 的写访问。
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
-    /// This function panics if called within an asynchronous execution context.
+    /// 如果在异步执行上下文中调用此函数，则 panic。
     ///
-    ///   - If you find yourself in an asynchronous execution context and needing
-    ///     to call some (synchronous) function which performs one of these
-    ///     `blocking_` operations, then consider wrapping that call inside
-    ///     [`spawn_blocking()`][crate::runtime::Handle::spawn_blocking]
-    ///     (or [`block_in_place()`][crate::task::block_in_place]).
+    /// - 如果你已经处于异步执行上下文，但需要调用执行这类 `blocking_` 操作的同步函数，
+    ///   请考虑把该调用包装在 [`spawn_blocking()`][crate::runtime::Handle::spawn_blocking]
+    ///   或 [`block_in_place()`][crate::task::block_in_place] 中。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -853,20 +799,20 @@ impl<T: ?Sized> RwLock<T> {
     ///     let blocking_task = tokio::task::spawn_blocking({
     ///         let rwlock = Arc::clone(&rwlock);
     ///         move || {
-    ///             // This shall block until the `read_lock` is released.
+    ///             // 这里会阻塞到 `read_lock` 被释放。
     ///             let mut write_lock = rwlock.blocking_write();
     ///             *write_lock = 2;
     ///         }
     ///     });
     ///
     ///     assert_eq!(*read_lock, 1);
-    ///     // Release the last outstanding read lock.
+    ///     // 释放最后一个仍持有的读锁。
     ///     drop(read_lock);
     ///
-    ///     // Await the completion of the blocking task.
+    ///     // 等待阻塞任务完成。
     ///     blocking_task.await.unwrap();
     ///
-    ///     // Assert uncontended.
+    ///     // 确认此时没有竞争者。
     ///     let read_lock = rwlock.try_read().unwrap();
     ///     assert_eq!(*read_lock, 2);
     /// }
@@ -878,28 +824,21 @@ impl<T: ?Sized> RwLock<T> {
         crate::future::block_on(self.write())
     }
 
-    /// Locks this `RwLock` with exclusive write access, causing the current
-    /// task to yield until the lock has been acquired.
+    /// 以独占写访问锁定此 `RwLock`，当前任务会让出执行权直到获取写锁。
     ///
-    /// The calling task will yield while other writers or readers currently
-    /// have access to the lock.
+    /// 只要仍有其他写者或读者持有该锁，调用任务就会继续等待。
     ///
-    /// This method is identical to [`RwLock::write`], except that the returned
-    /// guard references the `RwLock` with an [`Arc`] rather than by borrowing
-    /// it. Therefore, the `RwLock` must be wrapped in an `Arc` to call this
-    /// method, and the guard will live for the `'static` lifetime, as it keeps
-    /// the `RwLock` alive by holding an `Arc`.
+    /// 此方法与 [`RwLock::write`] 语义相同，但返回的保护对象通过 [`Arc`] 持有 `RwLock`，
+    /// 而不是借用它。因此调用此方法时 `RwLock` 必须包在 `Arc` 中；保护对象通过持有 `Arc`
+    /// 保证锁仍然存活，所以可以拥有 `'static` 生命周期。
     ///
-    /// Returns an RAII guard which will drop the write access of this `RwLock`
-    /// when dropped.
+    /// 返回一个 RAII 保护对象；该对象被释放时会释放对 `RwLock` 的写访问。
     ///
-    /// # Cancel safety
+    /// # 取消安全
     ///
-    /// This method uses a queue to fairly distribute locks in the order they
-    /// were requested. Cancelling a call to `write_owned` makes you lose your
-    /// place in the queue.
+    /// 此方法使用队列按请求顺序公平分配锁。取消一次 `write_owned` 调用会丢失当前在队列中的位置。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -920,8 +859,7 @@ impl<T: ?Sized> RwLock<T> {
         let acquire_fut = async {
             debug_assert_ne!(self.mr, 0);
             self.s.acquire(self.mr as usize).await.unwrap_or_else(|_| {
-                // The semaphore was closed. but, we never explicitly close it, and we have a
-                // handle to it through the Arc, which means that this can never happen.
+                // 信号量不会被显式关闭；当前锁仍持有它的句柄，因此这里理论上不可达。
                 unreachable!()
             });
 
@@ -944,7 +882,7 @@ impl<T: ?Sized> RwLock<T> {
             false,
         );
 
-        #[allow(clippy::let_and_return)] // this lint triggers when disabling tracing
+        #[allow(clippy::let_and_return)] // 禁用 tracing 时会触发该 lint。
         let guard = acquire_fut.await;
 
         #[cfg(all(tokio_unstable, feature = "tracing"))]
@@ -959,15 +897,14 @@ impl<T: ?Sized> RwLock<T> {
         guard
     }
 
-    /// Attempts to acquire this `RwLock` with exclusive write access.
+    /// 尝试立即获取此 `RwLock` 的独占写访问。
     ///
-    /// If the access couldn't be acquired immediately, returns [`TryLockError`].
-    /// Otherwise, an RAII guard is returned which will release write access
-    /// when dropped.
+    /// 如果无法立即获取访问权，则返回 [`TryLockError`]。否则返回一个 RAII 保护对象；
+    /// 该对象被释放时会释放写访问。
     ///
     /// [`TryLockError`]: TryLockError
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::RwLock;
@@ -1011,21 +948,18 @@ impl<T: ?Sized> RwLock<T> {
         Ok(guard)
     }
 
-    /// Attempts to acquire this `RwLock` with exclusive write access.
+    /// 尝试立即获取此 `RwLock` 的独占写访问。
     ///
-    /// If the access couldn't be acquired immediately, returns [`TryLockError`].
-    /// Otherwise, an RAII guard is returned which will release write access
-    /// when dropped.
+    /// 如果无法立即获取访问权，则返回 [`TryLockError`]。否则返回一个 RAII 保护对象；
+    /// 该对象被释放时会释放写访问。
     ///
-    /// This method is identical to [`RwLock::try_write`], except that the
-    /// returned guard references the `RwLock` with an [`Arc`] rather than by
-    /// borrowing it. Therefore, the `RwLock` must be wrapped in an `Arc` to
-    /// call this method, and the guard will live for the `'static` lifetime,
-    /// as it keeps the `RwLock` alive by holding an `Arc`.
+    /// 此方法与 [`RwLock::try_write`] 语义相同，但返回的保护对象通过 [`Arc`] 持有 `RwLock`，
+    /// 而不是借用它。因此调用此方法时 `RwLock` 必须包在 `Arc` 中；保护对象通过持有 `Arc`
+    /// 保证锁仍然存活，所以可以拥有 `'static` 生命周期。
     ///
     /// [`TryLockError`]: TryLockError
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -1070,12 +1004,12 @@ impl<T: ?Sized> RwLock<T> {
         Ok(guard)
     }
 
-    /// Returns a mutable reference to the underlying data.
+    /// 返回指向内部数据的可变引用。
     ///
-    /// Since this call borrows the `RwLock` mutably, no actual locking needs to
-    /// take place -- the mutable borrow statically guarantees no locks exist.
+    /// 由于此调用会可变借用整个 `RwLock`，无需实际加锁：
+    /// 可变借用已经在静态层面保证不存在其他活动保护对象。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::RwLock;
@@ -1091,7 +1025,7 @@ impl<T: ?Sized> RwLock<T> {
         self.c.get_mut()
     }
 
-    /// Consumes the lock, returning the underlying data.
+    /// 消费此锁并返回内部数据。
     pub fn into_inner(self) -> T
     where
         T: Sized,

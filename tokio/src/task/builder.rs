@@ -6,26 +6,24 @@ use crate::{
 };
 use std::{future::Future, io, mem};
 
-/// Factory which is used to configure the properties of a new task.
+/// 用于配置新任务属性的构造器。
 ///
-/// **Note**: This is an [unstable API][unstable]. The public API of this type
-/// may break in 1.x releases. See [the documentation on unstable
-/// features][unstable] for details.
+/// **注意**：这是一个[不稳定 API][unstable]。
+/// 该类型的公开 API 可能在 1.x 版本中发生破坏性变化，详情见[不稳定功能文档][unstable]。
 ///
-/// Methods can be chained in order to configure it.
+/// 可链式调用方法来配置任务。
 ///
-/// Currently, there is only one configuration option:
+/// 目前只有一个配置选项：
 ///
-/// - [`name`], which specifies an associated name for
-///   the task
+/// - [`name`]：指定与任务关联的名称。
 ///
-/// There are three types of task that can be spawned from a Builder:
-/// - [`spawn_local`] for executing not [`Send`] futures
-/// - [`spawn`] for executing [`Send`] futures on the runtime
-/// - [`spawn_blocking`] for executing blocking code in the
-///   blocking thread pool.
+/// `Builder` 可以派生三类任务：
 ///
-/// ## Example
+/// - [`spawn_local`]：执行非 [`Send`] future。
+/// - [`spawn`]：在运行时上执行 [`Send`] future。
+/// - [`spawn_blocking`]：在阻塞线程池中执行阻塞代码。
+///
+/// ## 示例
 ///
 /// ```no_run
 /// use tokio::net::{TcpListener, TcpStream};
@@ -47,7 +45,7 @@ use std::{future::Future, io, mem};
 ///         tokio::task::Builder::new()
 ///             .name("tcp connection handler")
 ///             .spawn(async move {
-///                 // Process each socket concurrently.
+    ///                 // 并发处理每个 socket。
 ///                 process(socket).await
 ///             })?;
 ///     }
@@ -65,24 +63,23 @@ pub struct Builder<'a> {
 }
 
 impl<'a> Builder<'a> {
-    /// Creates a new task builder.
+    /// 创建新的任务构造器。
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Assigns a name to the task which will be spawned.
+    /// 为即将派生的任务设置名称。
     pub fn name(&self, name: &'a str) -> Self {
         Self { name: Some(name) }
     }
 
-    /// Spawns a task with this builder's settings on the current runtime.
+    /// 使用此构造器的设置，在当前运行时上派生任务。
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
-    /// This method panics if called outside of a Tokio runtime.
+    /// 如果在 Tokio 运行时之外调用此方法，则 panic。
     ///
-    /// See [`task::spawn`](crate::task::spawn()) for
-    /// more details.
+    /// 更多细节见 [`task::spawn`](crate::task::spawn())。
     #[track_caller]
     pub fn spawn<Fut>(self, future: Fut) -> io::Result<JoinHandle<Fut::Output>>
     where
@@ -97,10 +94,9 @@ impl<'a> Builder<'a> {
         })
     }
 
-    /// Spawn a task with this builder's settings on the provided [runtime
-    /// handle].
+    /// 使用此构造器的设置，在指定的[运行时句柄][runtime handle]上派生任务。
     ///
-    /// See [`Handle::spawn`] for more details.
+    /// 更多细节见 [`Handle::spawn`]。
     ///
     /// [runtime handle]: crate::runtime::Handle
     /// [`Handle::spawn`]: crate::runtime::Handle::spawn
@@ -118,19 +114,16 @@ impl<'a> Builder<'a> {
         })
     }
 
-    /// Spawns a `!Send` task on the current [`LocalSet`] or [`LocalRuntime`] with
-    /// this builder's settings.
+    /// 使用此构造器的设置，在当前 [`LocalSet`] 或 [`LocalRuntime`] 上派生 `!Send` 任务。
     ///
-    /// The spawned future will be run on the same thread that called `spawn_local`.
-    /// This may only be called from the context of a [local task set][`LocalSet`]
-    /// or a [`LocalRuntime`].
+    /// 被派生的 future 会在调用 `spawn_local` 的同一线程上运行。
+    /// 该方法只能在[本地任务集][`LocalSet`]或 [`LocalRuntime`] 的上下文中调用。
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
-    /// This function panics if called outside of a [local task set][`LocalSet`]
-    /// or a [`LocalRuntime`].
+    /// 如果在[本地任务集][`LocalSet`]或 [`LocalRuntime`] 之外调用此函数，则 panic。
     ///
-    /// See [`task::spawn_local`] for more details.
+    /// 更多细节见 [`task::spawn_local`]。
     ///
     /// [`task::spawn_local`]: crate::task::spawn_local
     /// [`LocalSet`]: crate::task::LocalSet
@@ -149,10 +142,9 @@ impl<'a> Builder<'a> {
         })
     }
 
-    /// Spawns `!Send` a task on the provided [`LocalSet`] with this builder's
-    /// settings.
+    /// 使用此构造器的设置，在指定 [`LocalSet`] 上派生 `!Send` 任务。
     ///
-    /// See [`LocalSet::spawn_local`] for more details.
+    /// 更多细节见 [`LocalSet::spawn_local`]。
     ///
     /// [`LocalSet::spawn_local`]: crate::task::LocalSet::spawn_local
     /// [`LocalSet`]: crate::task::LocalSet
@@ -174,14 +166,13 @@ impl<'a> Builder<'a> {
         })
     }
 
-    /// Spawns blocking code on the blocking threadpool.
+    /// 在阻塞线程池上派生阻塞代码。
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
-    /// This method panics if called outside of a Tokio runtime.
+    /// 如果在 Tokio 运行时之外调用此方法，则 panic。
     ///
-    /// See [`task::spawn_blocking`](crate::task::spawn_blocking)
-    /// for more details.
+    /// 更多细节见 [`task::spawn_blocking`](crate::task::spawn_blocking)。
     #[track_caller]
     pub fn spawn_blocking<Function, Output>(
         self,
@@ -195,9 +186,9 @@ impl<'a> Builder<'a> {
         self.spawn_blocking_on(function, &handle)
     }
 
-    /// Spawns blocking code on the provided [runtime handle]'s blocking threadpool.
+    /// 在指定[运行时句柄][runtime handle]的阻塞线程池上派生阻塞代码。
     ///
-    /// See [`Handle::spawn_blocking`] for more details.
+    /// 更多细节见 [`Handle::spawn_blocking`]。
     ///
     /// [runtime handle]: crate::runtime::Handle
     /// [`Handle::spawn_blocking`]: crate::runtime::Handle::spawn_blocking

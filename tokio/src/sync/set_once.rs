@@ -12,16 +12,16 @@ use std::ptr;
 use std::sync::atomic::Ordering;
 use std::task::Poll;
 
-// This file contains an implementation of an SetOnce. The value of SetOnce
-// can only be modified once during initialization.
+// # `SetOnce` 实现说明
 //
-//  1. When `value_set` is false, the `value` is not initialized and wait()
-//      future will keep on waiting.
-//  2. When `value_set` is true, the wait() future completes, get() will return
-//      Some(&T)
+// `SetOnce` 的值只能在初始化阶段写入一次。
 //
-// The value cannot be changed after set() is called. Subsequent calls to set()
-// will return a `SetOnceError`.
+// - `value_set == false`：`value` 尚未初始化，`wait()` future 会继续等待。
+// - `value_set == true`：`value` 已初始化，`wait()` 完成，`get()` 返回 `Some(&T)`。
+// - `set()` 成功后值不可再变更；后续 `set()` 返回 `SetOnceError` 并交还调用者的值。
+//
+// 写入端复用 `Notify` 的 waiter-list 锁，既保证同一时刻只有一个 setter 写入
+// `UnsafeCell<MaybeUninit<T>>`，也负责在写入完成后唤醒所有等待者。
 
 /// A thread-safe cell that can be written to only once.
 ///
@@ -89,8 +89,19 @@ use std::task::Poll;
 ///
 /// [`asyncio.Event`]: https://docs.python.org/3/library/asyncio-sync.html#asyncio.Event
 pub struct SetOnce<T> {
+    /// 初始化标志。
+    ///
+    /// `set()` 写入值后用 Release store 置为 true；`get()`/`initialized()`
+    /// 用 Acquire load 读取，确保看到 true 时也能看到已写入的 `value`。
     value_set: AtomicBool,
+
+    /// 只写入一次的存储槽。
+    ///
+    /// 在 `value_set == false` 时未初始化；只有持有 `notify` 的 waiter-list 锁的 setter
+    /// 可以写入。
     value: UnsafeCell<MaybeUninit<T>>,
+
+    /// 等待初始化完成的通知器，同时在 `set()` 中作为 setter 之间的互斥门闩。
     notify: Notify,
 }
 
@@ -126,8 +137,8 @@ impl<T> Drop for SetOnce<T> {
     fn drop(&mut self) {
         // TODO: Use get_mut()
         if self.value_set.load(Ordering::Relaxed) {
-            // SAFETY: If the value_set is true, then the value is initialized
-            // then there is a value to be dropped and this is safe
+            // Safety: `value_set == true` 表示 `value` 已经初始化，且 `drop(&mut self)`
+            // 拥有独占访问权，因此可以原地 drop `T`。
             unsafe { self.value.with_mut(|ptr| ptr::drop_in_place(ptr as *mut T)) }
         }
     }
@@ -253,7 +264,8 @@ impl<T> SetOnce<T> {
         self.value_set.load(Ordering::Acquire)
     }
 
-    // SAFETY: The SetOnce must not be empty.
+    // Safety: 调用者必须保证 `SetOnce` 非空；这通常由 Acquire 读取到
+    // `value_set == true` 证明。
     unsafe fn get_unchecked(&self) -> &T {
         unsafe { &*self.value.with(|ptr| (*ptr).as_ptr()) }
     }
@@ -262,8 +274,7 @@ impl<T> SetOnce<T> {
     /// `None` if the `SetOnce` is empty.
     pub fn get(&self) -> Option<&T> {
         if self.initialized() {
-            // SAFETY: the SetOnce is initialized, so we can safely
-            // call get_unchecked and return the value
+            // Safety: `initialized()` 的 Acquire load 已确认值完成初始化。
             Some(unsafe { self.get_unchecked() })
         } else {
             None
@@ -282,25 +293,25 @@ impl<T> SetOnce<T> {
             return Err(SetOnceError(value));
         }
 
-        // SAFETY: lock notify to ensure only one caller of set
-        // can run at a time.
+        // `NotifyGuard` 持有内部 waiter-list 锁。这里复用它作为 setter 互斥锁，
+        // 避免两个 `set()` 同时写入同一个 `UnsafeCell`。
         let guard = self.notify.lock_waiter_list();
 
         if self.initialized() {
             return Err(SetOnceError(value));
         }
 
-        // SAFETY: We have locked the mutex and checked if the value is
-        // initialized or not, so we can safely write to the value
+        // Safety: 当前持有 setter 互斥锁，并且二次检查确认 `value_set == false`，
+        // 因此这是对未初始化槽位的唯一写入。
         unsafe {
             self.value.with_mut(|ptr| (*ptr).as_mut_ptr().write(value));
         }
 
-        // Using release ordering so any threads that read a true from this
-        // atomic is able to read the value we just stored.
+        // Release 与 `initialized()`/`get()` 中的 Acquire 配对，保证读到 true 的线程
+        // 能看到刚写入的 `value`。
         self.value_set.store(true, Ordering::Release);
 
-        // notify the waiting wakers that the value is set
+        // 在仍持有 waiter-list 锁的 guard 上广播，避免等待者在注册和检查之间丢失通知。
         guard.notify_waiters();
 
         Ok(())
@@ -319,9 +330,8 @@ impl<T> SetOnce<T> {
             // implementation does not try to drop the value again.
             self.value_set.store(false, Ordering::Relaxed);
 
-            // SAFETY: The SetOnce is currently initialized, we can assume the
-            // value is initialized and return that, when we return the value
-            // we give the drop handler to the return scope.
+            // Safety: `self` 已被按值取得且 `value_set` 原本为 true。先把标志清空，
+            // 避免 `Drop` 再次释放，然后把已初始化的值移动出来。
             Some(unsafe { self.value.with_mut(|ptr| ptr::read(ptr).assume_init()) })
         } else {
             None
@@ -346,7 +356,8 @@ impl<T> SetOnce<T> {
             pin!(notify_fut);
 
             poll_fn(|cx| {
-                // Register under the notify's internal lock.
+                // 先向 `Notify` 注册，再检查 `value_set`，覆盖“检查为空之后、注册之前”
+                // setter 完成的竞态。
                 let ret = notify_fut.as_mut().poll(cx);
                 if self.value_set.load(Ordering::Relaxed) {
                     return Poll::Ready(());
@@ -358,16 +369,12 @@ impl<T> SetOnce<T> {
     }
 }
 
-// Since `get` gives us access to immutable references of the SetOnce, SetOnce
-// can only be Sync if T is Sync, otherwise SetOnce would allow sharing
-// references of !Sync values across threads. We need T to be Send in order for
-// SetOnce to by Sync because we can use `set` on `&SetOnce<T>` to send values
-// (of type T) across threads.
+// Safety: `get` 会暴露 `&T`，因此 `T` 必须是 `Sync`；`set(&self, T)` 可跨线程把
+// `T` 放入 cell，因此还需要 `T: Send`。
 unsafe impl<T: Sync + Send> Sync for SetOnce<T> {}
 
-// Access to SetOnce's value is guarded by the Atomic boolean flag
-// and atomic operations on `value_set`, so as long as T itself is Send
-// it's safe to send it to another thread
+// Safety: 初始化状态由 `value_set` 原子标志和 Release/Acquire 配对保护；
+// 只要 `T: Send`，把 `SetOnce<T>` 移动到其他线程是安全的。
 unsafe impl<T: Send> Send for SetOnce<T> {}
 
 /// Error that can be returned from [`SetOnce::set`].

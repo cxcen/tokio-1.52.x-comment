@@ -1,4 +1,4 @@
-//! Runs `!Send` futures on the current thread.
+//! 在当前线程运行 `!Send` future。
 use crate::loom::cell::UnsafeCell;
 use crate::loom::sync::{Arc, Mutex};
 use crate::runtime;
@@ -23,28 +23,27 @@ use std::task::Poll;
 use pin_project_lite::pin_project;
 
 cfg_rt! {
-    /// A set of tasks which are executed on the same thread.
+    /// 在同一线程上执行的一组本地任务。
     ///
-    /// In some cases, it is necessary to run one or more futures that do not
-    /// implement [`Send`] and thus are unsafe to send between threads. In these
-    /// cases, a [local task set] may be used to schedule one or more `!Send`
-    /// futures to run together on the same thread.
+    /// 有些 future 会持有 [`Rc`]、`RefCell` 或其它线程本地资源，因此不会实现
+    /// [`Send`]，也不能安全地在线程之间迁移。`LocalSet` 为这类 `!Send` future
+    /// 提供一个显式的调度边界：所有通过它生成的本地任务都会绑定到创建该
+    /// `LocalSet` 的线程，运行队列也只允许该线程直接访问。
     ///
-    /// For example, the following code will not compile:
+    /// 下面的示例不能通过编译，因为 `tokio::spawn` 要求被生成的任务实现
+    /// [`Send`]：
     ///
     /// ```rust,compile_fail
     /// use std::rc::Rc;
     ///
     /// #[tokio::main]
     /// async fn main() {
-    ///     // `Rc` does not implement `Send`, and thus may not be sent between
-    ///     // threads safely.
+    ///     // `Rc` 没有实现 `Send`，不能作为可迁移任务的一部分被安全地发送到其它线程。
     ///     let nonsend_data = Rc::new("my nonsend data...");
     ///
     ///     let nonsend_data = nonsend_data.clone();
-    ///     // Because the `async` block here moves `nonsend_data`, the future is `!Send`.
-    ///     // Since `tokio::spawn` requires the spawned future to implement `Send`, this
-    ///     // will not compile.
+    ///     // 这个 `async` 块捕获了 `nonsend_data`，因此生成的 future 是 `!Send`。
+    ///     // `tokio::spawn` 可能把任务交给其它工作线程执行，所以这里会被类型系统拒绝。
     ///     tokio::spawn(async move {
     ///         println!("{}", nonsend_data);
     ///         // ...
@@ -52,12 +51,12 @@ cfg_rt! {
     /// }
     /// ```
     ///
-    /// # Use with `run_until`
+    /// # 与 `run_until` 一起使用
     ///
-    /// To spawn `!Send` futures, we can use a local task set to schedule them
-    /// on the thread calling [`Runtime::block_on`]. When running inside of the
-    /// local task set, we can use [`task::spawn_local`], which can spawn
-    /// `!Send` futures. For example:
+    /// 要生成 `!Send` future，可以先创建一个本地任务集合，并在调用
+    /// [`Runtime::block_on`] 的同一线程上驱动它。进入 `LocalSet` 的上下文后，
+    /// [`task::spawn_local`] 会把任务放入该集合，而不是放入可跨线程迁移的全局调度器。
+    /// 这样 `!Send` 数据只会在同一线程内被轮询：
     ///
     /// ```rust
     /// use std::rc::Rc;
@@ -67,14 +66,13 @@ cfg_rt! {
     /// # async fn main() {
     /// let nonsend_data = Rc::new("my nonsend data...");
     ///
-    /// // Construct a local task set that can run `!Send` futures.
+    /// // 构造一个能够承载 `!Send` future 的本地任务集合。
     /// let local = task::LocalSet::new();
     ///
-    /// // Run the local task set.
+    /// // 在当前线程驱动本地任务集合。
     /// local.run_until(async move {
     ///     let nonsend_data = nonsend_data.clone();
-    ///     // `spawn_local` ensures that the future is spawned on the local
-    ///     // task set.
+    ///     // `spawn_local` 会把 future 绑定到当前 `LocalSet`，避免它被迁移到其它线程。
     ///     task::spawn_local(async move {
     ///         println!("{}", nonsend_data);
     ///         // ...
@@ -82,16 +80,17 @@ cfg_rt! {
     /// }).await;
     /// # }
     /// ```
-    /// **Note:** The `run_until` method can only be used in `#[tokio::main]`,
-    /// `#[tokio::test]` or directly inside a call to [`Runtime::block_on`]. It
-    /// cannot be used inside a task spawned with `tokio::spawn`.
+    /// **注意：** `run_until` 只能在 `#[tokio::main]`、`#[tokio::test]` 或
+    /// [`Runtime::block_on`] 的直接调用内部使用。它不能在 `tokio::spawn`
+    /// 生成的普通任务中使用，因为普通任务已经处于运行时调度上下文内，不能再嵌套驱动
+    /// 一个本地执行器。
     ///
-    /// ## Awaiting a `LocalSet`
+    /// ## 等待 `LocalSet`
     ///
-    /// Additionally, a `LocalSet` itself implements `Future`, completing when
-    /// *all* tasks spawned on the `LocalSet` complete. This can be used to run
-    /// several futures on a `LocalSet` and drive the whole set until they
-    /// complete. For example,
+    /// `LocalSet` 自身也实现了 [`Future`]。当该集合中生成的所有本地任务都完成时，
+    /// 等待 `LocalSet` 的 future 才会完成。这个模式适合把多个本地任务作为一个整体
+    /// 驱动到空闲状态，并且完成条件由集合中的任务生命周期决定，而不是由某个入口 future
+    /// 单独决定：
     ///
     /// ```rust
     /// use tokio::{task, time};
@@ -118,19 +117,19 @@ cfg_rt! {
     /// local.await;
     /// # }
     /// ```
-    /// **Note:** Awaiting a `LocalSet` can only be done inside
-    /// `#[tokio::main]`, `#[tokio::test]` or directly inside a call to
-    /// [`Runtime::block_on`]. It cannot be used inside a task spawned with
-    /// `tokio::spawn`.
+    /// **注意：** 等待 `LocalSet` 只能发生在 `#[tokio::main]`、
+    /// `#[tokio::test]` 或 [`Runtime::block_on`] 的直接调用内部。它不能用于
+    /// `tokio::spawn` 生成的普通任务内，原因与 `run_until` 相同：普通任务已经由运行时
+    /// 调度器驱动，不能再在其中阻塞式地驱动一个本地集合。
     ///
-    /// ## Use inside `tokio::spawn`
+    /// ## 在 `tokio::spawn` 内使用
     ///
-    /// The two methods mentioned above cannot be used inside `tokio::spawn`, so
-    /// to spawn `!Send` futures from inside `tokio::spawn`, we need to do
-    /// something else. The solution is to create the `LocalSet` somewhere else,
-    /// and communicate with it using an [`mpsc`] channel.
+    /// 前面两个入口都不能直接放在 `tokio::spawn` 生成的任务中调用。如果普通任务需要请求
+    /// 某个 `!Send` 操作，通常的做法是在另一个固定线程中创建并驱动 `LocalSet`，
+    /// 再通过 [`mpsc`] channel 把工作描述发送给这个本地线程。这样普通任务只传递
+    /// `Send` 的消息，本地线程负责实际访问 `!Send` 数据。
     ///
-    /// The following example puts the `LocalSet` inside a new thread.
+    /// 下面的示例把 `LocalSet` 放在一个新线程中运行：
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
     /// # {
@@ -138,9 +137,8 @@ cfg_rt! {
     /// use tokio::sync::{mpsc, oneshot};
     /// use tokio::task::LocalSet;
     ///
-    /// // This struct describes the task you want to spawn. Here we include
-    /// // some simple examples. The oneshot channel allows sending a response
-    /// // to the spawner.
+    /// // 这个枚举描述要在本地线程上执行的工作。
+    /// // `oneshot` channel 用来把执行结果发送回提交任务的一侧。
     /// #[derive(Debug)]
     /// enum Task {
     ///     PrintNumber(u32),
@@ -168,12 +166,10 @@ cfg_rt! {
     ///                 while let Some(new_task) = recv.recv().await {
     ///                     tokio::task::spawn_local(run_task(new_task));
     ///                 }
-    ///                 // If the while loop returns, then all the LocalSpawner
-    ///                 // objects have been dropped.
+    ///                 // 循环结束表示所有 `LocalSpawner` 都已丢弃，不会再提交新工作。
     ///             });
     ///
-    ///             // This will return once all senders are dropped and all
-    ///             // spawned tasks have returned.
+    ///             // 当所有发送端都被丢弃，并且已经生成的本地任务都完成后，这里才会返回。
     ///             rt.block_on(local);
     ///         });
     ///
@@ -187,18 +183,17 @@ cfg_rt! {
     ///     }
     /// }
     ///
-    /// // This task may do !Send stuff. We use printing a number as an example,
-    /// // but it could be anything.
+    /// // 这个任务可以执行 `!Send` 操作。这里用打印数字作为示例，
+    /// // 实际代码中可以访问线程本地的 GUI、FFI 或引用计数状态。
     /// //
-    /// // The Task struct is an enum to support spawning many different kinds
-    /// // of operations.
+    /// // `Task` 使用枚举表示不同操作，便于把多种本地工作通过同一个 channel 分发。
     /// async fn run_task(task: Task) {
     ///     match task {
     ///         Task::PrintNumber(n) => {
     ///             println!("{}", n);
     ///         },
     ///         Task::AddOne(n, response) => {
-    ///             // We ignore failures to send the response.
+    ///             // 如果请求方已经不再等待结果，发送失败可以直接忽略。
     ///             let _ = response.send(n + 1);
     ///         },
     ///     }
@@ -222,56 +217,65 @@ cfg_rt! {
     /// [`task::spawn_local`]: fn@spawn_local
     /// [`mpsc`]: mod@crate::sync::mpsc
     pub struct LocalSet {
-        /// Current scheduler tick.
+        /// 当前本地调度器的轮次计数，用于周期性地优先检查远程队列。
         tick: Cell<u8>,
 
-        /// State available from thread-local.
+        /// 可从线程局部存储访问的本地执行上下文。
         context: Rc<Context>,
 
-        /// This type should not be Send.
+        /// 通过原始指针标记让 `LocalSet` 保持 `!Send`，防止它被移动到非拥有线程。
         _not_send: PhantomData<*const ()>,
     }
 }
 
-/// State available from the thread-local.
+/// 进入 `LocalSet` 时写入线程局部存储的上下文。
+///
+/// 它把当前线程上可见的本地任务集合、未处理 panic 状态和调度唤醒策略连接起来。
+/// `spawn_local` 通过该上下文判断应把新任务绑定到哪个 `LocalSet`。
 struct Context {
-    /// State shared between threads.
+    /// 可被远程线程持有的共享状态；远程线程只能通过受锁保护的队列提交唤醒。
     shared: Arc<Shared>,
 
-    /// True if a task panicked without being handled and the local set is
-    /// configured to shutdown on unhandled panic.
+    /// 当本地任务发生未捕获 panic，且配置为遇到未处理 panic 时关闭集合时置为 `true`。
+    /// 调度 tick 会检查该位并停止继续轮询其它本地任务。
     unhandled_panic: Cell<bool>,
 }
 
-/// `LocalSet` state shared between threads.
+/// 可跨线程共享的 `LocalSet` 状态。
+///
+/// 远程线程可以持有 `Arc<Shared>` 来安排唤醒，但不能直接访问本地队列。
+/// 只有拥有线程能够操作 `local_state` 中的 `UnsafeCell` 和任务集合。
 struct Shared {
     /// # Safety
     ///
-    /// This field must *only* be accessed from the thread that owns the
-    /// `LocalSet` (i.e., `Thread::current().id() == owner`).
+    /// 该字段只能由拥有 `LocalSet` 的线程访问，即当前线程的 [`ThreadId`] 必须等于
+    /// `LocalState::owner`。跨线程调度必须走 `queue`，否则会破坏本地运行队列的别名
+    /// 和 `!Send` future 的线程归属不变量。
     local_state: LocalState,
 
-    /// Remote run queue sender.
+    /// 远程运行队列。非拥有线程会把任务通知放到这里，再唤醒拥有线程来转移执行。
     queue: Mutex<Option<VecDeque<task::Notified<Arc<Shared>>>>>,
 
-    /// Wake the `LocalSet` task.
+    /// 唤醒正在驱动 `LocalSet` 的外层 future，使拥有线程重新检查本地/远程队列。
     waker: AtomicWaker,
 
-    /// How to respond to unhandled task panics.
+    /// 本地任务发生未处理 panic 时的处理策略。
     #[cfg(tokio_unstable)]
     pub(crate) unhandled_panic: crate::runtime::UnhandledPanic,
 }
 
-/// Tracks the `LocalSet` state that must only be accessed from the thread that
-/// created the `LocalSet`.
+/// 只允许创建 `LocalSet` 的线程访问的状态。
+///
+/// 这里保存本地运行队列和本地任务集合。它们可以包含 `!Send` future，因此所有访问点都必须
+/// 先证明当前线程就是 `owner`。
 struct LocalState {
-    /// The `ThreadId` of the thread that owns the `LocalSet`.
+    /// 拥有该 `LocalSet` 的线程 ID，用于调试断言和 unsafe 前置条件校验。
     owner: ThreadId,
 
-    /// Local run queue sender and receiver.
+    /// 本地运行队列。只有拥有线程能够 push/pop，因此使用 `UnsafeCell` 避免额外锁开销。
     local_queue: UnsafeCell<VecDeque<task::Notified<Arc<Shared>>>>,
 
-    /// Collection of all active tasks spawned onto this executor.
+    /// 绑定到该本地执行器的所有活跃任务集合，负责关闭、移除和所有权校验。
     owned: LocalOwnedTasks<Arc<Shared>>,
 }
 
@@ -295,8 +299,10 @@ struct LocalData {
 }
 
 impl LocalData {
-    /// Should be called except when we call `LocalSet::enter`.
-    /// Especially when we poll a `LocalSet`.
+    /// 在轮询 `LocalSet` 或其入口 future 时安装当前上下文。
+    ///
+    /// `LocalSet::enter` 会使用不同的 `wake_on_schedule` 语义；除此之外，
+    /// 轮询路径应通过这个 guard 暂时覆盖 TLS，并在退出时恢复旧上下文。
     #[must_use = "dropping this guard will reset the entered state"]
     fn enter(&self, ctx: Rc<Context>) -> LocalDataEnterGuard<'_> {
         let ctx = self.ctx.replace(Some(ctx));
@@ -309,7 +315,10 @@ impl LocalData {
     }
 }
 
-/// A guard for `LocalData::enter()`
+/// `LocalData::enter()` 返回的恢复保护对象。
+///
+/// 丢弃时会把之前的 `Context` 和 `wake_on_schedule` 标志写回 TLS，避免嵌套
+/// `LocalSet` 或 panic 展开后泄漏错误的本地任务上下文。
 struct LocalDataEnterGuard<'a> {
     local_data_ref: &'a LocalData,
     ctx: Option<Rc<Context>>,
@@ -326,32 +335,31 @@ impl<'a> Drop for LocalDataEnterGuard<'a> {
 }
 
 cfg_rt! {
-    /// Spawns a `!Send` future on the current [`LocalSet`] or [`LocalRuntime`].
+    /// 在当前 [`LocalSet`] 或 [`LocalRuntime`] 上生成一个 `!Send` future。
     ///
-    /// This is possible when either using one of these types explicitly, or by
-    /// opting to use the `"local"` runtime flavor in `tokio::main`:
+    /// 该函数依赖当前线程上的本地执行上下文。这个上下文可以来自显式进入的
+    /// [`LocalSet`]，也可以来自 `tokio::main` 的 `"local"` runtime flavor：
     ///
     /// ```ignore
     /// #[tokio::main(flavor = "local")]
     /// ```
     ///
-    /// The spawned future will run on the same thread that called `spawn_local`.
+    /// 生成的 future 会在调用 `spawn_local` 的同一线程上运行，不会被迁移到多线程调度器。
+    /// 因此它可以持有 `Rc` 等 `!Send` 状态，但也必须避免长时间阻塞该线程。
     ///
-    /// The provided future will start running in the background immediately
-    /// when `spawn_local` is called, even if you don't await the returned
-    /// `JoinHandle`.
+    /// 调用 `spawn_local` 后，future 会立即进入后台调度；即使不等待返回的
+    /// `JoinHandle`，任务也会在本地执行器继续运行，直到完成、panic 或被取消。
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
-    /// This function panics if called outside of a [`LocalSet`] or [`LocalRuntime`].
+    /// 如果当前线程不在 [`LocalSet`] 或 [`LocalRuntime`] 的本地上下文中，该函数会 panic。
     ///
-    /// Note that if [`tokio::spawn`] is used from within a `LocalSet`, the
-    /// resulting new task will _not_ be inside the `LocalSet`, so you must use
-    /// `spawn_local` if you want to stay within the `LocalSet`.
+    /// 注意：即使代码正在 `LocalSet` 中运行，调用 [`tokio::spawn`] 生成的新任务也不会
+    /// 自动留在该 `LocalSet` 内。需要保持 `!Send` 线程归属时，必须使用 `spawn_local`。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// With `LocalSet`:
+    /// 与 `LocalSet` 一起使用：
     ///
     /// ```rust
     /// use std::rc::Rc;
@@ -363,7 +371,7 @@ cfg_rt! {
     ///
     /// let local = task::LocalSet::new();
     ///
-    /// // Run the local task set.
+    /// // 在当前线程驱动本地任务集合。
     /// local.run_until(async move {
     ///     let nonsend_data = nonsend_data.clone();
     ///     task::spawn_local(async move {
@@ -373,7 +381,7 @@ cfg_rt! {
     /// }).await;
     /// # }
     /// ```
-    /// With local runtime flavor.
+    /// 与 local runtime flavor 一起使用：
     ///
     /// ```rust
     /// #[tokio::main(flavor = "local")]
@@ -438,7 +446,8 @@ cfg_rt! {
                 let id = task::Id::next();
                 let task = crate::util::trace::task(future, "task", meta, id.as_u64());
 
-                // safety: we have verified that this is a `LocalRuntime` owned by the current thread
+                // Safety: 上面的检查已经确认这是当前线程拥有的 `LocalRuntime`，
+                // 因此把 `!Send` 任务绑定到它的本地调度器不会跨线程迁移 future。
                 unsafe { handle.spawn_local(task, id, meta.spawned_at) }
             } else {
                 match CURRENT.with(|LocalData { ctx, .. }| ctx.get()) {
@@ -459,22 +468,26 @@ cfg_rt! {
     }
 }
 
-/// Initial queue capacity.
+/// 本地队列和远程队列的初始容量，避免小型 `LocalSet` 频繁扩容。
 const INITIAL_CAPACITY: usize = 64;
 
-/// Max number of tasks to poll per tick.
+/// 每个调度 tick 最多轮询的任务数量，防止本地队列长期占用外层执行器。
 const MAX_TASKS_PER_TICK: usize = 61;
 
-/// How often it check the remote queue first.
+/// 优先检查远程队列的间隔，确保跨线程提交的唤醒不会被本地队列持续饿死。
 const REMOTE_FIRST_INTERVAL: u8 = 31;
 
-/// Context guard for `LocalSet`
+/// `LocalSet` 的上下文进入保护对象。
+///
+/// 持有该对象期间，`spawn_local` 会把任务生成到对应 `LocalSet`。丢弃时恢复之前的 TLS
+/// 状态，使嵌套进入和 panic 展开都不会污染外层上下文。
 pub struct LocalEnterGuard {
     ctx: Option<Rc<Context>>,
 
-    /// Distinguishes whether the context was entered or being polled.
-    /// When we enter it, the value `wake_on_schedule` is set. In this case
-    /// `spawn_local` refers the context, whereas it is not being polled now.
+    /// 区分当前上下文是显式进入还是正在被轮询。
+    ///
+    /// 显式 `enter` 时该值为 `true`：`spawn_local` 可以找到上下文，但 `LocalSet`
+    /// 当前并未处于 poll 调用栈中，因此生成任务后需要唤醒外层 future。
     wake_on_schedule: bool,
 }
 
@@ -499,7 +512,10 @@ impl fmt::Debug for LocalEnterGuard {
 }
 
 impl LocalSet {
-    /// Returns a new local task set.
+    /// 创建一个新的本地任务集合。
+    ///
+    /// 新集合会记录当前线程的 [`ThreadId`]，后续所有本地队列访问都以这个线程为所有者。
+    /// 因此 `LocalSet` 应在将要驱动本地任务的线程上创建。
     pub fn new() -> LocalSet {
         let owner = context::thread_id().expect("cannot create LocalSet during thread shutdown");
 
@@ -523,10 +539,11 @@ impl LocalSet {
         }
     }
 
-    /// Enters the context of this `LocalSet`.
+    /// 进入该 `LocalSet` 的上下文。
     ///
-    /// The [`spawn_local`] method will spawn tasks on the `LocalSet` whose
-    /// context you are inside.
+    /// 持有返回的 guard 时，当前线程上的 [`spawn_local`] 会把任务生成到这个
+    /// `LocalSet`。该方法只安装 TLS 上下文，不会主动轮询任务；因此从这个上下文中生成的任务
+    /// 会唤醒外层 `LocalSet` future，等待下一次驱动。
     ///
     /// [`spawn_local`]: fn@crate::task::spawn_local
     pub fn enter(&self) -> LocalEnterGuard {
@@ -546,16 +563,15 @@ impl LocalSet {
         )
     }
 
-    /// Spawns a `!Send` task onto the local task set.
+    /// 把一个 `!Send` 任务生成到该本地任务集合。
     ///
-    /// This task is guaranteed to be run on the current thread.
+    /// 该任务保证在拥有该 `LocalSet` 的线程上运行，适合持有不能跨线程移动的状态。
     ///
-    /// Unlike the free function [`spawn_local`], this method may be used to
-    /// spawn local tasks when the `LocalSet` is _not_ running. The provided
-    /// future will start running once the `LocalSet` is next started, even if
-    /// you don't await the returned `JoinHandle`.
+    /// 与自由函数 [`spawn_local`] 不同，该方法可以在 `LocalSet` 尚未运行时调用。
+    /// 提供的 future 会先记录在集合中，等下一次 `run_until`、`block_on` 或等待 `LocalSet`
+    /// 时再开始被轮询；返回的 `JoinHandle` 是否被等待不会影响任务启动。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```rust
     /// use tokio::task;
@@ -564,19 +580,18 @@ impl LocalSet {
     /// # async fn main() {
     /// let local = task::LocalSet::new();
     ///
-    /// // Spawn a future on the local set. This future will be run when
-    /// // we call `run_until` to drive the task set.
+    /// // 把 future 生成到本地集合。它会在后续 `run_until` 驱动集合时运行。
     /// local.spawn_local(async {
     ///     // ...
     /// });
     ///
-    /// // Run the local task set.
+    /// // 驱动本地任务集合。
     /// local.run_until(async move {
     ///     // ...
     /// }).await;
     ///
-    /// // When `run` finishes, we can spawn _more_ futures, which will
-    /// // run in subsequent calls to `run_until`.
+    /// // 本次驱动结束后仍可继续生成更多本地 future，
+    /// // 它们会在后续 `run_until` 调用中运行。
     /// local.spawn_local(async {
     ///     // ...
     /// });
@@ -601,30 +616,25 @@ impl LocalSet {
         }
     }
 
-    /// Runs a future to completion on the provided runtime, driving any local
-    /// futures spawned on this task set on the current thread.
+    /// 在给定运行时上把一个 future 驱动到完成，同时在当前线程驱动该集合中的本地任务。
     ///
-    /// This runs the given future on the runtime, blocking until it is
-    /// complete, and yielding its resolved result. Any tasks or timers which
-    /// the future spawns internally will be executed on the runtime. The future
-    /// may also call [`spawn_local`] to `spawn_local` additional local futures on the
-    /// current thread.
+    /// 该方法内部调用 [`Runtime::block_on`]，会阻塞当前线程直到入口 future 完成并返回其输出。
+    /// 入口 future 生成的普通任务和 timer 仍由给定运行时执行；入口 future 也可以调用
+    /// [`spawn_local`]，把额外的 `!Send` future 放到当前 `LocalSet`。
     ///
-    /// This method should not be called from an asynchronous context.
+    /// 该方法不应在异步任务上下文中调用，因为它会同步阻塞并嵌套驱动运行时。
     ///
-    /// # Panics
+    /// # 何时 panic
     ///
-    /// This function panics if the executor is at capacity, if the provided
-    /// future panics, or if called within an asynchronous execution context.
+    /// 如果执行器容量已满、入口 future panic，或者该方法在异步执行上下文中被调用，会 panic。
     ///
-    /// # Notes
+    /// # 说明
     ///
-    /// Since this function internally calls [`Runtime::block_on`], and drives
-    /// futures in the local task set inside that call to `block_on`, the local
-    /// futures may not use [in-place blocking]. If a blocking call needs to be
-    /// issued from a local task, the [`spawn_blocking`] API may be used instead.
+    /// 因为该方法在内部调用 [`Runtime::block_on`]，并在这个 `block_on` 调用中驱动本地任务，
+    /// 本地任务不能使用 [in-place blocking]。如果本地任务需要执行阻塞操作，应使用
+    /// [`spawn_blocking`] 把阻塞工作移到阻塞线程池。
     ///
-    /// For example, this will panic:
+    /// 下面的写法会 panic：
     /// ```should_panic,ignore-wasm
     /// use tokio::runtime::Runtime;
     /// use tokio::task;
@@ -641,7 +651,7 @@ impl LocalSet {
     ///     join.await.unwrap();
     /// })
     /// ```
-    /// This, however, will not panic:
+    /// 下面的写法不会 panic：
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
     /// # {
@@ -676,21 +686,19 @@ impl LocalSet {
         rt.block_on(self.run_until(future))
     }
 
-    /// Runs a future to completion on the local set, returning its output.
+    /// 在本地任务集合上把一个 future 驱动到完成，并返回它的输出。
     ///
-    /// This returns a future that runs the given future with a local set,
-    /// allowing it to call [`spawn_local`] to spawn additional `!Send` futures.
-    /// Any local futures spawned on the local set will be driven in the
-    /// background until the future passed to `run_until` completes. When the future
-    /// passed to `run_until` finishes, any local futures which have not completed
-    /// will remain on the local set, and will be driven on subsequent calls to
-    /// `run_until` or when [awaiting the local set] itself.
+    /// 该方法返回的 future 会在轮询入口 future 的同时驱动本地队列。入口 future 可以通过
+    /// [`spawn_local`] 继续生成 `!Send` 任务；这些本地任务会在后台推进，直到传给
+    /// `run_until` 的入口 future 完成。当入口 future 完成时，尚未完成的本地任务会保留在
+    /// `LocalSet` 中，并在后续 `run_until`、`block_on` 或 [等待本地集合] 时继续运行。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe when `future` is cancel safe.
+    /// 当传入的 `future` 自身取消安全时，该方法也是取消安全的。取消 `run_until` 只会停止当前
+    /// 入口 future 的驱动，不会丢弃已经生成在 `LocalSet` 中的本地任务。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```rust
     /// use tokio::task;
@@ -740,36 +748,35 @@ impl LocalSet {
     {
         let handle = self.context.spawn(future, meta);
 
-        // Because a task was spawned from *outside* the `LocalSet`, wake the
-        // `LocalSet` future to execute the new task, if it hasn't been woken.
+        // 任务是从 `LocalSet` 的外部入口生成的；如果驱动 `LocalSet` 的 future
+        // 尚未被唤醒，需要主动唤醒它来处理新任务。
         //
-        // Spawning via the free fn `spawn` does not require this, as it can
-        // only be called from *within* a future executing on the `LocalSet` —
-        // in that case, the `LocalSet` must already be awake.
+        // 自由函数 `spawn_local` 的生成路径只能发生在 `LocalSet` 正在运行的 future 内，
+        // 那种情况下集合已经处于唤醒/轮询路径中，不需要额外唤醒。
         self.context.shared.waker.wake();
         handle
     }
 
-    /// Ticks the scheduler, returning whether the local future needs to be
-    /// notified again.
+    /// 推进一次本地调度器。
+    ///
+    /// 返回值表示驱动 `LocalSet` 的外层 future 是否需要立即再次被唤醒。返回 `true`
+    /// 说明本轮达到轮询上限后队列仍可能有任务；返回 `false` 说明当前已没有已通知任务，
+    /// 可以等待后续唤醒。
     fn tick(&self) -> bool {
         for _ in 0..MAX_TASKS_PER_TICK {
-            // Make sure we didn't hit an unhandled panic
+            // 每次取任务前都检查未处理 panic，避免关闭策略已经触发后继续轮询其它本地任务。
             assert!(!self.context.unhandled_panic.get(), "a spawned task panicked and the LocalSet is configured to shutdown on unhandled panic");
 
             match self.next_task() {
-                // Run the task
+                // 在协作式预算内运行任务，避免单个本地任务长时间占用当前线程。
                 //
-                // Safety: As spawned tasks are `!Send`, `run_unchecked` must be
-                // used. We are responsible for maintaining the invariant that
-                // `run_unchecked` is only called on threads that spawned the
-                // task initially. Because `LocalSet` itself is `!Send`, and
-                // `spawn_local` spawns into the `LocalSet` on the current
-                // thread, the invariant is maintained.
+                // Safety: 本地任务可能是 `!Send`，因此必须使用 `run_unchecked`。
+                // 这里的安全性依赖两个不变量：`LocalSet` 本身不能跨线程移动，
+                // 且 `spawn_local` 只会把任务绑定到当前线程拥有的 `LocalSet`。
+                // 所以任务总是在最初生成它的线程上被轮询。
                 Some(task) => crate::task::coop::budget(|| task.run()),
-                // We have fully drained the queue of notified tasks, so the
-                // local future doesn't need to be notified again — it can wait
-                // until something else wakes a task in the local set.
+                // 已通知任务队列已经排空；外层 future 可以保持 Pending，直到后续任务或远程队列
+                // 再次唤醒该 `LocalSet`。
                 None => return false,
             }
         }
@@ -801,18 +808,16 @@ impl LocalSet {
         };
 
         task.map(|task| unsafe {
-            // Safety: because the `LocalSet` itself is `!Send`, we know we are
-            // on the same thread if we have access to the `LocalSet`, and can
-            // therefore access the local run queue.
+            // Safety: 能访问 `&LocalSet` 说明当前仍在拥有线程，因为 `LocalSet` 是 `!Send`。
+            // `assert_owner` 会把通用通知任务收窄成本地通知任务，并校验它确实属于本集合。
             self.context.shared.local_state.assert_owner(task)
         })
     }
 
     fn pop_local(&self) -> Option<task::Notified<Arc<Shared>>> {
         unsafe {
-            // Safety: because the `LocalSet` itself is `!Send`, we know we are
-            // on the same thread if we have access to the `LocalSet`, and can
-            // therefore access the local run queue.
+            // Safety: `LocalSet` 是 `!Send`，因此通过 `&self` 访问本地队列时仍在拥有线程。
+            // 本地队列没有锁保护，必须保持这一线程归属不变量。
             self.context.shared.local_state.task_pop_front()
         }
     }
@@ -824,8 +829,10 @@ impl LocalSet {
         })
     }
 
-    /// This method is like `with`, but it just calls `f` without setting the thread-local if that
-    /// fails.
+    /// 在可访问 TLS 时按 `with` 的方式安装上下文；如果 TLS 已在销毁阶段，则直接执行闭包。
+    ///
+    /// 这个路径主要服务于 `Drop`：线程退出时 TLS 可能已经不可访问，但 `LocalSet` 仍需要完成
+    /// 关闭清理，不能因为安装上下文失败而跳过任务释放。
     fn with_if_possible<T>(&self, f: impl FnOnce() -> T) -> T {
         let mut f = Some(f);
 
@@ -840,9 +847,11 @@ impl LocalSet {
         }
     }
 
-    /// Returns the [`Id`] of the current [`LocalSet`] runtime.
+    /// 返回当前 [`LocalSet`] 的运行时 [`Id`]。
     ///
-    /// # Examples
+    /// 该 ID 来自本地任务集合的 owned-task 容器，可用于诊断不同本地集合生成的任务归属。
+    ///
+    /// # 示例
     ///
     /// ```rust
     /// use tokio::task;
@@ -862,42 +871,35 @@ impl LocalSet {
 
 cfg_unstable! {
     impl LocalSet {
-        /// Configure how the `LocalSet` responds to an unhandled panic on a
-        /// spawned task.
+        /// 配置 `LocalSet` 如何响应本地任务中的未处理 panic。
         ///
-        /// By default, an unhandled panic (i.e. a panic not caught by
-        /// [`std::panic::catch_unwind`]) has no impact on the `LocalSet`'s
-        /// execution. The panic is error value is forwarded to the task's
-        /// [`JoinHandle`] and all other spawned tasks continue running.
+        /// 默认情况下，未处理 panic（即没有被 [`std::panic::catch_unwind`] 捕获的 panic）
+        /// 不会影响 `LocalSet` 的继续执行。panic 会作为错误传递给对应任务的
+        /// [`JoinHandle`]，其它已经生成的本地任务继续运行。
         ///
-        /// The `unhandled_panic` option enables configuring this behavior.
+        /// `unhandled_panic` 选项允许把该策略改成遇到 panic 后立即关闭本地集合。
         ///
-        /// * `UnhandledPanic::Ignore` is the default behavior. Panics on
-        ///   spawned tasks have no impact on the `LocalSet`'s execution.
-        /// * `UnhandledPanic::ShutdownRuntime` will force the `LocalSet` to
-        ///   shutdown immediately when a spawned task panics even if that
-        ///   task's `JoinHandle` has not been dropped. All other spawned tasks
-        ///   will immediately terminate and further calls to
-        ///   [`LocalSet::block_on`] and [`LocalSet::run_until`] will panic.
+        /// - `UnhandledPanic::Ignore` 是默认行为：本地任务 panic 不会影响 `LocalSet`
+        ///   的调度，panic 只体现在该任务的 `JoinHandle` 上。
+        /// - `UnhandledPanic::ShutdownRuntime` 会在任一本地任务 panic 时立即关闭
+        ///   `LocalSet`，即使该任务的 `JoinHandle` 尚未被丢弃。其它本地任务会被终止，
+        ///   后续调用 [`LocalSet::block_on`] 或 [`LocalSet::run_until`] 会 panic。
         ///
-        /// # Panics
+        /// # 何时 panic
         ///
-        /// This method panics if called after the `LocalSet` has started
-        /// running.
+        /// 如果在 `LocalSet` 已经开始运行后再调用该方法，会 panic。此时共享状态可能已经被
+        /// 任务持有，不能再通过可变引用独占地修改策略。
         ///
-        /// # Unstable
+        /// # 不稳定状态
         ///
-        /// This option is currently unstable and its implementation is
-        /// incomplete. The API may change or be removed in the future. See
-        /// tokio-rs/tokio#4516 for more details.
+        /// 该选项目前是不稳定 API，且实现尚未完成。未来版本可能修改或移除该 API。
+        /// 详细背景见 tokio-rs/tokio#4516。
         ///
-        /// # Examples
+        /// # 示例
         ///
-        /// The following demonstrates a `LocalSet` configured to shutdown on
-        /// panic. The first spawned task panics and results in the `LocalSet`
-        /// shutting down. The second spawned task never has a chance to
-        /// execute. The call to `run_until` will panic due to the runtime being
-        /// forcibly shutdown.
+        /// 下面展示一个配置为遇到 panic 后关闭的 `LocalSet`。第一个任务 panic 后会触发
+        /// 集合关闭；第二个任务不会获得继续执行的机会。由于运行时被强制关闭，
+        /// `run_until` 的调用也会 panic。
         ///
         /// ```should_panic
         /// use tokio::runtime::UnhandledPanic;
@@ -909,10 +911,10 @@ cfg_unstable! {
         ///     .run_until(async {
         ///         tokio::task::spawn_local(async { panic!("boom"); });
         ///         tokio::task::spawn_local(async {
-        ///             // This task never completes
+        ///             // 这个任务不会完成。
         ///         });
         ///
-        ///         // Do some work, but `run_until` will panic before it completes
+        ///         // 执行一些工作，但 `run_until` 会在完成前 panic。
         /// # loop { tokio::task::yield_now().await; }
         ///     })
         ///     .await;
@@ -921,7 +923,7 @@ cfg_unstable! {
         ///
         /// [`JoinHandle`]: struct@crate::task::JoinHandle
         pub fn unhandled_panic(&mut self, behavior: crate::runtime::UnhandledPanic) -> &mut Self {
-            // TODO: This should be set as a builder
+            // TODO: 这里最终应改成 builder 配置项，以便在 `LocalSet` 启动前完成设置。
             Rc::get_mut(&mut self.context)
                 .and_then(|ctx| Arc::get_mut(&mut ctx.shared))
                 .expect("Unhandled Panic behavior modified after starting LocalSet")
@@ -943,24 +945,23 @@ impl Future for LocalSet {
     fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
         let _no_blocking = crate::runtime::context::disallow_block_in_place();
 
-        // Register the waker before starting to work
+        // 开始调度前先注册外层 waker，避免本轮轮询期间产生的新通知丢失唤醒。
         self.context.shared.waker.register_by_ref(cx.waker());
 
         if self.with(|| self.tick()) {
-            // If `tick` returns true, we need to notify the local future again:
-            // there are still tasks remaining in the run queue.
+            // `tick` 返回 `true` 表示本轮达到轮询上限后可能仍有已通知任务。
+            // 主动重新唤醒外层 future，继续分批推进本地队列。
             cx.waker().wake_by_ref();
             Poll::Pending
 
-        // Safety: called from the thread that owns `LocalSet`. Because
-        // `LocalSet` is `!Send`, this is safe.
+        // Safety: `poll` 持有 `Pin<&mut LocalSet>`，而 `LocalSet` 是 `!Send`，
+        // 因此该调用仍发生在拥有线程上，可以读取本地任务集合状态。
         } else if unsafe { self.context.shared.local_state.owned_is_empty() } {
-            // If the scheduler has no remaining futures, we're done!
+            // 没有已通知任务且 owned 集合为空，说明本地执行器已经没有剩余任务。
             Poll::Ready(())
         } else {
-            // There are still futures in the local set, but we've polled all the
-            // futures in the run queue. Therefore, we can just return Pending
-            // since the remaining futures will be woken from somewhere else.
+            // 集合中仍有任务，但当前已通知队列已经耗尽。剩余任务会在 I/O、timer
+            // 或其它同步原语再次唤醒时重新入队，所以这里保持 Pending。
             Poll::Pending
         }
     }
@@ -977,44 +978,35 @@ impl Drop for LocalSet {
         self.with_if_possible(|| {
             let _no_blocking = crate::runtime::context::disallow_block_in_place();
 
-            // Shut down all tasks in the LocalOwnedTasks and close it to
-            // prevent new tasks from ever being added.
+            // 关闭 owned-task 集合并对其中所有任务发起 shutdown，阻止新的本地任务继续绑定。
             unsafe {
-                // Safety: called from the thread that owns `LocalSet`
+                // Safety: `Drop` 发生在拥有 `LocalSet` 的线程上，见下面访问本地队列的说明。
                 self.context.shared.local_state.close_and_shutdown_all();
             }
 
-            // We already called shutdown on all tasks above, so there is no
-            // need to call shutdown.
+            // 上面已经对所有 owned 任务调用 shutdown，后续只需要丢弃队列中的通知句柄。
 
-            // Safety: note that this *intentionally* bypasses the unsafe
-            // `Shared::local_queue()` method. This is in order to avoid the
-            // debug assertion that we are on the thread that owns the
-            // `LocalSet`, because on some systems (e.g. at least some macOS
-            // versions), attempting to get the current thread ID can panic due
-            // to the thread's local data that stores the thread ID being
-            // dropped *before* the `LocalSet`.
+            // Safety: 这里有意绕过需要读取当前线程 ID 的访问路径。某些平台上
+            // （例如部分 macOS 版本），保存线程 ID 的 TLS 可能早于 `LocalSet`
+            // 被销毁，此时尝试获取当前线程 ID 会 panic。
             //
-            // Despite avoiding the assertion here, it is safe for us to access
-            // the local queue in `Drop`, because the `LocalSet` itself is
-            // `!Send`, so we can reasonably guarantee that it will not be
-            // `Drop`ped from another thread.
+            // 即使跳过调试断言，`Drop` 中访问本地队列仍然安全：`LocalSet` 本身是
+            // `!Send`，不会被移动到其它线程后再丢弃；因此本地队列的拥有线程不变量仍成立。
             let local_queue = unsafe {
-                // Safety: called from the thread that owns `LocalSet`
+                // Safety: 同上，当前仍是拥有 `LocalSet` 的线程。
                 self.context.shared.local_state.take_local_queue()
             };
             for task in local_queue {
                 drop(task);
             }
 
-            // Take the queue from the Shared object to prevent pushing
-            // notifications to it in the future.
+            // 取走远程队列的 `Option`，让后续远程调度发现集合已丢弃并停止推入通知。
             let queue = self.context.shared.queue.lock().take().unwrap();
             for task in queue {
                 drop(task);
             }
 
-            // Safety: called from the thread that owns `LocalSet`
+            // Safety: 关闭和清空队列后，拥有线程可以检查 owned 集合是否已经为空。
             assert!(unsafe { self.context.shared.local_state.owned_is_empty() });
         });
     }
@@ -1032,7 +1024,8 @@ impl Context {
         let id = crate::runtime::task::Id::next();
         let future = crate::util::trace::task(future, "local", meta, id.as_u64());
 
-        // Safety: called from the thread that owns the `LocalSet`
+        // Safety: `Context::spawn` 只在 `LocalSet` 的拥有线程上绑定本地任务。
+        // `assert_called_from_owner_thread` 会在调试模式下验证线程归属。
         let (handle, notified) = {
             self.shared.local_state.assert_called_from_owner_thread();
             self.shared.local_state.owned.bind(
@@ -1074,8 +1067,7 @@ impl<T: Future> Future for RunUntil<'_, T> {
             }
 
             if me.local_set.tick() {
-                // If `tick` returns `true`, we need to notify the local future again:
-                // there are still tasks remaining in the run queue.
+                // `tick` 返回 `true` 表示已通知队列尚未完全消化，需要再次唤醒入口 future。
                 cx.waker().wake_by_ref();
             }
 
@@ -1085,38 +1077,38 @@ impl<T: Future> Future for RunUntil<'_, T> {
 }
 
 impl Shared {
-    /// Schedule the provided task on the scheduler.
+    /// 将已通知任务安排到本地调度器。
+    ///
+    /// 如果调用发生在拥有线程且当前 `LocalSet` 正在被轮询，任务可以直接进入本地队列。
+    /// 如果调用发生在拥有线程但集合没有处于 poll 调用栈中，需要入本地队列后唤醒外层 future。
+    /// 其它线程只能写入受互斥锁保护的远程队列，再唤醒拥有线程来处理。
     fn schedule(&self, task: task::Notified<Arc<Self>>) {
         CURRENT.with(|localdata| {
             match localdata.ctx.get() {
-                // If the current `LocalSet` is being polled, we don't need to wake it.
-                // When we `enter` it, then the value `wake_on_schedule` is set to be true.
-                // In this case it is not being polled, so we need to wake it.
+                // 当前 `LocalSet` 正在 poll 调用栈中时，可以直接压入本地队列，不需要额外唤醒。
+                // 显式 `enter` 只安装上下文但不代表正在 poll，此时 `wake_on_schedule` 为 true，
+                // 会走后续分支并唤醒外层 future。
                 Some(cx) if cx.shared.ptr_eq(self) && !localdata.wake_on_schedule.get() => unsafe {
-                    // Safety: if the current `LocalSet` context points to this
-                    // `LocalSet`, then we are on the thread that owns it.
+                    // Safety: 当前 TLS 上下文指向这个 `LocalSet`，且它正在被轮询，
+                    // 因此当前线程就是拥有线程，可以直接访问本地队列。
                     cx.shared.local_state.task_push_back(task);
                 },
 
-                // We are on the thread that owns the `LocalSet`, so we can
-                // wake to the local queue.
+                // 当前线程是拥有线程，但 `LocalSet` 不在 poll 调用栈中；
+                // 任务可以入本地队列，同时必须唤醒外层 future 来重新驱动。
                 _ if context::thread_id().ok() == Some(self.local_state.owner) => {
                     unsafe {
-                        // Safety: we just checked that the thread ID matches
-                        // the localset's owner, so this is safe.
+                        // Safety: 已比较当前线程 ID 与 `LocalSet` owner，可以访问本地队列。
                         self.local_state.task_push_back(task);
                     }
-                    // We still have to wake the `LocalSet`, because it isn't
-                    // currently being polled.
+                    // 集合当前没有被 poll，入队后必须触发外层 waker。
                     self.waker.wake();
                 }
 
-                // We are *not* on the thread that owns the `LocalSet`, so we
-                // have to wake to the remote queue.
+                // 当前线程不是拥有线程，只能把通知放入远程队列，不能触碰本地队列。
                 _ => {
-                    // First, check whether the queue is still there (if not, the
-                    // LocalSet is dropped). Then push to it if so, and if not,
-                    // do nothing.
+                    // 先检查远程队列是否仍存在；`None` 表示 `LocalSet` 正在或已经丢弃。
+                    // 若集合仍存活，推入远程队列后唤醒拥有线程。
                     let mut lock = self.queue.lock();
 
                     if let Some(queue) = lock.as_mut() {
@@ -1134,13 +1126,14 @@ impl Shared {
     }
 }
 
-// This is safe because (and only because) we *pinky pwomise* to never touch the
-// local run queue except from the thread that owns the `LocalSet`.
+// Safety: `Shared` 可以被远程线程持有，用来把通知推入远程队列；但远程线程不能直接访问
+// `local_state.local_queue`。所有本地队列操作都集中在 `LocalState` 的 unsafe 方法中，
+// 并要求调用方证明当前线程就是 `LocalSet` 的 owner。
 unsafe impl Sync for Shared {}
 
 impl task::Schedule for Arc<Shared> {
     fn release(&self, task: &Task<Self>) -> Option<Task<Self>> {
-        // Safety, this is always called from the thread that owns `LocalSet`
+        // Safety: 本地任务释放只会在拥有 `LocalSet` 的线程上执行，能够安全访问 owned 集合。
         unsafe { self.local_state.task_remove(task) }
     }
 
@@ -1148,7 +1141,7 @@ impl task::Schedule for Arc<Shared> {
         Shared::schedule(self, task);
     }
 
-    // localset does not currently support task hooks
+    // `LocalSet` 当前不支持 task hook；本地任务的诊断 hook 不在此调度器中触发。
     fn hooks(&self) -> TaskHarnessScheduleHooks {
         TaskHarnessScheduleHooks {
             task_terminate_callback: None,
@@ -1161,16 +1154,15 @@ impl task::Schedule for Arc<Shared> {
 
             match self.unhandled_panic {
                 UnhandledPanic::Ignore => {
-                    // Do nothing
+                    // 保持默认行为：panic 只返回到对应 `JoinHandle`，不影响集合中其它任务。
                 }
                 UnhandledPanic::ShutdownRuntime => {
-                    // This hook is only called from within the runtime, so
-                    // `CURRENT` should match with `&self`, i.e. there is no
-                    // opportunity for a nested scheduler to be called.
+                    // 该 hook 只会从运行时内部调用，`CURRENT` 应指向同一个 `Shared`。
+                    // 这里不会穿过嵌套调度器边界，因此可以直接标记上下文并关闭所有本地任务。
                     CURRENT.with(|LocalData { ctx, .. }| match ctx.get() {
                         Some(cx) if Arc::ptr_eq(self, &cx.shared) => {
                             cx.unhandled_panic.set(true);
-                            // Safety: this is always called from the thread that owns `LocalSet`
+                            // Safety: panic hook 在拥有 `LocalSet` 的线程上执行，可以关闭 owned 集合。
                             unsafe { cx.shared.local_state.close_and_shutdown_all(); }
                         }
                         _ => unreachable!("runtime core not set in CURRENT thread-local"),
@@ -1184,11 +1176,10 @@ impl task::Schedule for Arc<Shared> {
 impl LocalState {
     /// # Safety
     ///
-    /// This method must only be called from the thread who
-    /// has the same [`ThreadId`] as [`Self::owner`].
+    /// 调用方必须保证当前线程的 [`ThreadId`] 与 [`Self::owner`] 相同。
+    /// 该方法直接访问未加锁的本地运行队列，错误线程调用会破坏 `!Send` future 的线程归属。
     unsafe fn task_pop_front(&self) -> Option<task::Notified<Arc<Shared>>> {
-        // The caller ensures it is called from the same thread that owns
-        // the LocalSet.
+        // 调用方已经证明当前线程拥有 `LocalSet`；这里再进行调试断言，帮助捕获误用。
         self.assert_called_from_owner_thread();
 
         self.local_queue
@@ -1197,11 +1188,10 @@ impl LocalState {
 
     /// # Safety
     ///
-    /// This method must only be called from the thread who
-    /// has the same [`ThreadId`] as [`Self::owner`].
+    /// 调用方必须保证当前线程的 [`ThreadId`] 与 [`Self::owner`] 相同。
+    /// 任务入队会把 `!Send` future 暴露给后续本地轮询，不能从远程线程直接写入。
     unsafe fn task_push_back(&self, task: task::Notified<Arc<Shared>>) {
-        // The caller ensures it is called from the same thread that owns
-        // the LocalSet.
+        // 调用方已经证明当前线程拥有 `LocalSet`；这里再进行调试断言，帮助捕获误用。
         self.assert_called_from_owner_thread();
 
         self.local_queue
@@ -1210,11 +1200,10 @@ impl LocalState {
 
     /// # Safety
     ///
-    /// This method must only be called from the thread who
-    /// has the same [`ThreadId`] as [`Self::owner`].
+    /// 调用方必须保证当前线程的 [`ThreadId`] 与 [`Self::owner`] 相同。
+    /// 该方法会整体取走本地队列，只能在关闭路径中使用，避免与正常调度并发访问。
     unsafe fn take_local_queue(&self) -> VecDeque<task::Notified<Arc<Shared>>> {
-        // The caller ensures it is called from the same thread that owns
-        // the LocalSet.
+        // 调用方已经证明当前线程拥有 `LocalSet`；这里再进行调试断言，帮助捕获误用。
         self.assert_called_from_owner_thread();
 
         self.local_queue
@@ -1222,17 +1211,17 @@ impl LocalState {
     }
 
     unsafe fn task_remove(&self, task: &Task<Arc<Shared>>) -> Option<Task<Arc<Shared>>> {
-        // The caller ensures it is called from the same thread that owns
-        // the LocalSet.
+        // 调用方已经证明当前线程拥有 `LocalSet`；移除 owned 任务时不会与远程线程并发访问。
         self.assert_called_from_owner_thread();
 
         self.owned.remove(task)
     }
 
-    /// Returns true if the `LocalSet` does not have any spawned tasks
+    /// 返回 `LocalSet` 是否没有剩余已生成任务。
+    ///
+    /// 该检查读取 owned-task 集合，必须在拥有线程上执行，避免与本地任务释放路径重叠。
     unsafe fn owned_is_empty(&self) -> bool {
-        // The caller ensures it is called from the same thread that owns
-        // the LocalSet.
+        // 调用方已经证明当前线程拥有 `LocalSet`；这里再进行调试断言，帮助捕获误用。
         self.assert_called_from_owner_thread();
 
         self.owned.is_empty()
@@ -1242,16 +1231,14 @@ impl LocalState {
         &self,
         task: task::Notified<Arc<Shared>>,
     ) -> task::LocalNotified<Arc<Shared>> {
-        // The caller ensures it is called from the same thread that owns
-        // the LocalSet.
+        // 调用方已经证明当前线程拥有 `LocalSet`；随后把通知任务收窄为本地任务句柄。
         self.assert_called_from_owner_thread();
 
         self.owned.assert_owner(task)
     }
 
     unsafe fn close_and_shutdown_all(&self) {
-        // The caller ensures it is called from the same thread that owns
-        // the LocalSet.
+        // 调用方已经证明当前线程拥有 `LocalSet`；关闭 owned 集合会触发本地任务取消/析构。
         self.assert_called_from_owner_thread();
 
         self.owned.close_and_shutdown_all();
@@ -1259,13 +1246,13 @@ impl LocalState {
 
     #[track_caller]
     fn assert_called_from_owner_thread(&self) {
-        // FreeBSD has some weirdness around thread-local destruction.
-        // TODO: remove this hack when thread id is cleaned up
+        // FreeBSD/OpenBSD 在线程局部数据销毁阶段存在差异；此处保持平台例外，避免在
+        // TLS 已不可用时为了调试断言而触发 panic。
+        // TODO: 线程 ID 清理路径统一后移除这个平台特殊处理。
         #[cfg(not(any(target_os = "openbsd", target_os = "freebsd")))]
         debug_assert!(
-            // if we couldn't get the thread ID because we're dropping the local
-            // data, skip the assertion --- the `Drop` impl is not going to be
-            // called from another thread, because `LocalSet` is `!Send`
+            // 如果正在线程退出阶段丢弃本地数据，获取线程 ID 可能失败；这种情况下跳过断言。
+            // `LocalSet` 是 `!Send`，它的 `Drop` 不会跑到其它线程上。
             context::thread_id()
                 .map(|id| id == self.owner)
                 .unwrap_or(true),
@@ -1274,19 +1261,18 @@ impl LocalState {
     }
 }
 
-// This is `Send` because it is stored in `Shared`. It is up to the caller to
-// ensure they are on the same thread that owns the `LocalSet`.
+// Safety: `LocalState` 存放在可跨线程持有的 `Shared` 中，因此类型层面需要 `Send`。
+// 实际访问受 unsafe 方法前置条件约束：调用方必须证明当前线程就是 `LocalSet` owner。
 unsafe impl Send for LocalState {}
 
 #[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
 
-    // Does a `LocalSet` running on a current-thread runtime...basically work?
+    // 验证 `LocalSet` 在当前线程运行时上的基本轮询路径。
     //
-    // This duplicates a test in `tests/task_local_set.rs`, but because this is
-    // a lib test, it will run under Miri, so this is necessary to catch stacked
-    // borrows violations in the `LocalSet` implementation.
+    // 该用例与 `tests/task_local_set.rs` 中的测试有重叠，但库内测试会在 Miri 下运行，
+    // 可以捕获 `LocalSet` 实现中违反 stacked borrows 模型的访问。
     #[test]
     fn local_current_thread_scheduler() {
         let f = async {
@@ -1302,13 +1288,10 @@ mod tests {
             .block_on(f)
     }
 
-    // Tests that when a task on a `LocalSet` is woken by an io driver on the
-    // same thread, the task is woken to the localset's local queue rather than
-    // its remote queue.
+    // 验证同一线程上的 I/O driver 唤醒 `LocalSet` 任务时，通知进入本地队列而不是远程队列。
     //
-    // This test has to be defined in the `local.rs` file as a lib test, rather
-    // than in `tests/`, because it makes assertions about the local set's
-    // internal state.
+    // 该测试需要断言 `LocalSet` 的内部队列状态，因此必须放在 `local.rs` 的库内测试中，
+    // 不能只放到外部 `tests/` 目录。
     #[test]
     fn wakes_to_local_queue() {
         use super::*;
@@ -1329,7 +1312,7 @@ mod tests {
                 task.await.unwrap();
             }));
 
-            // poll the run until future once
+            // 先轮询一次 `run_until` future，让本地任务完成注册并等待通知。
             std::future::poll_fn(|cx| {
                 let _ = run_until.as_mut().poll(cx);
                 Poll::Ready(())
@@ -1338,8 +1321,7 @@ mod tests {
 
             notify.notify_one();
             let task = unsafe { local.context.shared.local_state.task_pop_front() };
-            // TODO(eliza): it would be nice to be able to assert that this is
-            // the local task.
+            // TODO(eliza): 后续如果有合适的内部观测点，可以进一步断言这就是被唤醒的本地任务。
             assert!(
                 task.is_some(),
                 "task should have been notified to the LocalSet's local queue"

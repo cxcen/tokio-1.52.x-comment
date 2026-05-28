@@ -1,4 +1,4 @@
-//! Snapshots of runtime state.
+//! Runtime 状态快照。
 //!
 //! See [`Handle::dump`][crate::runtime::Handle::dump].
 
@@ -7,7 +7,12 @@ use std::{fmt, future::Future, path::Path};
 
 pub use crate::runtime::task::trace::{trace_with, Root, TraceMeta};
 
-/// A snapshot of a runtime's state.
+/// 一个 runtime 状态快照。
+///
+/// # 内容
+///
+/// 目前快照只暴露 task 列表。每个 task 保存的是 dump 发生时最近一次
+/// poll 的 trace，而不是之后持续更新的实时视图。
 ///
 /// See [`Handle::dump`][crate::runtime::Handle::dump].
 #[derive(Debug)]
@@ -15,7 +20,9 @@ pub struct Dump {
     tasks: Tasks,
 }
 
-/// Snapshots of tasks.
+/// task 快照集合。
+///
+/// `Tasks` 保持 dump 时收集到的顺序，并通过迭代器只读暴露给调用者。
 ///
 /// See [`Handle::dump`][crate::runtime::Handle::dump].
 #[derive(Debug)]
@@ -23,7 +30,12 @@ pub struct Tasks {
     tasks: Vec<Task>,
 }
 
-/// A snapshot of a task.
+/// 单个 task 的快照。
+///
+/// # 不变量
+///
+/// - `id` 只保证在本次 dump 采样时能区分 task。
+/// - `trace` 是采样得到的执行轨迹，不持有 task 本体。
 ///
 /// See [`Handle::dump`][crate::runtime::Handle::dump].
 #[derive(Debug)]
@@ -32,14 +44,16 @@ pub struct Task {
     trace: Trace,
 }
 
-/// Represents an address that should not be dereferenced.
+/// 表示一个不应被解引用的地址。
 ///
-/// This type exists to get the auto traits correct, the public API
-/// uses raw pointers to make life easier for users.
+/// # 目的
+///
+/// 公开 API 返回 raw pointer 以贴近 backtrace 生态；内部用 `Address`
+/// 包一层，只是为了明确 auto trait 行为。
 #[derive(Copy, Clone, Debug)]
 struct Address(*mut std::ffi::c_void);
 
-// Safe since Address should not be dereferenced
+// Safety: `Address` 只作为不透明地址值传递，Tokio 不会通过它解引用内存。
 unsafe impl Send for Address {}
 unsafe impl Sync for Address {}
 
@@ -57,6 +71,7 @@ pub struct BacktraceSymbol {
 }
 
 impl BacktraceSymbol {
+    /// 从 `backtrace` crate 的 symbol 拷贝出公开 API 需要的稳定字段。
     pub(crate) fn from_backtrace_symbol(sym: &backtrace::BacktraceSymbol) -> Self {
         let name = sym.name();
         Self {
@@ -116,6 +131,10 @@ pub struct BacktraceFrame {
 }
 
 impl BacktraceFrame {
+    /// 将已解析的 `backtrace::BacktraceFrame` 转换为 Tokio 自己的快照类型。
+    ///
+    /// 这里会复制 frame 内的 symbol 数据，调用者随后不需要继续持有原始
+    /// `backtrace` 对象。
     pub(crate) fn from_resolved_backtrace_frame(frame: &backtrace::BacktraceFrame) -> Self {
         Self {
             ip: Address(frame.ip()),
@@ -285,6 +304,10 @@ impl Trace {
 }
 
 impl Dump {
+    /// 用采样得到的 task 列表构造 runtime dump。
+    ///
+    /// 调度器在收集完成后调用该函数；此处只负责包装数据，不再触碰 runtime
+    /// 内部队列或 task 状态。
     pub(crate) fn new(tasks: Vec<Task>) -> Self {
         Self {
             tasks: Tasks { tasks },
@@ -305,6 +328,10 @@ impl Tasks {
 }
 
 impl Task {
+    /// 构造单个 task 的 dump 快照。
+    ///
+    /// `trace` 已经由调度器的 taskdump 路径捕获完成，`Task` 只负责把它
+    /// 转换为公开的 `Trace` 包装类型。
     pub(crate) fn new(id: Id, trace: super::task::trace::Trace) -> Self {
         Self {
             id,

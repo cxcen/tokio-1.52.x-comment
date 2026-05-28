@@ -3,52 +3,44 @@ use std::ops::DerefMut;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-/// Seek bytes asynchronously.
+/// 异步调整流的位置。
 ///
-/// This trait is analogous to the [`std::io::Seek`] trait, but integrates
-/// with the asynchronous task system. In particular, the `start_seek`
-/// method, unlike [`Seek::seek`], will not block the calling thread.
+/// 该特征类似 [`std::io::Seek`]，但与异步任务系统集成。
+/// 与可能阻塞调用线程的 [`Seek::seek`] 不同，`start_seek` 只提交 seek 请求；
+/// 真实完成状态由后续 `poll_complete` 观察。
 ///
-/// Utilities for working with `AsyncSeek` values are provided by
-/// [`AsyncSeekExt`].
+/// 操作 `AsyncSeek` 值的便捷方法由 [`AsyncSeekExt`] 提供。
 ///
 /// [`std::io::Seek`]: std::io::Seek
 /// [`Seek::seek`]: std::io::Seek::seek()
 /// [`AsyncSeekExt`]: crate::io::AsyncSeekExt
 pub trait AsyncSeek {
-    /// Attempts to seek to an offset, in bytes, in a stream.
+    /// 尝试把流定位到指定字节偏移。
     ///
-    /// A seek beyond the end of a stream is allowed, but behavior is defined
-    /// by the implementation.
+    /// 允许 seek 到流末尾之后的位置，但具体语义由实现决定。
     ///
-    /// If this function returns successfully, then the job has been submitted.
-    /// To find out when it completes, call `poll_complete`.
+    /// 如果该函数成功返回，表示 seek 任务已经提交。要判断它何时完成，应继续调用
+    /// `poll_complete`。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This function can return [`io::ErrorKind::Other`] in case there is
-    /// another seek in progress. To avoid this, it is advisable that any call
-    /// to `start_seek` is preceded by a call to `poll_complete` to ensure all
-    /// pending seeks have completed.
+    /// 如果已经有另一个 seek 正在进行，该函数可以返回 [`io::ErrorKind::Other`]。
+    /// 为避免该错误，建议每次调用 `start_seek` 之前都先调用 `poll_complete`，
+    /// 确认之前提交的 seek 已经完成。
     fn start_seek(self: Pin<&mut Self>, position: SeekFrom) -> io::Result<()>;
 
-    /// Waits for a seek operation to complete.
+    /// 等待 seek 操作完成。
     ///
-    /// If the seek operation completed successfully, this method returns the
-    /// new position from the start of the stream. That position can be used
-    /// later with [`SeekFrom::Start`].
+    /// 如果 seek 操作成功完成，该方法返回从流起始位置计算的新位置。
+    /// 该位置之后可用于 [`SeekFrom::Start`]。
     ///
-    /// The position returned by calling this method can only be relied on right
-    /// after `start_seek`. If you have changed the position by e.g. reading or
-    /// writing since calling `start_seek`, then it is unspecified whether the
-    /// returned position takes that position change into account. Similarly, if
-    /// `start_seek` has never been called, then it is unspecified whether
-    /// `poll_complete` returns the actual position or some other placeholder
-    /// value (such as 0).
+    /// 该返回位置只应在紧接 `start_seek` 之后信任。如果调用 `start_seek` 后又通过读写等操作
+    /// 改变了当前位置，则返回值是否包含这些位置变化并未规定。同样，如果从未调用
+    /// `start_seek`，`poll_complete` 返回真实位置还是某个占位值（例如 0）也未规定。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// Seeking to a negative offset is considered an error.
+    /// seek 到负偏移会被视为错误。
     fn poll_complete(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<u64>>;
 }
 

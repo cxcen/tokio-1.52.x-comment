@@ -1,3 +1,11 @@
+//! H2 histogram 配置与 bucket 映射。
+//!
+//! # 与 Tokio metrics 的关系
+//!
+//! 该文件只描述 bucket layout，不存储计数。外层 `Histogram` 负责持有原子
+//! bucket，`LogHistogram` 负责把 poll 耗时映射到 bucket，并把 bucket 反解为
+//! 可展示的范围。
+
 use crate::runtime::metrics::batch::duration_as_u64;
 use std::cmp;
 use std::error::Error;
@@ -7,8 +15,13 @@ use std::time::Duration;
 const DEFAULT_MIN_VALUE: Duration = Duration::from_nanos(100);
 const DEFAULT_MAX_VALUE: Duration = Duration::from_secs(60);
 
-/// Default precision is 2^-2 = 25% max error
+/// 默认精度：`2^-2`，即最大误差约 `25%`。
 const DEFAULT_PRECISION: u32 = 2;
+
+/// 最高支持精度。
+///
+/// 更高精度会显著增加 bucket 数量，因此 builder 会把 `max_error` 推导出的
+/// precision 限制在该值以内。
 const MAX_PRECISION: u32 = 10;
 
 /// Log Histogram
@@ -25,15 +38,16 @@ const MAX_PRECISION: u32 = 10;
 /// For information about the default configuration, see [`LogHistogramBuilder`].
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct LogHistogram {
-    /// Number of buckets in the histogram
+    /// histogram 的 bucket 数量。
     pub(crate) num_buckets: usize,
 
-    /// Precision of histogram. Error is bounded to 2^-p.
+    /// histogram 精度，误差上界为 `2^-p`。
     pub(crate) p: u32,
 
-    /// All buckets `idx < bucket_offset` are grouped into bucket 0.
+    /// 被折叠进第 0 个 bucket 的原始 bucket 数量。
     ///
-    /// This increases the smallest measurable value of the histogram.
+    /// 所有 `idx < bucket_offset` 的原始 bucket 都归入公开 bucket `0`，
+    /// 以提高最小可观测值并减少短时区间占用的 bucket。
     pub(crate) bucket_offset: usize,
 }
 
@@ -58,6 +72,9 @@ impl LogHistogram {
         }
     }
 
+    /// 截断 histogram，使倒数第二个 bucket 能覆盖请求的最大值边界。
+    ///
+    /// 最后一个 bucket 始终保留为 `max_value..u64::MAX` 的溢出 bucket。
     fn truncate_to_max_value(&self, max_value: u64) -> LogHistogram {
         let mut hist = *self;
         while hist.max_value() >= max_value {
@@ -79,11 +96,17 @@ impl LogHistogram {
 
     pub(crate) fn value_to_bucket(&self, value: u64) -> usize {
         let index = bucket_index(value, self.p);
+        // `bucket_offset` 把非常小的原始 bucket 折叠到公开 bucket 0；
+        // `saturating_sub` 保证小于 offset 的值不会下溢。
         let offset_bucket = index.saturating_sub(self.bucket_offset as u64);
         let max = self.num_buckets - 1;
         offset_bucket.min(max as u64) as usize
     }
 
+    /// 返回公开 bucket 覆盖的半开区间。
+    ///
+    /// 第 0 个 bucket 从 `0` 开始，最后一个 bucket 到 `u64::MAX` 结束；
+    /// 中间 bucket 按 H2 layout 保持连续且不重叠。
     pub(crate) fn bucket_range(&self, bucket: usize) -> std::ops::Range<u64> {
         let LogHistogram {
             p,
@@ -101,11 +124,12 @@ impl LogHistogram {
             _ => None,
         };
         if bucket < 1 << p {
-            // The first set of buckets are all size 1
+            // 第一组原始 bucket 的宽度均为 1。
             let bucket = bucket as u64;
             range_start_0th_bucket.unwrap_or(bucket)..range_end_last_bucket.unwrap_or(bucket + 1)
         } else {
-            // Determine which range of buckets we're in, then determine which bucket in the range it is
+            // 先定位 bucket group，再定位 group 内偏移。
+            // 每个 group 内有 `2^p` 个 bucket，组宽按 2 的幂增长。
             let bucket = bucket as u64;
             let p = *p as u64;
             let w = (bucket >> p) - 1;
@@ -142,8 +166,13 @@ impl LogHistogram {
 /// This uses 237 64-bit buckets.
 #[derive(Default, Debug, Copy, Clone)]
 pub struct LogHistogramBuilder {
+    /// 请求的非溢出最大值。
     max_value: Option<Duration>,
+
+    /// 请求的最小有效分辨率。
     min_value: Option<Duration>,
+
+    /// 精度参数 `p`。
     precision: Option<u32>,
 }
 
@@ -247,22 +276,24 @@ impl LogHistogramBuilder {
         let max_value = requested_max_value.next_power_of_two();
         let min_value = duration_as_u64(self.min_value.unwrap_or(DEFAULT_MIN_VALUE));
         let p = self.precision.unwrap_or(DEFAULT_PRECISION);
-        // determine the bucket offset by finding the bucket for the minimum value. We need to lower
-        // this by one to ensure we are at least as granular as requested.
+        // 通过 `min_value` 找到可折叠的 bucket offset。
+        //
+        // 这里减 1 是为了保证第 0 个公开 bucket 的上界不会超过请求的最小分辨率，
+        // 即至少和调用者要求的一样精细。
         let bucket_offset = cmp::max(bucket_index(min_value, p), 1) - 1;
-        // n must be at least as large as p
+        // H2 layout 要求 `n >= p`。
         let n = max_value.ilog2().max(p) + 1;
         LogHistogram::from_n_p(n, p, bucket_offset as usize)
             .truncate_to_max_value(requested_max_value)
     }
 }
 
-/// Error constructing a histogram
+/// 构造 histogram 时的配置错误。
 #[derive(Debug)]
 pub enum InvalidHistogramConfiguration {
-    /// This histogram required more than the specified number of buckets
+    /// 所需 bucket 数超过调用者设置的上限。
     TooManyBuckets {
-        /// The number of buckets that would have been required
+        /// 实际需要的 bucket 数。
         required_bucket_count: usize,
     },
 }
@@ -278,12 +309,13 @@ impl Display for InvalidHistogramConfiguration {
 
 impl Error for InvalidHistogramConfiguration {}
 
-/// Compute the index for a given value + p combination
+/// 计算给定 `value` 和精度 `p` 对应的原始 bucket index。
 ///
-/// This function does NOT enforce that the value is within the number of expected buckets.
+/// 该函数不检查返回值是否落在最终 histogram 的 bucket 数量内；调用者需要自行处理
+/// offset 和溢出 bucket。
 fn bucket_index(value: u64, p: u32) -> u64 {
-    // Algorithm described here: https://iop.systems/blog/h2-histogram/
-    // find the highest non-zero digit
+    // 算法见 <https://iop.systems/blog/h2-histogram/>。
+    // 先找到最高非零 bit，再根据 `p` 计算 group 和 group 内偏移。
     if value == 0 {
         return 0;
     }

@@ -3,18 +3,15 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::{fmt, mem, ops, ptr};
 
-/// Owned RAII structure used to release the shared read access of a lock when
-/// dropped.
+/// 拥有所有权的 RAII 结构，在丢弃时释放锁的共享读访问权。
 ///
-/// This structure is created by the [`read_owned`] method on
-/// [`RwLock`].
+/// 该结构由 [`RwLock`] 上的 [`read_owned`] 方法创建。
 ///
 /// [`read_owned`]: method@crate::sync::RwLock::read_owned
 /// [`RwLock`]: struct@crate::sync::RwLock
 #[clippy::has_significant_drop]
 pub struct OwnedRwLockReadGuard<T: ?Sized, U: ?Sized = T> {
-    // When changing the fields in this struct, make sure to update the
-    // `skip_drop` method.
+    // 修改该结构字段时，必须同步更新 `skip_drop` 方法。
     #[cfg(all(tokio_unstable, feature = "tracing"))]
     pub(super) resource_span: tracing::Span,
     pub(super) lock: Arc<RwLock<T>>,
@@ -22,7 +19,7 @@ pub struct OwnedRwLockReadGuard<T: ?Sized, U: ?Sized = T> {
     pub(super) _p: PhantomData<T>,
 }
 
-#[allow(dead_code)] // Unused fields are still used in Drop.
+#[allow(dead_code)] // 未直接读取的字段仍会在 Drop 相关转移中使用。
 struct Inner<T: ?Sized, U: ?Sized> {
     #[cfg(all(tokio_unstable, feature = "tracing"))]
     resource_span: tracing::Span,
@@ -33,8 +30,8 @@ struct Inner<T: ?Sized, U: ?Sized> {
 impl<T: ?Sized, U: ?Sized> OwnedRwLockReadGuard<T, U> {
     fn skip_drop(self) -> Inner<T, U> {
         let me = mem::ManuallyDrop::new(self);
-        // SAFETY: This duplicates the values in every field of the guard, then
-        // forgets the originals, so in the end no value is duplicated.
+        // SAFETY: 这里会复制保护对象每个字段的值，随后忘记原值，
+        // 因此最终不会出现任何值被重复持有或重复释放。
         unsafe {
             Inner {
                 #[cfg(all(tokio_unstable, feature = "tracing"))]
@@ -45,15 +42,14 @@ impl<T: ?Sized, U: ?Sized> OwnedRwLockReadGuard<T, U> {
         }
     }
 
-    /// Makes a new `OwnedRwLockReadGuard` for a component of the locked data.
-    /// This operation cannot fail as the `OwnedRwLockReadGuard` passed in
-    /// already locked the data.
+    /// 为已锁定数据的某个组件创建新的 `OwnedRwLockReadGuard`。
     ///
-    /// This is an associated function that needs to be
-    /// used as `OwnedRwLockReadGuard::map(...)`. A method would interfere with
-    /// methods of the same name on the contents of the locked data.
+    /// 由于传入的 `OwnedRwLockReadGuard` 已经锁定数据，该操作不会失败。
     ///
-    /// # Examples
+    /// 这是关联函数，需要以 `OwnedRwLockReadGuard::map(...)` 形式使用。
+    /// 如果做成方法，会与被锁定数据上同名方法发生冲突。
+    ///
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -89,18 +85,16 @@ impl<T: ?Sized, U: ?Sized> OwnedRwLockReadGuard<T, U> {
         }
     }
 
-    /// Attempts to make a new [`OwnedRwLockReadGuard`] for a component of the
-    /// locked data. The original guard is returned if the closure returns
-    /// `None`.
+    /// 尝试为已锁定数据的某个组件创建新的 [`OwnedRwLockReadGuard`]。
     ///
-    /// This operation cannot fail as the `OwnedRwLockReadGuard` passed in
-    /// already locked the data.
+    /// 如果闭包返回 `None`，则返回原始保护对象。
     ///
-    /// This is an associated function that needs to be used as
-    /// `OwnedRwLockReadGuard::try_map(..)`. A method would interfere with
-    /// methods of the same name on the contents of the locked data.
+    /// 由于传入的 `OwnedRwLockReadGuard` 已经锁定数据，该操作不会失败。
     ///
-    /// # Examples
+    /// 这是关联函数，需要以 `OwnedRwLockReadGuard::try_map(..)` 形式使用。
+    /// 如果做成方法，会与被锁定数据上同名方法发生冲突。
+    ///
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -139,9 +133,9 @@ impl<T: ?Sized, U: ?Sized> OwnedRwLockReadGuard<T, U> {
         })
     }
 
-    /// Returns a reference to the original `Arc<RwLock>`.
+    /// 返回指向原始 `Arc<RwLock>` 的引用。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;

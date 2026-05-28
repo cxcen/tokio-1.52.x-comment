@@ -1,19 +1,16 @@
 #![cfg_attr(not(feature = "full"), allow(dead_code))]
 #![cfg_attr(not(feature = "rt"), allow(unreachable_pub))]
 
-//! Utilities for improved cooperative scheduling.
+//! 用于改进协作式调度的工具。
 //!
-//! ### Cooperative scheduling
+//! ### 协作式调度
 //!
-//! A single call to [`poll`] on a top-level task may potentially do a lot of
-//! work before it returns `Poll::Pending`. If a task runs for a long period of
-//! time without yielding back to the executor, it can starve other tasks
-//! waiting on that executor to execute them, or drive underlying resources.
-//! Since Rust does not have a runtime, it is difficult to forcibly preempt a
-//! long-running task. Instead, this module provides an opt-in mechanism for
-//! futures to collaborate with the executor to avoid starvation.
+//! 对顶层任务调用一次 [`poll`]，可能会在返回 `Poll::Pending` 之前完成大量工作。
+//! 如果某个任务长时间运行而不把执行权交还给执行器，等待同一执行器运行的其他任务或底层资源驱动就可能被饿死。
+//! Rust 语言本身没有运行时，因此很难强制抢占一个长时间运行的任务。
+//! 本模块提供 opt-in 机制，让 future 能与执行器协作以避免饥饿。
 //!
-//! Consider a future like this one:
+//! 考虑如下 future：
 //!
 //! ```
 //! # use tokio_stream::{Stream, StreamExt};
@@ -22,19 +19,16 @@
 //! }
 //! ```
 //!
-//! It may look harmless, but consider what happens under heavy load if the
-//! input stream is _always_ ready. If we spawn `drop_all`, the task will never
-//! yield, and will starve other tasks and resources on the same executor.
+//! 它看起来无害，但在高负载下如果输入 stream _始终_ ready，就会产生问题。
+//! 如果派生 `drop_all`，该任务将永不让出，并会饿死同一执行器上的其他任务和资源。
 //!
-//! To account for this, Tokio has explicit yield points in a number of library
-//! functions, which force tasks to return to the executor periodically.
+//! 为处理这种情况，Tokio 在许多库函数中放置显式让出点，强制任务定期返回执行器。
 //!
 //!
 //! #### unconstrained
 //!
-//! If necessary, [`task::unconstrained`] lets you opt a future out of Tokio's cooperative
-//! scheduling. When a future is wrapped with `unconstrained`, it will never be forced to yield to
-//! Tokio. For example:
+//! 如有必要，[`task::unconstrained`] 可让某个 future 退出 Tokio 的协作式调度。
+//! future 被 `unconstrained` 包装后，Tokio 永远不会强制它让出。例如：
 //!
 //! ```
 //! # #[tokio::main(flavor = "current_thread")]
@@ -46,8 +40,8 @@
 //!
 //!     for i in 0..1000 {
 //!         let _ = tx.send(());
-//!         // This will always be ready. If coop was in effect, this code would be forced to yield
-//!         // periodically. However, if left unconstrained, then this code will never yield.
+//!         // 这里会始终 ready。如果启用协作式预算，这段代码会被周期性强制让出。
+//!         // 但如果保持 unconstrained，它就永远不会让出。
 //!         rx.recv().await;
 //!     }
 //! };
@@ -75,24 +69,18 @@ cfg_rt! {
 // }
 // ```
 //
-// The `proceed` future will coordinate with the executor to make sure that
-// every so often control is yielded back to the executor so it can run other
-// tasks.
+// `proceed` future 会与执行器协调，确保控制权定期让回执行器，使其能够运行其他任务。
 //
-// # Placing yield points
+// # 放置让出点
 //
-// Voluntary yield points should be placed _after_ at least some work has been
-// done. If they are not, a future sufficiently deep in the task hierarchy may
-// end up _never_ getting to run because of the number of yield points that
-// inevitably appear before it is reached. In general, you will want yield
-// points to only appear in "leaf" futures -- those that do not themselves poll
-// other futures. By doing this, you avoid double-counting each iteration of
-// the outer future against the cooperating budget.
+// 自愿让出点应放在至少完成一些工作之后。如果过早放置，任务层级中足够深的 future
+// 可能因为到达它之前已经经过太多让出点而最终 _永远_ 无法运行。
+// 通常应只在“叶子”future 中放置让出点，也就是那些本身不 poll 其他 future 的位置。
+// 这样可以避免把外层 future 的每次迭代重复计入协作式预算。
 
 use crate::runtime::context;
 
-/// Opaque type tracking the amount of "work" a task may still do before
-/// yielding back to the scheduler.
+/// 不透明类型，用于跟踪任务在让回调度器之前还能执行多少“工作”。
 #[derive(Debug, Copy, Clone)]
 pub(crate) struct Budget(Option<u8>);
 
@@ -102,21 +90,18 @@ pub(crate) struct BudgetDecrement {
 }
 
 impl Budget {
-    /// Budget assigned to a task on each poll.
+    /// 每次 poll 任务时分配的预算。
     ///
-    /// The value itself is chosen somewhat arbitrarily. It needs to be high
-    /// enough to amortize wakeup and scheduling costs, but low enough that we
-    /// do not starve other tasks for too long. The value also needs to be high
-    /// enough that particularly deep tasks are able to do at least some useful
-    /// work at all.
+    /// 该值本身带有一定经验性。它需要足够大，以摊薄唤醒和调度成本；
+    /// 同时又要足够小，避免其他任务被饿死太久。
+    /// 它也必须足够大，让层级特别深的任务至少能完成一些有用工作。
     ///
-    /// Note that as more yield points are added in the ecosystem, this value
-    /// will probably also have to be raised.
+    /// 随着生态中加入更多让出点，该值将来很可能也需要提高。
     const fn initial() -> Budget {
         Budget(Some(128))
     }
 
-    /// Returns an unconstrained budget. Operations will not be limited.
+    /// 返回不受限制的预算；操作不会被协作式预算限制。
     pub(crate) const fn unconstrained() -> Budget {
         Budget(None)
     }
@@ -126,15 +111,15 @@ impl Budget {
     }
 }
 
-/// Runs the given closure with a cooperative task budget. When the function
-/// returns, the budget is reset to the value prior to calling the function.
+/// 在协作式任务预算下运行给定闭包。
+/// 函数返回后，预算会恢复到调用前的值。
 #[inline(always)]
 pub(crate) fn budget<R>(f: impl FnOnce() -> R) -> R {
     with_budget(Budget::initial(), f)
 }
 
-/// Runs the given closure with an unconstrained task budget. When the function returns, the budget
-/// is reset to the value prior to calling the function.
+/// 在不受限制的任务预算下运行给定闭包。
+/// 函数返回后，预算会恢复到调用前的值。
 #[inline(always)]
 pub(crate) fn with_unconstrained<R>(f: impl FnOnce() -> R) -> R {
     with_budget(Budget::unconstrained(), f)
@@ -162,21 +147,19 @@ fn with_budget<R>(budget: Budget, f: impl FnOnce() -> R) -> R {
         ResetGuard { prev }
     });
 
-    // The function is called regardless even if the budget is not successfully
-    // set due to the thread-local being destroyed.
+    // 即使 thread-local 已销毁导致预算无法成功设置，也仍然调用该函数。
     f()
 }
 
-/// Returns `true` if there is still budget left on the task.
+/// 如果当前任务仍有剩余预算，则返回 `true`。
 ///
-/// # Examples
+/// # 示例
 ///
-/// This example defines a `Timeout` future that requires a given `future` to complete before the
-/// specified duration elapses. If it does, its result is returned; otherwise, an error is returned
-/// and the future is canceled.
+/// 此示例定义了一个 `Timeout` future，要求给定 `future` 在指定时长结束前完成。
+/// 如果按时完成，则返回其结果；否则返回错误并取消该 future。
 ///
-/// Note that the future could exhaust the budget before we evaluate the timeout. Using `has_budget_remaining`,
-/// we can detect this scenario and ensure the timeout is always checked.
+/// 需要注意，内部 future 可能在检查超时之前耗尽预算。
+/// 使用 `has_budget_remaining` 可以检测该场景，并确保超时逻辑总会被检查。
 ///
 /// ```
 /// # use std::future::Future;
@@ -200,16 +183,16 @@ fn with_budget<R>(budget: Budget, f: impl FnOnce() -> R) -> R {
 ///         let future = Pin::new(&mut this.future);
 ///         let delay = Pin::new(&mut this.delay);
 ///
-///         // check if the future is ready
+///         // 检查 future 是否已经 ready。
 ///         let had_budget_before = coop::has_budget_remaining();
 ///         if let Poll::Ready(v) = future.poll(cx) {
 ///             return Poll::Ready(Ok(v));
 ///         }
 ///         let has_budget_now = coop::has_budget_remaining();
 ///
-///         // evaluate the timeout
+///         // 检查超时。
 ///         if let (true, false) = (had_budget_before, has_budget_now) {
-///             // it is the underlying future that exhausted the budget
+///             // 是底层 future 耗尽了预算。
 ///             ready!(pin!(coop::unconstrained(delay)).poll(cx));
 ///         } else {
 ///             ready!(delay.poll(cx));
@@ -221,22 +204,21 @@ fn with_budget<R>(budget: Budget, f: impl FnOnce() -> R) -> R {
 #[inline(always)]
 #[cfg_attr(docsrs, doc(cfg(feature = "rt")))]
 pub fn has_budget_remaining() -> bool {
-    // If the current budget cannot be accessed due to the thread-local being
-    // shutdown, then we assume there is budget remaining.
+    // 如果 thread-local 已关闭导致无法访问当前预算，则假定仍有剩余预算。
     context::budget(|cell| cell.get().has_remaining()).unwrap_or(true)
 }
 
 cfg_rt_multi_thread! {
-    /// Sets the current task's budget.
+    /// 设置当前任务的预算。
     pub(crate) fn set(budget: Budget) {
         let _ = context::budget(|cell| cell.set(budget));
     }
 }
 
 cfg_rt! {
-    /// Forcibly removes the budgeting constraints early.
+    /// 提前强制移除预算限制。
     ///
-    /// Returns the remaining budget
+    /// 返回移除前的剩余预算。
     pub(crate) fn stop() -> Budget {
         context::budget(|cell| {
             let prev = cell.get();
@@ -254,7 +236,7 @@ cfg_coop! {
     use std::pin::Pin;
     use std::task::{ready, Context, Poll};
 
-    /// Value returned by the [`poll_proceed`] method.
+    /// [`poll_proceed`] 方法返回的值。
     #[derive(Debug)]
     #[must_use]
     pub struct RestoreOnPending(Cell<Budget>, PhantomData<*mut ()>);
@@ -267,9 +249,8 @@ cfg_coop! {
             )
         }
 
-        /// Signals that the task that obtained this `RestoreOnPending` was able to make
-        /// progress. This prevents the task budget from being restored to the value
-        /// it had prior to obtaining this instance when it is dropped.
+        /// 标记获得此 `RestoreOnPending` 的任务已经取得进展。
+        /// 这样在该值被丢弃时，任务预算不会恢复到获取它之前的值。
         pub fn made_progress(&self) {
             self.0.set(Budget::unconstrained());
         }
@@ -277,8 +258,8 @@ cfg_coop! {
 
     impl Drop for RestoreOnPending {
         fn drop(&mut self) {
-            // Don't reset if budget was unconstrained or if we made progress.
-            // They are both represented as the remembered budget being unconstrained.
+            // 如果预算本来不受限制，或任务已经取得进展，则不要重置预算。
+            // 两种情况都会表示为记住的预算不受限制。
             let budget = self.0.get();
             if !budget.is_unconstrained() {
                 let _ = context::budget(|cell| {
@@ -288,27 +269,22 @@ cfg_coop! {
         }
     }
 
-    /// Decrements the task budget and returns [`Poll::Pending`] if the budget is depleted.
-    /// This indicates that the task should yield to the scheduler. Otherwise, returns
-    /// [`RestoreOnPending`] which can be used to commit the budget consumption.
+    /// 递减任务预算；如果预算已耗尽，则返回 [`Poll::Pending`]。
+    /// 这表示任务应让出给调度器。否则返回 [`RestoreOnPending`]，调用者可用它提交本次预算消耗。
     ///
-    /// The returned [`RestoreOnPending`] will revert the budget to its former
-    /// value when dropped unless [`RestoreOnPending::made_progress`]
-    /// is called. It is the caller's responsibility to do so when it _was_ able to
-    /// make progress after the call to [`poll_proceed`].
-    /// Restoring the budget automatically ensures the task can try to make progress in some other
-    /// way.
+    /// 返回的 [`RestoreOnPending`] 被丢弃时会把预算恢复到旧值，
+    /// 除非调用者先调用 [`RestoreOnPending::made_progress`]。
+    /// 如果调用 [`poll_proceed`] 后确实取得了进展，调用者负责调用该方法。
+    /// 自动恢复预算可以确保任务还有机会通过其他路径取得进展。
     ///
-    /// Note that [`RestoreOnPending`] restores the budget **as it was before [`poll_proceed`]**.
-    /// Therefore, if the budget is _further_ adjusted between when [`poll_proceed`] returns and
-    /// [`RestoreOnPending`] is dropped, those adjustments are erased unless the caller indicates
-    /// that progress was made.
+    /// 注意，[`RestoreOnPending`] 会把预算恢复为 **调用 [`poll_proceed`] 前** 的状态。
+    /// 因此，如果 [`poll_proceed`] 返回后到 [`RestoreOnPending`] 被丢弃前预算又被调整，
+    /// 除非调用者标记已经取得进展，否则这些调整会被抹掉。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// This example wraps the `futures::channel::mpsc::UnboundedReceiver` to
-    /// cooperate with the Tokio scheduler. Each time a value is received, task budget
-    /// is consumed. If no budget is available, the task yields to the scheduler.
+    /// 此示例包装 `futures::channel::mpsc::UnboundedReceiver`，让它与 Tokio 调度器协作。
+    /// 每次收到值时都会消耗任务预算；如果没有可用预算，任务会让出给调度器。
     ///
     /// ```
     /// use std::pin::Pin;
@@ -330,7 +306,7 @@ cfg_coop! {
     ///         let coop = ready!(coop::poll_proceed(cx));
     ///         match self.receiver.poll_next_unpin(cx) {
     ///             Poll::Ready(v) => {
-    ///                 // We received a value, so consume budget.
+    ///                 // 已收到一个值，因此提交预算消耗。
     ///                 coop.made_progress();
     ///                 Poll::Ready(v)
     ///             }
@@ -350,7 +326,7 @@ cfg_coop! {
                 let restore = RestoreOnPending::new(cell.get());
                 cell.set(budget);
 
-                // avoid double counting
+                // 避免重复计数。
                 if decrement.hit_zero {
                     inc_budget_forced_yield_count();
                 }
@@ -363,10 +339,9 @@ cfg_coop! {
         }).unwrap_or(Poll::Ready(RestoreOnPending::new(Budget::unconstrained())))
     }
 
-    /// Returns `Poll::Ready` if the current task has budget to consume, and `Poll::Pending` otherwise.
+    /// 如果当前任务还有可消耗预算，则返回 `Poll::Ready`；否则返回 `Poll::Pending`。
     ///
-    /// Note that in contrast to `poll_proceed`, this method does not consume any budget and is used when
-    /// polling for budget availability.
+    /// 与 `poll_proceed` 不同，此方法不会消耗预算，只用于 poll 预算是否可用。
     #[inline]
     pub(crate) fn poll_budget_available(cx: &mut Context<'_>) -> Poll<()> {
         if has_budget_remaining() {
@@ -408,8 +383,7 @@ cfg_coop! {
     }
 
     impl Budget {
-        /// Decrements the budget. Returns `true` if successful. Decrementing fails
-        /// when there is not enough remaining budget.
+        /// 递减预算。成功时返回 `true`；剩余预算不足时递减失败。
         fn decrement(&mut self) -> BudgetDecrement {
             if let Some(num) = &mut self.0 {
                 if *num > 0 {
@@ -432,7 +406,7 @@ cfg_coop! {
     }
 
     pin_project! {
-        /// Future wrapper to ensure cooperative scheduling created by [`cooperative`].
+        /// 由 [`cooperative`] 创建、用于确保协作式调度的 future 包装器。
         #[must_use = "futures do nothing unless polled"]
         pub struct Coop<F: Future> {
             #[pin]
@@ -455,23 +429,20 @@ cfg_coop! {
         }
     }
 
-    /// Creates a wrapper future that makes the inner future cooperate with the Tokio scheduler.
+    /// 创建一个包装 future，使内部 future 与 Tokio 调度器协作。
     ///
-    /// When polled, the wrapper will first call [`poll_proceed`] to consume task budget, and
-    /// immediately yield if the budget has been depleted. If budget was available, the inner future
-    /// is polled. The budget consumption will be made final using [`RestoreOnPending::made_progress`]
-    /// if the inner future resolves to its final value.
+    /// 被 poll 时，包装器会先调用 [`poll_proceed`] 消耗任务预算；如果预算已经耗尽，则立即让出。
+    /// 如果还有预算，则继续 poll 内部 future。
+    /// 如果内部 future 解析为最终值，会通过 [`RestoreOnPending::made_progress`] 提交预算消耗。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// When you call `recv` on the `Receiver` of a [`tokio::sync::mpsc`](crate::sync::mpsc)
-    /// channel, task budget will automatically be consumed when the next value is returned.
-    /// This makes tasks that use Tokio mpsc channels automatically cooperative.
+    /// 对 [`tokio::sync::mpsc`](crate::sync::mpsc) channel 的 `Receiver` 调用 `recv` 时，
+    /// 返回下一个值会自动消耗任务预算。因此，使用 Tokio mpsc channel 的任务会自动参与协作式调度。
     ///
-    /// If you're using [`futures::channel::mpsc`](https://docs.rs/futures/latest/futures/channel/mpsc/index.html)
-    /// instead, automatic task budget consumption will not happen. This example shows how can use
-    /// `cooperative` to make `futures::channel::mpsc` channels cooperate with the scheduler in the
-    /// same way Tokio channels do.
+    /// 如果改用 [`futures::channel::mpsc`](https://docs.rs/futures/latest/futures/channel/mpsc/index.html)，
+    /// 则不会自动消耗任务预算。此示例展示如何使用 `cooperative`，
+    /// 让 `futures::channel::mpsc` channel 像 Tokio channel 一样与调度器协作。
     ///
     /// ```
     /// use tokio::task::coop::cooperative;
@@ -479,11 +450,11 @@ cfg_coop! {
     /// use futures::stream::StreamExt;
     ///
     /// async fn receive_next<T>(receiver: &mut Receiver<T>) -> Option<T> {
-    ///     // Use `StreamExt::next` to obtain a `Future` that resolves to the next value
+    ///     // 使用 `StreamExt::next` 获取一个解析为下一个值的 `Future`。
     ///     let recv_future = receiver.next();
-    ///     // Wrap it a cooperative wrapper
+    ///     // 用协作式包装器包裹它。
     ///     let coop_future = cooperative(recv_future);
-    ///     // And await
+    ///     // 等待包装后的 future。
     ///     coop_future.await
     /// }
     #[inline]
@@ -522,14 +493,14 @@ mod test {
             let coop = assert_ready!(task::spawn(()).enter(|cx, _| poll_proceed(cx)));
             assert_eq!(get().0.unwrap(), Budget::initial().0.unwrap() - 1);
             drop(coop);
-            // we didn't make progress
+            // 没有取得进展。
             assert_eq!(get().0, Budget::initial().0);
 
             let coop = assert_ready!(task::spawn(()).enter(|cx, _| poll_proceed(cx)));
             assert_eq!(get().0.unwrap(), Budget::initial().0.unwrap() - 1);
             coop.made_progress();
             drop(coop);
-            // we _did_ make progress
+            // 已经取得进展。
             assert_eq!(get().0.unwrap(), Budget::initial().0.unwrap() - 1);
 
             let coop = assert_ready!(task::spawn(()).enter(|cx, _| poll_proceed(cx)));

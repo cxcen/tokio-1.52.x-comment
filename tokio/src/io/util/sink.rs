@@ -7,12 +7,12 @@ use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 
 cfg_io_util! {
-    /// An async writer which will move data into the void.
+    /// 会把所有写入数据丢弃的异步写入端。
     ///
-    /// This struct is generally created by calling [`sink`][sink]. Please
-    /// see the documentation of `sink()` for more details.
+    /// 该结构体通常由 [`sink`][sink] 创建。它适合需要一个成功消费所有字节、
+    /// 但不关心内容的写入目标，例如测试、统计写入长度或占位输出端。
     ///
-    /// This is an asynchronous version of [`std::io::Sink`][std].
+    /// 这是 [`std::io::Sink`][std] 的异步版本。
     ///
     /// [sink]: sink()
     /// [std]: std::io::Sink
@@ -20,19 +20,18 @@ cfg_io_util! {
         _p: (),
     }
 
-    /// Creates an instance of an async writer which will successfully consume all
-    /// data.
+    /// 创建一个会成功消费所有数据的异步写入端。
     ///
-    /// All calls to [`poll_write`] on the returned instance will return
-    /// `Poll::Ready(Ok(buf.len()))` and the contents of the buffer will not be
-    /// inspected.
+    /// 对返回值调用 [`poll_write`] 总会返回 `Poll::Ready(Ok(buf.len()))`，
+    /// 且不会检查缓冲区内容。刷新和关闭也会立即成功，但仍会经过 Tokio 的跟踪和协作
+    /// 预算路径，避免在紧密循环中绕过调度。
     ///
-    /// This is an asynchronous version of [`std::io::sink`][std].
+    /// 这是 [`std::io::sink`][std] 的异步版本。
     ///
     /// [`poll_write`]: crate::io::AsyncWrite::poll_write()
     /// [std]: std::io::sink
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::io::{self, AsyncWriteExt};

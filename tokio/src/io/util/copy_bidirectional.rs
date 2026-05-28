@@ -41,36 +41,30 @@ where
         }
     }
 }
-/// Copies data in both directions between `a` and `b`.
+/// 在 `a` 和 `b` 之间双向复制数据。
 ///
-/// This function returns a future that will read from both streams,
-/// writing any data read to the opposing stream.
-/// This happens in both directions concurrently.
+/// 返回的异步值会同时从两个流读取，并把每个方向读到的数据写入对端。
+/// 两个方向在同一个 poll 循环中交替推进，任一方向等待时不会阻止另一个方向继续复制。
 ///
-/// If an EOF is observed on one stream, [`shutdown()`] will be invoked on
-/// the other, and reading from that stream will stop. Copying of data in
-/// the other direction will continue.
+/// 如果某一端读到 EOF，会对对端调用 [`shutdown()`]，并停止该方向的继续读取；
+/// 反方向的数据复制仍会继续，直到它也完成关闭。
 ///
-/// The future will complete successfully once both directions of communication has been shut down.
-/// A direction is shut down when the reader reports EOF,
-/// at which point [`shutdown()`] is called on the corresponding writer. When finished,
-/// it will return a tuple of the number of bytes copied from a to b
-/// and the number of bytes copied from b to a, in that order.
+/// 当两个方向都完成通信关闭后，该异步值成功完成。返回值依次是从 `a` 到 `b`
+/// 复制的字节数，以及从 `b` 到 `a` 复制的字节数。
 ///
-/// It uses two 8 KB buffers for transferring bytes between `a` and `b` by default.
-/// To set your own buffers sizes use [`copy_bidirectional_with_sizes()`].
+/// 默认使用两个 8 KB 缓冲区分别承载两个方向的数据。需要自定义缓冲区大小时，
+/// 请使用 [`copy_bidirectional_with_sizes()`]。
 ///
 /// [`shutdown()`]: crate::io::AsyncWriteExt::shutdown
 ///
-/// # Errors
+/// # 错误
 ///
-/// The future will immediately return an error if any IO operation on `a`
-/// or `b` returns an error. Some data read from either stream may be lost (not
-/// written to the other stream) in this case.
+/// 如果 `a` 或 `b` 上的任意 I/O 操作返回错误，该异步值会立即返回错误。
+/// 此时某一端已经读出但尚未写入对端的数据可能丢失。
 ///
-/// # Return value
+/// # 返回值
 ///
-/// Returns a tuple of bytes copied `a` to `b` and bytes copied `b` to `a`.
+/// 返回 `(a_to_b, b_to_a)`，分别表示两个方向成功复制的字节数。
 #[cfg_attr(docsrs, doc(cfg(feature = "io-util")))]
 pub async fn copy_bidirectional<A, B>(a: &mut A, b: &mut B) -> io::Result<(u64, u64)>
 where
@@ -86,10 +80,11 @@ where
     .await
 }
 
-/// Copies data in both directions between `a` and `b` using buffers of the specified size.
+/// 使用指定大小的缓冲区，在 `a` 和 `b` 之间双向复制数据。
 ///
-/// This method is the same as the [`copy_bidirectional()`], except that it allows you to set the
-/// size of the internal buffers used when copying data.
+/// 该方法与 [`copy_bidirectional()`] 的语义相同，只是允许分别设置两个方向内部
+/// 缓冲区的容量。缓冲区越大，单次系统调用可能搬运更多数据；缓冲区越小，
+/// 每个连接占用的堆内存越少。
 #[cfg_attr(docsrs, doc(cfg(feature = "io-util")))]
 pub async fn copy_bidirectional_with_sizes<A, B>(
     a: &mut A,
@@ -126,8 +121,8 @@ where
         let a_to_b = transfer_one_direction(cx, &mut a_to_b, a, b)?;
         let b_to_a = transfer_one_direction(cx, &mut b_to_a, b, a)?;
 
-        // It is not a problem if ready! returns early because transfer_one_direction for the
-        // other direction will keep returning TransferState::Done(count) in future calls to poll
+        // 即使第一个 ready! 提前返回也没有问题：已经完成的方向会在后续 poll 中
+        // 持续返回 TransferState::Done(count)，不会丢失完成计数。
         let a_to_b = ready!(a_to_b);
         let b_to_a = ready!(b_to_a);
 

@@ -200,17 +200,20 @@ type GuardedWaitList = GuardedLinkedList<Waiter, <Waiter as linked_list::Link>::
 /// [`Semaphore`]: crate::sync::Semaphore
 #[derive(Debug)]
 pub struct Notify {
-    // `state` uses 2 bits to store one of `EMPTY`,
-    // `WAITING` or `NOTIFIED`. The rest of the bits
-    // are used to store the number of times `notify_waiters`
-    // was called.
+    // # 状态布局
     //
-    // Throughout the code there are two assumptions:
-    // - state can be transitioned *from* `WAITING` only if
-    //   `waiters` lock is held
-    // - number of times `notify_waiters` was called can
-    //   be modified only if `waiters` lock is held
+    // `state` 的低 2 bit 保存 `EMPTY`、`WAITING` 或 `NOTIFIED`；其余 bit
+    // 保存 `notify_waiters` 的调用次数，用于让尚未 poll 的 `Notified` 也能观察广播。
+    //
+    // 关键不变量：
+    //
+    // - 只有持有 `waiters` 锁时，才能从 `WAITING` 状态转换出去。
+    // - 只有持有 `waiters` 锁时，才能修改 `notify_waiters` 调用次数。
     state: AtomicUsize,
+
+    /// 等待 `notify_one`/`notify_waiters` 的 intrusive 队列。
+    ///
+    /// 该锁同时保护等待者 waker 以及 `WAITING` 状态下的队列成员关系。
     waiters: Mutex<WaitList>,
 }
 
@@ -227,6 +230,12 @@ struct Waiter {
     /// Notification for this waiter. Uses 2 bits to store if and how was
     /// notified, 1 bit for storing if it was woken up using FIFO or LIFO, and
     /// the rest of it is unused.
+    ///
+    /// 中文说明：
+    ///
+    /// - `None`：节点仍在某个受锁保护的队列里，`waker` 也受 `waiters` 锁保护。
+    /// - `Some`：节点已脱链，`waker` 回到所属 future 独占访问。
+    ///
     /// * if it's `None`, then `waker` is protected by the `waiters` lock.
     /// * if it's `Some`, then `waker` is exclusively owned by the
     ///   enclosing `Waiter` and can be accessed without locking.
@@ -281,6 +290,8 @@ impl AtomicNotification {
     /// Store-release a notification.
     /// This method should be called exactly once.
     fn store_release(&self, notification: Notification) {
+        // Release 与 `NotifiedProject::poll_notified` 中的 Acquire load 配对，
+        // 确保等待者观察到通知后，也能观察到它已经从队列脱链这一事实。
         let data: usize = match notification {
             Notification::All => NOTIFICATION_ALL,
             Notification::One(NotifyOneStrategy::Fifo) => NOTIFICATION_ONE,
@@ -326,6 +337,13 @@ enum Notification {
 /// List used in `Notify::notify_waiters`. It wraps a guarded linked list
 /// and gates the access to it on `notify.waiters` mutex. It also empties
 /// the list on drop.
+///
+/// # 中文说明
+///
+/// `notify_waiters` 会把主队列整体移到一个临时 guarded list 中。该包装器保证：
+///
+/// - guarded list 的修改仍要求持有 `notify.waiters` 锁。
+/// - 函数 panic 或提前返回时，Drop 会清空剩余节点，避免留下指向栈上 guard 的链表指针。
 struct NotifyWaitersList<'a> {
     list: GuardedWaitList,
     is_empty: bool,
@@ -338,6 +356,7 @@ impl<'a> NotifyWaitersList<'a> {
         guard: Pin<&'a Waiter>,
         notify: &'a Notify,
     ) -> NotifyWaitersList<'a> {
+        // `guard` 是 guarded list 的哨兵节点；它被 pin 在当前栈帧中，生命周期覆盖整个 list。
         let guard_ptr = NonNull::from(guard.get_ref());
         let list = unguarded_list.into_guarded(guard_ptr);
         NotifyWaitersList {
@@ -362,8 +381,8 @@ impl<'a> NotifyWaitersList<'a> {
 
 impl Drop for NotifyWaitersList<'_> {
     fn drop(&mut self) {
-        // If the list is not empty, we unlink all waiters from it.
-        // We do not wake the waiters to avoid double panics.
+        // 如果 guarded list 仍不为空，说明 `notify_waiters` 没有正常 drain 完。
+        // Drop 只负责脱链和发布通知，不在析构路径里唤醒，避免 waker panic 造成双重 panic。
         if !self.is_empty {
             let _lock_guard = self.notify.waiters.lock();
             while let Some(waiter) = self.list.pop_back() {
@@ -389,6 +408,8 @@ pub struct Notified<'a> {
     state: State,
 
     /// Number of calls to `notify_waiters` at the time of creation.
+    ///
+    /// 用于区分“创建 future 之后发生过广播”和普通 `notify_one` permit。
     notify_waiters_calls: usize,
 
     /// Entry in the waiter `LinkedList`.
@@ -412,6 +433,8 @@ pub struct OwnedNotified {
     state: State,
 
     /// Number of calls to `notify_waiters` at the time of creation.
+    ///
+    /// 与 `Notified` 相同，用于让 owned future 在首次 poll 前也不丢失广播。
     notify_waiters_calls: usize,
 
     /// Entry in the waiter `LinkedList`.
@@ -563,8 +586,7 @@ impl Notify {
     /// # }
     /// ```
     pub fn notified(&self) -> Notified<'_> {
-        // we load the number of times notify_waiters
-        // was called and store that in the future.
+        // 记录当前 `notify_waiters` 计数。之后只要计数变化，这个 future 即使尚未入队也会完成。
         let state = self.state.load(SeqCst);
         Notified {
             notify: self,
@@ -611,8 +633,7 @@ impl Notify {
     /// # }
     /// ```
     pub fn notified_owned(self: Arc<Self>) -> OwnedNotified {
-        // we load the number of times notify_waiters
-        // was called and store that in the future.
+        // 记录当前 `notify_waiters` 计数；`OwnedNotified` 可跨线程移动，但广播判定仍基于该快照。
         let state = self.state.load(SeqCst);
         OwnedNotified {
             notify: self,
@@ -675,7 +696,7 @@ impl Notify {
     }
 
     fn notify_with_strategy(&self, strategy: NotifyOneStrategy) {
-        // Load the current state
+        // 快路径：如果没有等待队列，则把单个 permit 存在 `state` 中。
         let mut curr = self.state.load(SeqCst);
 
         // If the state is `EMPTY`, transition to `NOTIFIED` and return.
@@ -695,7 +716,7 @@ impl Notify {
             }
         }
 
-        // There are waiters, the lock must be acquired to notify.
+        // 慢路径：存在等待者。进入 `WAITING` 后必须持有 `waiters` 锁才能出队和改状态。
         let mut waiters = self.waiters.lock();
 
         // The state must be reloaded while the lock is held. The state may only
@@ -756,8 +777,10 @@ impl Notify {
             return;
         }
 
-        // Increment the number of times this method was called
-        // and transition to empty.
+        // 广播会递增计数并把状态转回 `EMPTY`：
+        //
+        // - 已入队的等待者会在下面逐个脱链并唤醒。
+        // - 尚未入队但已创建的 `Notified` 会通过计数变化完成。
         let new_state = set_state(inc_num_notify_waiters_calls(curr), EMPTY);
         self.state.store(new_state, SeqCst);
 
@@ -766,8 +789,8 @@ impl Notify {
         let guard = Waiter::new();
         pin!(guard);
 
-        // We move all waiters to a secondary list. It uses a `GuardedLinkedList`
-        // underneath to allow every waiter to safely remove itself from it.
+        // 把全部 waiter 移到临时 guarded list。等待者取消时仍可能尝试从列表里移除自己，
+        // 因此这里不能使用普通 `LinkedList`。
         //
         // * This list will be still guarded by the `waiters` lock.
         //   `NotifyWaitersList` wrapper makes sure we hold the lock to modify it.
@@ -800,7 +823,7 @@ impl Notify {
                 }
             }
 
-            // Release the lock before notifying.
+            // 先释放锁再唤醒；`WakeList` 满时分批唤醒，剩余节点仍由 `NotifyWaitersList` 兜底清理。
             drop(waiters);
 
             // One of the wakers may panic, but the remaining waiters will still
@@ -867,6 +890,8 @@ fn notify_locked(
             // transition **out** of `WAITING`.
             //
             // Get a pending waiter using one of the available dequeue strategies.
+            //
+            // `Fifo` 唤醒最早入队的 waiter；`Lifo` 只用于 `notify_last`，显式选择最近入队者。
             let waiter = match strategy {
                 NotifyOneStrategy::Fifo => waiters.pop_back().unwrap(),
                 NotifyOneStrategy::Lifo => waiters.pop_front().unwrap(),
@@ -1151,8 +1176,8 @@ impl NotifiedProject<'_> {
                     // Reload the state with the lock held
                     let mut curr = notify.state.load(SeqCst);
 
-                    // if notify_waiters has been called after the future
-                    // was created, then we are done
+                    // 持锁后再次检查广播计数，覆盖“读取快照之后、入队之前”发生的
+                    // `notify_waiters`。这保证广播不会因为 future 尚未 poll 而丢失。
                     if get_num_notify_waiters_calls(curr) != *notify_waiters_calls {
                         *state = State::Done;
                         continue 'outer_loop;
@@ -1215,7 +1240,7 @@ impl NotifiedProject<'_> {
                         }
                     }
 
-                    // Insert the waiter into the linked list
+                    // 插入到队列前端；`notify_one` 的 FIFO 策略会从后端取出最早等待者。
                     waiters.push_front(NonNull::from(waiter));
 
                     *state = State::Waiting;
@@ -1366,6 +1391,8 @@ impl NotifiedProject<'_> {
             // the notification was triggered via `notify_one`, it must be sent
             // to the next waiter.
             if let Some(Notification::One(strategy)) = notification {
+                // 取消已经收到 `notify_one` 的 future 时，单个通知不能丢失；
+                // 它会按原策略转交给下一个等待者，或在没有等待者时存回 `NOTIFIED` permit。
                 if let Some(waker) =
                     notify_locked(&mut waiters, &notify.state, notify_state, strategy)
                 {
@@ -1380,6 +1407,9 @@ impl NotifiedProject<'_> {
 /// # Safety
 ///
 /// `Waiter` is forced to be !Unpin.
+///
+/// 等待节点在 `Notified`/`OwnedNotified` 被 pin 后地址稳定；所有 intrusive list
+/// 访问都需要持有 `Notify::waiters` 锁或处于节点已脱链后的独占阶段。
 unsafe impl linked_list::Link for Waiter {
     type Handle = NonNull<Waiter>;
     type Target = Waiter;
@@ -1404,8 +1434,11 @@ fn is_unpin<T: Unpin>() {}
 ///
 /// While this guard is held, the `Notify` instance's waiter list is locked.
 pub(crate) struct NotifyGuard<'a> {
+    /// 被保护的 `Notify`，用于在持锁状态下执行广播。
     guarded_notify: &'a Notify,
+    /// `Notify::waiters` 的锁守卫；持有期间允许修改 waiter list 与 `WAITING` 状态。
     guarded_waiters: crate::loom::sync::MutexGuard<'a, WaitList>,
+    /// 加锁后读取到的 `state`，作为本次 `notify_waiters` 的一致性快照。
     current_state: usize,
 }
 

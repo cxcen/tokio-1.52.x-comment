@@ -7,7 +7,10 @@ use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 
 pin_project! {
-    /// Stream for the [`chain`](super::AsyncReadExt::chain) method.
+    /// [`chain`](super::AsyncReadExt::chain) 方法返回的串联读取适配器。
+    ///
+    /// 该适配器先读取 `first`，当 `first` 返回 EOF 后再继续读取 `second`。
+    /// `done_first` 记录切换点，避免已经到达 EOF 的第一个读取端再次参与后续轮询。
     #[must_use = "streams do nothing unless polled"]
     #[cfg_attr(docsrs, doc(cfg(feature = "io-util")))]
     pub struct Chain<T, U> {
@@ -36,31 +39,29 @@ where
     T: AsyncRead,
     U: AsyncRead,
 {
-    /// Gets references to the underlying readers in this `Chain`.
+    /// 获取该 `Chain` 内部两个读取端的共享引用。
     pub fn get_ref(&self) -> (&T, &U) {
         (&self.first, &self.second)
     }
 
-    /// Gets mutable references to the underlying readers in this `Chain`.
+    /// 获取该 `Chain` 内部两个读取端的可变引用。
     ///
-    /// Care should be taken to avoid modifying the internal I/O state of the
-    /// underlying readers as doing so may corrupt the internal state of this
-    /// `Chain`.
+    /// 修改底层读取端的内部 I/O 状态时需要谨慎：如果外部操作改变了游标或缓冲区，
+    /// `Chain` 记录的 `done_first` 切换状态可能不再反映真实数据流位置。
     pub fn get_mut(&mut self) -> (&mut T, &mut U) {
         (&mut self.first, &mut self.second)
     }
 
-    /// Gets pinned mutable references to the underlying readers in this `Chain`.
+    /// 获取该 `Chain` 内部两个读取端的固定可变引用。
     ///
-    /// Care should be taken to avoid modifying the internal I/O state of the
-    /// underlying readers as doing so may corrupt the internal state of this
-    /// `Chain`.
+    /// 修改底层读取端的内部 I/O 状态时需要谨慎：如果外部操作改变了游标或缓冲区，
+    /// `Chain` 记录的 `done_first` 切换状态可能不再反映真实数据流位置。
     pub fn get_pin_mut(self: Pin<&mut Self>) -> (Pin<&mut T>, Pin<&mut U>) {
         let me = self.project();
         (me.first, me.second)
     }
 
-    /// Consumes the `Chain`, returning the wrapped readers.
+    /// 消费该 `Chain`，返回被包装的两个读取端。
     pub fn into_inner(self) -> (T, U) {
         (self.first, self.second)
     }

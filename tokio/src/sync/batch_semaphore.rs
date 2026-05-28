@@ -15,6 +15,13 @@
 //! tasks are acquiring smaller numbers of permits. This means that in a
 //! use-case like tokio's read-write lock, writers will not be starved by
 //! readers.
+//!
+//! # 实现说明
+//!
+//! - `permits` 的高位保存可用许可数量，低位保留为 `CLOSED` 标志。
+//! - `waiters` 锁保护等待队列、等待者 waker，以及关闭状态的同步视图。
+//! - 等待者从队尾语义进入队列、从队首语义被满足，避免小额请求绕过前方的大额请求。
+//! - 取消 `Acquire` future 时必须先从 intrusive list 脱链，再把已分配但未交付的许可重新发放。
 use crate::loom::cell::UnsafeCell;
 use crate::loom::sync::atomic::AtomicUsize;
 use crate::loom::sync::{Mutex, MutexGuard};
@@ -33,15 +40,25 @@ use std::{cmp, fmt};
 
 /// An asynchronous counting semaphore which permits waiting on multiple permits at once.
 pub(crate) struct Semaphore {
+    /// 等待者队列及其关闭标志。
+    ///
+    /// 持有该锁时才能访问 `Waiter::waker` 和 intrusive list 指针。
     waiters: Mutex<Waitlist>,
+
     /// The current number of available permits in the semaphore.
+    ///
+    /// 低位用于 `CLOSED`，因此真实许可数需要右移 `PERMIT_SHIFT`。
     permits: AtomicUsize,
     #[cfg(all(tokio_unstable, feature = "tracing"))]
     resource_span: tracing::Span,
 }
 
 struct Waitlist {
+    /// 等待 `Acquire` future 的 intrusive FIFO 队列。
+    ///
+    /// 新节点用 `push_front` 加入，发放许可时从 `last/pop_back` 处理最早的等待者。
     queue: LinkedList<Waiter, <Waiter as linked_list::Link>::Target>,
+    /// 与 `Semaphore::CLOSED` 位配对的锁内关闭视图。
     closed: bool,
 }
 
@@ -69,9 +86,12 @@ pub enum TryAcquireError {
 pub struct AcquireError(());
 
 pub(crate) struct Acquire<'a> {
+    /// 当前 future 嵌入的队列节点；入队后地址必须保持稳定。
     node: Waiter,
     semaphore: &'a Semaphore,
+    /// 调用者最初请求的许可数，用于取消时计算已分配数量。
     num_permits: usize,
+    /// `true` 表示 `node` 已经链接进 `waiters.queue`，Drop 时必须脱链。
     queued: bool,
 }
 
@@ -81,6 +101,8 @@ struct Waiter {
     ///
     /// This is either the number of remaining permits required by
     /// the waiter, or a flag indicating that the waiter is not yet queued.
+    ///
+    /// 这里保存的是未左移的许可数；只有 `Semaphore::permits` 计数器会携带标志位。
     state: AtomicUsize,
 
     /// The waker to notify the task awaiting permits.
@@ -304,6 +326,10 @@ impl Semaphore {
     /// If `rem` exceeds the number of permits needed by the wait list, the
     /// remainder are assigned back to the semaphore.
     fn add_permits_locked(&self, mut rem: usize, waiters: MutexGuard<'_, Waitlist>) {
+        // # 发放顺序
+        //
+        // 这里始终查看队首等待者（`last`/`pop_back`）。如果队首还没拿到足够许可，
+        // 后续等待者不能越过它，因此 `acquire_many` 不会被连续的小额 `acquire` 饿死。
         let mut wakers = WakeList::new();
         let mut lock = Some(waiters);
         let mut is_empty = false;
@@ -361,7 +387,8 @@ impl Semaphore {
                 rem = 0;
             }
 
-            drop(waiters); // release the lock
+            // 先释放队列锁再唤醒任务，避免被唤醒的任务立即 re-poll 时阻塞在同一把锁上。
+            drop(waiters);
 
             wakers.wake_all();
         }
@@ -486,6 +513,7 @@ impl Semaphore {
         });
 
         if node.assign_permits(&mut acquired) {
+            // `node` 已经凑齐许可；如果 CAS 多取了许可，把剩余部分继续按公平顺序发放。
             self.add_permits_locked(acquired, waiters);
             return Poll::Ready(Ok(()));
         }
@@ -509,10 +537,12 @@ impl Semaphore {
         // If the waiter is not already in the wait queue, enqueue it.
         if !queued {
             let node = unsafe {
+                // Safety: `Acquire` 被 pin 后，嵌入的 `Waiter` 地址在 future 完成或 drop 前稳定。
                 let node = Pin::into_inner_unchecked(node) as *mut _;
                 NonNull::new_unchecked(node)
             };
 
+            // 入队到链表前端，发放许可时从链表后端处理，从而保持 FIFO。
             waiters.queue.push_front(node);
         }
         drop(waiters);
@@ -703,6 +733,7 @@ impl Drop for Acquire<'_> {
 
         let acquired_permits = self.num_permits - self.node.state.load(Acquire);
         if acquired_permits > 0 {
+            // 取消时已经分配给本 waiter 的许可不能丢失，必须回灌给后续等待者或计数器。
             self.semaphore.add_permits_locked(acquired_permits, waiters);
         }
     }
@@ -762,6 +793,9 @@ impl std::error::Error for TryAcquireError {}
 /// # Safety
 ///
 /// `Waiter` is forced to be !Unpin.
+///
+/// 链表只保存指向已 pin `Acquire::node` 的裸指针；节点入队、脱链和指针访问都受
+/// `Semaphore::waiters` 锁保护。
 unsafe impl linked_list::Link for Waiter {
     type Handle = NonNull<Waiter>;
     type Target = Waiter;

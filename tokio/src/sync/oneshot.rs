@@ -1,22 +1,19 @@
 #![cfg_attr(not(feature = "sync"), allow(dead_code, unreachable_pub))]
 
-//! A one-shot channel is used for sending a single message between
-//! asynchronous tasks. The [`channel`] function is used to create a
-//! [`Sender`] and [`Receiver`] handle pair that form the channel.
+//! 一次性通道用于在异步任务之间发送单个消息。[`channel`] 函数会创建组成通道的
+//! [`Sender`] 和 [`Receiver`] 句柄对。
 //!
-//! The `Sender` handle is used by the producer to send the value.
-//! The `Receiver` handle is used by the consumer to receive the value.
+//! `Sender` 句柄由生产者使用，用于发送值；`Receiver` 句柄由消费者使用，用于接收值。
 //!
-//! Each handle can be used on separate tasks.
+//! 两个句柄可以分别在不同任务中使用。
 //!
-//! Since the `send` method is not async, it can be used anywhere. This includes
-//! sending between two runtimes, and using it from non-async code.
+//! 因为 `send` 方法不是异步方法，它可以在任意位置使用，包括跨两个 runtime 发送，
+//! 以及从非异步代码中发送。
 //!
-//! If the [`Receiver`] is closed before receiving a message which has already
-//! been sent, the message will remain in the channel until the receiver is
-//! dropped, at which point the message will be dropped immediately.
+//! 如果 [`Receiver`] 在接收一个已经发送的消息前关闭，该消息会留在通道中，
+//! 直到 receiver 被丢弃；届时消息会立即被丢弃。
 //!
-//! # Examples
+//! # 示例
 //!
 //! ```
 //! use tokio::sync::oneshot;
@@ -38,8 +35,7 @@
 //! # }
 //! ```
 //!
-//! If the sender is dropped without sending, the receiver will fail with
-//! [`error::RecvError`]:
+//! 如果发送端未发送消息就被丢弃，接收端会以 [`error::RecvError`] 失败：
 //!
 //! ```
 //! use tokio::sync::oneshot;
@@ -59,8 +55,7 @@
 //! # }
 //! ```
 //!
-//! To use a `oneshot` channel in a `tokio::select!` loop, add `&mut` in front of
-//! the channel.
+//! 如需在 `tokio::select!` 循环中使用 `oneshot` 通道，请在通道前加上 `&mut`。
 //!
 //! ```
 //! use tokio::sync::oneshot;
@@ -92,8 +87,7 @@
 //! # }
 //! ```
 //!
-//! To use a `Sender` from a destructor, put it in an [`Option`] and call
-//! [`Option::take`].
+//! 如需在析构逻辑中使用 `Sender`，请把它放入 [`Option`] 并调用 [`Option::take`]。
 //!
 //! ```
 //! use tokio::sync::oneshot;
@@ -104,7 +98,7 @@
 //! impl Drop for SendOnDrop {
 //!     fn drop(&mut self) {
 //!         if let Some(sender) = self.sender.take() {
-//!             // Using `let _ =` to ignore send errors.
+//!             // 使用 `let _ =` 忽略发送错误。
 //!             let _ = sender.send("I got dropped!");
 //!         }
 //!     }
@@ -137,12 +131,11 @@ use std::sync::atomic::Ordering::{self, AcqRel, Acquire};
 use std::task::Poll::{Pending, Ready};
 use std::task::{ready, Context, Poll, Waker};
 
-/// Sends a value to the associated [`Receiver`].
+/// 向关联的 [`Receiver`] 发送一个值。
 ///
-/// A pair of both a [`Sender`] and a [`Receiver`]  are created by the
-/// [`channel`](fn@channel) function.
+/// [`channel`](fn@channel) 函数会创建一对 [`Sender`] 和 [`Receiver`]。
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```
 /// use tokio::sync::oneshot;
@@ -164,8 +157,7 @@ use std::task::{ready, Context, Poll, Waker};
 /// # }
 /// ```
 ///
-/// If the sender is dropped without sending, the receiver will fail with
-/// [`error::RecvError`]:
+/// 如果发送端未发送消息就被丢弃，接收端会以 [`error::RecvError`] 失败：
 ///
 /// ```
 /// use tokio::sync::oneshot;
@@ -185,8 +177,7 @@ use std::task::{ready, Context, Poll, Waker};
 /// # }
 /// ```
 ///
-/// To use a `Sender` from a destructor, put it in an [`Option`] and call
-/// [`Option::take`].
+/// 如需在析构逻辑中使用 `Sender`，请把它放入 [`Option`] 并调用 [`Option::take`]。
 ///
 /// ```
 /// use tokio::sync::oneshot;
@@ -197,7 +188,7 @@ use std::task::{ready, Context, Poll, Waker};
 /// impl Drop for SendOnDrop {
 ///     fn drop(&mut self) {
 ///         if let Some(sender) = self.sender.take() {
-///             // Using `let _ =` to ignore send errors.
+///             // 使用 `let _ =` 忽略发送错误。
 ///             let _ = sender.send("I got dropped!");
 ///         }
 ///     }
@@ -225,32 +216,26 @@ pub struct Sender<T> {
     resource_span: tracing::Span,
 }
 
-/// Receives a value from the associated [`Sender`].
+/// 从关联的 [`Sender`] 接收一个值。
 ///
-/// A pair of both a [`Sender`] and a [`Receiver`]  are created by the
-/// [`channel`](fn@channel) function.
+/// [`channel`](fn@channel) 函数会创建一对 [`Sender`] 和 [`Receiver`]。
 ///
-/// This channel has no `recv` method because the receiver itself implements the
-/// [`Future`] trait. To receive a `Result<T, `[`error::RecvError`]`>`, `.await` the `Receiver` object directly.
+/// 该通道没有 `recv` 方法，因为 receiver 本身实现了 [`Future`] trait。
+/// 如需接收 `Result<T, `[`error::RecvError`]`>`，请直接 `.await` 这个 `Receiver` 对象。
 ///
-/// The `poll` method on the `Future` trait is allowed to spuriously return
-/// `Poll::Pending` even if the message has been sent. If such a spurious
-/// failure happens, then the caller will be woken when the spurious failure has
-/// been resolved so that the caller can attempt to receive the message again.
-/// Note that receiving such a wakeup does not guarantee that the next call will
-/// succeed — it could fail with another spurious failure. (A spurious failure
-/// does not mean that the message is lost. It is just delayed.)
+/// 即使消息已经发送，[`Future`] trait 的 `poll` 方法也允许伪造地返回 `Poll::Pending`。
+/// 如果发生这种伪失败，调用者会在伪失败状态解决后被唤醒，从而再次尝试接收消息。
+/// 注意，收到这种唤醒不保证下一次调用一定成功；它仍可能遇到另一次伪失败。
+/// 伪失败不表示消息丢失，只表示接收被延后。
 ///
 /// [`Future`]: trait@std::future::Future
 ///
-/// # Cancellation safety
+/// # 取消安全
 ///
-/// The `Receiver` is cancel safe. If it is used as the event in a
-/// [`tokio::select!`](crate::select) statement and some other branch
-/// completes first, it is guaranteed that no message was received on this
-/// channel.
+/// `Receiver` 是取消安全的。如果把它作为 [`tokio::select!`](crate::select) 的分支使用，
+/// 而其他分支先完成，则可以保证该通道上没有消息被接收。
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```
 /// use tokio::sync::oneshot;
@@ -272,8 +257,7 @@ pub struct Sender<T> {
 /// # }
 /// ```
 ///
-/// If the sender is dropped without sending, the receiver will fail with
-/// [`error::RecvError`]:
+/// 如果发送端未发送消息就被丢弃，接收端会以 [`error::RecvError`] 失败：
 ///
 /// ```
 /// use tokio::sync::oneshot;
@@ -293,8 +277,7 @@ pub struct Sender<T> {
 /// # }
 /// ```
 ///
-/// To use a `Receiver` in a `tokio::select!` loop, add `&mut` in front of the
-/// channel.
+/// 如需在 `tokio::select!` 循环中使用 `Receiver`，请在通道前加上 `&mut`。
 ///
 /// ```
 /// use tokio::sync::oneshot;
@@ -337,27 +320,27 @@ pub struct Receiver<T> {
 }
 
 pub mod error {
-    //! `Oneshot` error types.
+    //! `oneshot` 错误类型。
 
     use std::fmt;
 
-    /// Error returned by the `Future` implementation for `Receiver`.
+    /// `Receiver` 的 `Future` 实现返回的错误。
     ///
-    /// This error is returned by the receiver when the sender is dropped without sending.
+    /// 当发送端未发送消息就被丢弃时，接收端会返回此错误。
     #[derive(Debug, Eq, PartialEq, Clone)]
     pub struct RecvError(pub(super) ());
 
-    /// Error returned by the `try_recv` function on `Receiver`.
+    /// `Receiver` 上的 `try_recv` 函数返回的错误。
     #[derive(Debug, Eq, PartialEq, Clone)]
     pub enum TryRecvError {
-        /// The send half of the channel has not yet sent a value.
+        /// 通道的发送半边尚未发送值。
         Empty,
 
-        /// The send half of the channel was dropped without sending a value.
+        /// 通道的发送半边未发送值就被丢弃。
         Closed,
     }
 
-    // ===== impl RecvError =====
+    // ===== RecvError 实现 =====
 
     impl fmt::Display for RecvError {
         fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -367,7 +350,7 @@ pub mod error {
 
     impl std::error::Error for RecvError {}
 
-    // ===== impl TryRecvError =====
+    // ===== TryRecvError 实现 =====
 
     impl fmt::Display for TryRecvError {
         fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -384,27 +367,28 @@ pub mod error {
 use self::error::*;
 
 struct Inner<T> {
-    /// Manages the state of the inner cell.
+    /// 管理内部单元的状态位。
     state: AtomicUsize,
 
-    /// The value. This is set by `Sender` and read by `Receiver`. The state of
-    /// the cell is tracked by `state`.
+    /// 存储待传递的值。
+    ///
+    /// 该字段由 `Sender` 写入、由 `Receiver` 读取；是否允许访问由 `state` 中的状态位控制。
     value: UnsafeCell<Option<T>>,
 
-    /// The task to notify when the receiver drops without consuming the value.
+    /// 接收端未消费值就丢弃时需要通知的发送任务。
     ///
     /// ## Safety
     ///
-    /// The `TX_TASK_SET` bit in the `state` field is set if this field is
-    /// initialized. If that bit is unset, this field may be uninitialized.
+    /// 如果 `state` 字段中的 `TX_TASK_SET` 位已设置，则该字段已经初始化。
+    /// 如果该位未设置，则该字段可能尚未初始化。
     tx_task: Task,
 
-    /// The task to notify when the value is sent.
+    /// 值发送完成时需要通知的接收任务。
     ///
     /// ## Safety
     ///
-    /// The `RX_TASK_SET` bit in the `state` field is set if this field is
-    /// initialized. If that bit is unset, this field may be uninitialized.
+    /// 如果 `state` 字段中的 `RX_TASK_SET` 位已设置，则该字段已经初始化。
+    /// 如果该位未设置，则该字段可能尚未初始化。
     rx_task: Task,
 }
 
@@ -413,16 +397,14 @@ struct Task(UnsafeCell<MaybeUninit<Waker>>);
 impl Task {
     /// # Safety
     ///
-    /// The caller must do the necessary synchronization to ensure that
-    /// the [`Self::0`] contains the valid [`Waker`] during the call.
+    /// 调用方必须完成必要同步，确保调用期间 [`Self::0`] 中包含有效的 [`Waker`]。
     unsafe fn will_wake(&self, cx: &mut Context<'_>) -> bool {
         unsafe { self.with_task(|w| w.will_wake(cx.waker())) }
     }
 
     /// # Safety
     ///
-    /// The caller must do the necessary synchronization to ensure that
-    /// the [`Self::0`] contains the valid [`Waker`] during the call.
+    /// 调用方必须完成必要同步，确保调用期间 [`Self::0`] 中包含有效的 [`Waker`]。
     unsafe fn with_task<F, R>(&self, f: F) -> R
     where
         F: FnOnce(&Waker) -> R,
@@ -435,8 +417,7 @@ impl Task {
 
     /// # Safety
     ///
-    /// The caller must do the necessary synchronization to ensure that
-    /// the [`Self::0`] contains the valid [`Waker`] during the call.
+    /// 调用方必须完成必要同步，确保调用期间 [`Self::0`] 中包含有效的 [`Waker`]。
     unsafe fn drop_task(&self) {
         self.0.with_mut(|ptr| {
             let ptr: *mut Waker = unsafe { (*ptr).as_mut_ptr() };
@@ -448,8 +429,7 @@ impl Task {
 
     /// # Safety
     ///
-    /// The caller must do the necessary synchronization to ensure that
-    /// the [`Self::0`] contains the valid [`Waker`] during the call.
+    /// 调用方必须完成必要同步，确保调用期间 [`Self::0`] 中包含有效的 [`Waker`]。
     unsafe fn set_task(&self, cx: &mut Context<'_>) {
         self.0.with_mut(|ptr| {
             let ptr: *mut Waker = unsafe { (*ptr).as_mut_ptr() };
@@ -463,16 +443,14 @@ impl Task {
 #[derive(Clone, Copy)]
 struct State(usize);
 
-/// Creates a new one-shot channel for sending single values across asynchronous
-/// tasks.
+/// 创建一个新的 one-shot 通道，用于在异步任务之间发送单个值。
 ///
-/// The function returns separate "send" and "receive" handles. The `Sender`
-/// handle is used by the producer to send the value. The `Receiver` handle is
-/// used by the consumer to receive the value.
+/// 该函数会返回独立的发送和接收句柄。`Sender` 句柄由生产者使用，用于发送值；
+/// `Receiver` 句柄由消费者使用，用于接收值。
 ///
-/// Each handle can be used on separate tasks.
+/// 两个句柄可以分别在不同任务中使用。
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```
 /// use tokio::sync::oneshot;
@@ -579,26 +557,19 @@ pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
 }
 
 impl<T> Sender<T> {
-    /// Attempts to send a value on this channel, returning it back if it could
-    /// not be sent.
+    /// 尝试在此通道上发送一个值；如果无法发送，则把值原样返回。
     ///
-    /// This method consumes `self` as only one value may ever be sent on a `oneshot`
-    /// channel. It is not marked async because sending a message to a `oneshot`
-    /// channel never requires any form of waiting.  Because of this, the `send`
-    /// method can be used in both synchronous and asynchronous code without
-    /// problems.
+    /// 该方法会消耗 `self`，因为一个 `oneshot` 通道最多只能发送一个值。
+    /// 它不是 async 方法，因为向 `oneshot` 通道发送消息不需要任何形式的等待。
+    /// 因此，`send` 方法可以同时在同步代码和异步代码中使用。
     ///
-    /// A successful send occurs when it is determined that the other end of the
-    /// channel has not hung up already. An unsuccessful send would be one where
-    /// the corresponding receiver has already been deallocated. Note that a
-    /// return value of `Err` means that the data will never be received, but
-    /// a return value of `Ok` does *not* mean that the data will be received.
-    /// It is possible for the corresponding receiver to hang up immediately
-    /// after this function returns `Ok`.
+    /// 发送成功只表示调用时确认通道另一端尚未断开；发送失败表示对应的接收端已经释放。
+    /// 注意，返回 `Err` 表示数据一定不会被接收，但返回 `Ok` *不*表示数据一定会被接收。
+    /// 对应的接收端可能在本函数返回 `Ok` 后立刻断开。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Send a value to another task
+    /// 向另一个任务发送值：
     ///
     /// ```
     /// use tokio::sync::oneshot;
@@ -623,24 +594,20 @@ impl<T> Sender<T> {
         let inner = self.inner.take().unwrap();
 
         inner.value.with_mut(|ptr| unsafe {
-            // SAFETY: The receiver will not access the `UnsafeCell` unless the
-            // channel has been marked as "complete" (the `VALUE_SENT` state bit
-            // is set).
-            // That bit is only set by the sender later on in this method, and
-            // calling this method consumes `self`. Therefore, if it was possible to
-            // call this method, we know that the `VALUE_SENT` bit is unset, and
-            // the receiver is not currently accessing the `UnsafeCell`.
+            // SAFETY: 只有通道被标记为“完成”（即 `VALUE_SENT` 状态位被设置）后，
+            // 接收端才会访问 `UnsafeCell`。
+            // 该位只会在本方法后续由发送端设置，并且调用本方法会消耗 `self`。
+            // 因此，只要能够调用本方法，就说明 `VALUE_SENT` 位尚未设置，
+            // 接收端当前不会访问 `UnsafeCell`。
             *ptr = Some(t);
         });
 
         if !inner.complete() {
             unsafe {
-                // SAFETY: The receiver will not access the `UnsafeCell` unless
-                // the channel has been marked as "complete". Calling
-                // `complete()` will return true if this bit is set, and false
-                // if it is not set. Thus, if `complete()` returned false, it is
-                // safe for us to access the value, because we know that the
-                // receiver will not.
+                // SAFETY: 只有通道被标记为“完成”后，接收端才会访问 `UnsafeCell`。
+                // 调用 `complete()` 会在该位设置成功时返回 true，在未设置时返回 false。
+                // 因此，如果 `complete()` 返回 false，我们就知道接收端不会访问该值，
+                // 此处取回它是安全的。
                 return Err(inner.consume_value().unwrap());
             }
         }
@@ -657,24 +624,22 @@ impl<T> Sender<T> {
         Ok(())
     }
 
-    /// Waits for the associated [`Receiver`] handle to close.
+    /// 等待关联的 [`Receiver`] 句柄关闭。
     ///
-    /// A [`Receiver`] is closed by either calling [`close`] explicitly or the
-    /// [`Receiver`] value is dropped.
+    /// 显式调用 [`close`] 或丢弃 [`Receiver`] 值，都会关闭 [`Receiver`]。
     ///
-    /// This function is useful when paired with `select!` to abort a
-    /// computation when the receiver is no longer interested in the result.
+    /// 与 `select!` 配合使用时，该函数可在接收端不再关心结果时中止计算。
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// Returns a `Future` which must be awaited on.
+    /// 返回一个必须 `.await` 的 `Future`。
     ///
     /// [`Receiver`]: Receiver
     /// [`close`]: Receiver::close
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Basic usage
+    /// 基本用法：
     ///
     /// ```
     /// use tokio::sync::oneshot;
@@ -692,14 +657,14 @@ impl<T> Sender<T> {
     /// # }
     /// ```
     ///
-    /// Paired with select
+    /// 与 `select!` 配合：
     ///
     /// ```
     /// use tokio::sync::oneshot;
     /// use tokio::time::{self, Duration};
     ///
     /// async fn compute() -> String {
-    ///     // Complex computation returning a `String`
+    ///     // 返回 `String` 的复杂计算。
     /// # "hello".to_string()
     /// }
     ///
@@ -710,17 +675,17 @@ impl<T> Sender<T> {
     /// tokio::spawn(async move {
     ///     tokio::select! {
     ///         _ = tx.closed() => {
-    ///             // The receiver dropped, no need to do any further work
+    ///             // 接收端已丢弃，不需要继续工作。
     ///         }
     ///         value = compute() => {
-    ///             // The send can fail if the channel was closed at the exact same
-    ///             // time as when compute() finished, so just ignore the failure.
+    ///             // 如果通道关闭与 compute() 完成正好并发发生，发送可能失败，
+    ///             // 因此这里直接忽略失败。
     ///             let _ = tx.send(value);
     ///         }
     ///     }
     /// });
     ///
-    /// // Wait for up to 10 seconds
+    /// // 最多等待 10 秒。
     /// let _ = time::timeout(Duration::from_secs(10), rx).await;
     /// # }
     /// ```
@@ -743,17 +708,16 @@ impl<T> Sender<T> {
         closed.await;
     }
 
-    /// Returns `true` if the associated [`Receiver`] handle has been dropped.
+    /// 如果关联的 [`Receiver`] 句柄已经丢弃，则返回 `true`。
     ///
-    /// A [`Receiver`] is closed by either calling [`close`] explicitly or the
-    /// [`Receiver`] value is dropped.
+    /// 显式调用 [`close`] 或丢弃 [`Receiver`] 值，都会关闭 [`Receiver`]。
     ///
-    /// If `true` is returned, a call to `send` will always result in an error.
+    /// 如果返回 `true`，后续调用 `send` 一定会返回错误。
     ///
     /// [`Receiver`]: Receiver
     /// [`close`]: Receiver::close
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::oneshot;
@@ -777,27 +741,25 @@ impl<T> Sender<T> {
         state.is_closed()
     }
 
-    /// Checks whether the `oneshot` channel has been closed, and if not, schedules the
-    /// `Waker` in the provided `Context` to receive a notification when the channel is
-    /// closed.
+    /// 检查 `oneshot` 通道是否已经关闭；如果尚未关闭，则把提供的 `Context` 中的
+    /// `Waker` 注册为通道关闭时的通知目标。
     ///
-    /// A [`Receiver`] is closed by either calling [`close`] explicitly, or when the
-    /// [`Receiver`] value is dropped.
+    /// 显式调用 [`close`] 或丢弃 [`Receiver`] 值，都会关闭 [`Receiver`]。
     ///
-    /// Note that on multiple calls to poll, only the `Waker` from the `Context` passed
-    /// to the most recent call will be scheduled to receive a wakeup.
+    /// 注意，多次调用 poll 时，只有最近一次调用传入的 `Context` 中的 `Waker`
+    /// 会被注册为唤醒目标。
     ///
     /// [`Receiver`]: struct@crate::sync::oneshot::Receiver
     /// [`close`]: fn@crate::sync::oneshot::Receiver::close
     ///
-    /// # Return value
+    /// # 返回值
     ///
-    /// This function returns:
+    /// 本函数返回：
     ///
-    ///  * `Poll::Pending` if the channel is still open.
-    ///  * `Poll::Ready(())` if the channel is closed.
+    ///  * `Poll::Pending`：通道仍处于打开状态。
+    ///  * `Poll::Ready(())`：通道已经关闭。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::oneshot;
@@ -820,7 +782,7 @@ impl<T> Sender<T> {
     pub fn poll_closed(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         ready!(crate::trace::trace_leaf(cx));
 
-        // Keep track of task budget
+        // 跟踪协作式调度预算。
         let coop = ready!(crate::task::coop::poll_proceed(cx));
 
         let inner = self.inner.as_ref().unwrap();
@@ -839,7 +801,7 @@ impl<T> Sender<T> {
                 state = State::unset_tx_task(&inner.state);
 
                 if state.is_closed() {
-                    // Set the flag again so that the waker is released in drop
+                    // 重新设置标志，确保 drop 路径会释放 waker。
                     State::set_tx_task(&inner.state);
                     coop.made_progress();
                     return Ready(());
@@ -850,12 +812,12 @@ impl<T> Sender<T> {
         }
 
         if !state.is_tx_task_set() {
-            // Attempt to set the task
+            // 尝试注册当前任务。
             unsafe {
                 inner.tx_task.set_task(cx);
             }
 
-            // Update the state
+            // 发布任务已注册状态。
             state = State::set_tx_task(&inner.state);
 
             if state.is_closed() {
@@ -885,25 +847,21 @@ impl<T> Drop for Sender<T> {
 }
 
 impl<T> Receiver<T> {
-    /// Prevents the associated [`Sender`] handle from sending a value.
+    /// 阻止关联的 [`Sender`] 句柄继续发送值。
     ///
-    /// Any `send` operation which happens after calling `close` is guaranteed
-    /// to fail. After calling `close`, [`try_recv`] should be called to
-    /// receive a value if one was sent **before** the call to `close`
-    /// completed.
+    /// 调用 `close` 之后发生的任何 `send` 操作都保证会失败。调用 `close` 后，
+    /// 如果有值在 `close` 完成**之前**已经发送，则应调用 [`try_recv`] 接收该值。
     ///
-    /// This function is useful to perform a graceful shutdown and ensure that a
-    /// value will not be sent into the channel and never received.
+    /// 该函数适合用于优雅关闭，确保不会有值被发送进通道后永远无人接收。
     ///
-    /// `close` is no-op if a message is already received or the channel
-    /// is already closed.
+    /// 如果消息已经被接收，或通道已经关闭，则 `close` 不执行任何操作。
     ///
     /// [`Sender`]: Sender
     /// [`try_recv`]: Receiver::try_recv
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Prevent a value from being sent
+    /// 阻止继续发送值：
     ///
     /// ```
     /// use tokio::sync::oneshot;
@@ -927,7 +885,7 @@ impl<T> Receiver<T> {
     /// # }
     /// ```
     ///
-    /// Receive a value sent **before** calling `close`
+    /// 接收调用 `close` **之前**已经发送的值：
     ///
     /// ```
     /// use tokio::sync::oneshot;
@@ -958,14 +916,14 @@ impl<T> Receiver<T> {
         }
     }
 
-    /// Checks if this receiver is terminated.
+    /// 检查此 receiver 是否已经终止。
     ///
-    /// This function returns true if this receiver has already yielded a [`Poll::Ready`] result.
-    /// If so, this receiver should no longer be polled.
+    /// 如果此 receiver 已经产出过 [`Poll::Ready`] 结果，本函数返回 true。
+    /// 在这种情况下，不应再继续 poll 此 receiver。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Sending a value and polling it.
+    /// 发送一个值并 poll 它：
     ///
     /// ```
     /// use tokio::sync::oneshot;
@@ -976,25 +934,25 @@ impl<T> Receiver<T> {
     /// # async fn main() {
     /// let (tx, mut rx) = oneshot::channel();
     ///
-    /// // A receiver is not terminated when it is initialized.
+    /// // receiver 初始化后并未终止。
     /// assert!(!rx.is_terminated());
     ///
-    /// // A receiver is not terminated it is polled and is still pending.
+    /// // receiver 被 poll 后仍处于 pending 时，也尚未终止。
     /// let poll = futures::poll!(&mut rx);
     /// assert_eq!(poll, Poll::Pending);
     /// assert!(!rx.is_terminated());
     ///
-    /// // A receiver is not terminated if a value has been sent, but not yet read.
+    /// // 值已经发送但尚未读取时，receiver 仍未终止。
     /// tx.send(0).unwrap();
     /// assert!(!rx.is_terminated());
     ///
-    /// // A receiver *is* terminated after it has been polled and yielded a value.
+    /// // receiver 被 poll 并产出值后，就已经终止。
     /// assert_eq!((&mut rx).await, Ok(0));
     /// assert!(rx.is_terminated());
     /// # }
     /// ```
     ///
-    /// Dropping the sender.
+    /// 丢弃发送端：
     ///
     /// ```
     /// use tokio::sync::oneshot;
@@ -1003,11 +961,11 @@ impl<T> Receiver<T> {
     /// # async fn main() {
     /// let (tx, mut rx) = oneshot::channel::<()>();
     ///
-    /// // A receiver is not immediately terminated when the sender is dropped.
+    /// // 发送端丢弃后，receiver 不会立即终止。
     /// drop(tx);
     /// assert!(!rx.is_terminated());
     ///
-    /// // A receiver *is* terminated after it has been polled and yielded an error.
+    /// // receiver 被 poll 并产出错误后，才会终止。
     /// let _ = (&mut rx).await.unwrap_err();
     /// assert!(rx.is_terminated());
     /// # }
@@ -1016,17 +974,16 @@ impl<T> Receiver<T> {
         self.inner.is_none()
     }
 
-    /// Checks if a channel is empty.
+    /// 检查通道是否为空。
     ///
-    /// This method returns `true` if the channel has no messages.
+    /// 如果通道中没有消息，本方法返回 `true`。
     ///
-    /// It is not necessarily safe to poll an empty receiver, which may have
-    /// already yielded a value. Use [`is_terminated()`][Self::is_terminated]
-    /// to check whether or not a receiver can be safely polled, instead.
+    /// 空 receiver 不一定可以安全地 poll，因为它可能已经产出过值。
+    /// 如需判断 receiver 是否还能安全 poll，请改用 [`is_terminated()`][Self::is_terminated]。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Sending a value.
+    /// 发送一个值：
     ///
     /// ```
     /// use tokio::sync::oneshot;
@@ -1044,7 +1001,7 @@ impl<T> Receiver<T> {
     /// # }
     /// ```
     ///
-    /// Dropping the sender.
+    /// 丢弃发送端：
     ///
     /// ```
     /// use tokio::sync::oneshot;
@@ -1053,17 +1010,17 @@ impl<T> Receiver<T> {
     /// # async fn main() {
     /// let (tx, mut rx) = oneshot::channel::<()>();
     ///
-    /// // A channel is empty if the sender is dropped.
+    /// // 发送端丢弃后，通道为空。
     /// drop(tx);
     /// assert!(rx.is_empty());
     ///
-    /// // A closed channel still yields an error, however.
+    /// // 不过，已关闭通道仍会产出错误。
     /// (&mut rx).await.expect_err("should yield an error");
     /// assert!(rx.is_empty());
     /// # }
     /// ```
     ///
-    /// Terminated channels are empty.
+    /// 已终止通道为空：
     ///
     /// ```should_panic,ignore-wasm
     /// use tokio::sync::oneshot;
@@ -1074,56 +1031,49 @@ impl<T> Receiver<T> {
     ///     tx.send(0).unwrap();
     ///     let _ = (&mut rx).await;
     ///
-    ///     // NB: an empty channel is not necessarily safe to poll!
+    ///     // 注意：空通道不一定可以安全 poll。
     ///     assert!(rx.is_empty());
     ///     let _ = (&mut rx).await;
     /// }
     /// ```
     pub fn is_empty(&self) -> bool {
         let Some(inner) = self.inner.as_ref() else {
-            // The channel has already terminated.
+            // 通道已经终止。
             return true;
         };
 
         let state = State::load(&inner.state, Acquire);
         if state.is_complete() {
-            // SAFETY: If `state.is_complete()` returns true, then the
-            // `VALUE_SENT` bit has been set and the sender side of the
-            // channel will no longer attempt to access the inner
-            // `UnsafeCell`. Therefore, it is now safe for us to access the
-            // cell.
+            // SAFETY: 如果 `state.is_complete()` 返回 true，则 `VALUE_SENT` 位已经设置，
+            // 通道发送端不会再尝试访问内部 `UnsafeCell`。因此，此时由接收端访问该单元是安全的。
             //
-            // The channel is empty if it does not have a value.
+            // 如果没有值，通道为空。
             unsafe { !inner.has_value() }
         } else {
-            // The receiver closed the channel or no value has been sent yet.
+            // 接收端关闭了通道，或尚未有值发送。
             true
         }
     }
 
-    /// Attempts to receive a value.
+    /// 尝试接收一个值。
     ///
-    /// If a pending value exists in the channel, it is returned. If no value
-    /// has been sent, the current task **will not** be registered for
-    /// future notification.
+    /// 如果通道中存在待接收的值，则返回该值。如果尚未发送值，
+    /// 当前任务**不会**被注册为后续通知目标。
     ///
-    /// This function is useful to call from outside the context of an
-    /// asynchronous task.
+    /// 该函数适合在异步任务上下文之外调用。
     ///
-    /// Note that unlike the `poll` method, the `try_recv` method cannot fail
-    /// spuriously. Any send or close event that happens before this call to
-    /// `try_recv` will be correctly returned to the caller.
+    /// 注意，与 `poll` 方法不同，`try_recv` 不会伪失败。
+    /// 在本次 `try_recv` 调用前发生的任何发送或关闭事件，都会正确返回给调用者。
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// - `Ok(T)` if a value is pending in the channel.
-    /// - `Err(TryRecvError::Empty)` if no value has been sent yet.
-    /// - `Err(TryRecvError::Closed)` if the sender has dropped without sending
-    ///   a value, or if the message has already been received.
+    /// - `Ok(T)`：通道中存在待接收的值。
+    /// - `Err(TryRecvError::Empty)`：尚未发送值。
+    /// - `Err(TryRecvError::Closed)`：发送端未发送值就被丢弃，或消息已经被接收。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// `try_recv` before a value is sent, then after.
+    /// 在发送值之前和之后分别调用 `try_recv`：
     ///
     /// ```
     /// use tokio::sync::oneshot;
@@ -1134,12 +1084,12 @@ impl<T> Receiver<T> {
     /// let (tx, mut rx) = oneshot::channel();
     ///
     /// match rx.try_recv() {
-    ///     // The channel is currently empty
+    ///     // 通道当前为空。
     ///     Err(TryRecvError::Empty) => {}
     ///     _ => unreachable!(),
     /// }
     ///
-    /// // Send a value
+    /// // 发送一个值。
     /// tx.send("hello").unwrap();
     ///
     /// match rx.try_recv() {
@@ -1149,7 +1099,7 @@ impl<T> Receiver<T> {
     /// # }
     /// ```
     ///
-    /// `try_recv` when the sender dropped before sending a value
+    /// 发送端未发送值就丢弃时调用 `try_recv`：
     ///
     /// ```
     /// use tokio::sync::oneshot;
@@ -1162,7 +1112,7 @@ impl<T> Receiver<T> {
     /// drop(tx);
     ///
     /// match rx.try_recv() {
-    ///     // The channel will never receive a value.
+    ///     // 该通道永远不会再收到值。
     ///     Err(TryRecvError::Closed) => {}
     ///     _ => unreachable!(),
     /// }
@@ -1173,11 +1123,8 @@ impl<T> Receiver<T> {
             let state = State::load(&inner.state, Acquire);
 
             if state.is_complete() {
-                // SAFETY: If `state.is_complete()` returns true, then the
-                // `VALUE_SENT` bit has been set and the sender side of the
-                // channel will no longer attempt to access the inner
-                // `UnsafeCell`. Therefore, it is now safe for us to access the
-                // cell.
+                // SAFETY: 如果 `state.is_complete()` 返回 true，则 `VALUE_SENT` 位已经设置，
+                // 通道发送端不会再尝试访问内部 `UnsafeCell`。因此，此时由接收端访问该单元是安全的。
                 match unsafe { inner.consume_value() } {
                     Some(value) => {
                         #[cfg(all(tokio_unstable, feature = "tracing"))]
@@ -1195,7 +1142,7 @@ impl<T> Receiver<T> {
             } else if state.is_closed() {
                 Err(TryRecvError::Closed)
             } else {
-                // Not ready, this does not clear `inner`
+                // 尚未就绪；此分支不会清空 `inner`，后续仍可继续尝试接收。
                 return Err(TryRecvError::Empty);
             }
         } else {
@@ -1206,14 +1153,13 @@ impl<T> Receiver<T> {
         result
     }
 
-    /// Blocking receive to call outside of asynchronous contexts.
+    /// 用于异步上下文之外的阻塞接收。
     ///
-    /// # Panics
+    /// # 触发 panic 的条件
     ///
-    /// This function panics if called within an asynchronous execution
-    /// context.
+    /// 如果在异步执行上下文中调用该函数，则会 panic。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -1248,8 +1194,7 @@ impl<T> Drop for Receiver<T> {
             let state = inner.close();
 
             if state.is_complete() {
-                // SAFETY: we have ensured that the `VALUE_SENT` bit has been set,
-                // so only the receiver can access the value.
+                // SAFETY: 已确认 `VALUE_SENT` 位已经设置，因此只有接收端能访问该值。
                 drop(unsafe { inner.consume_value() });
             }
 
@@ -1269,7 +1214,7 @@ impl<T> Future for Receiver<T> {
     type Output = Result<T, RecvError>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        // If `inner` is `None`, then `poll()` has already completed.
+        // 如果 `inner` 为 `None`，说明 `poll()` 已经完成过。
         #[cfg(all(tokio_unstable, feature = "tracing"))]
         let _res_span = self.resource_span.clone().entered();
         #[cfg(all(tokio_unstable, feature = "tracing"))]
@@ -1303,7 +1248,7 @@ impl<T> Inner<T> {
         }
 
         if prev.is_rx_task_set() {
-            // TODO: Consume waker?
+            // TODO: 是否需要消费 waker？
             unsafe {
                 self.rx_task.with_task(Waker::wake_by_ref);
             }
@@ -1314,10 +1259,10 @@ impl<T> Inner<T> {
 
     fn poll_recv(&self, cx: &mut Context<'_>) -> Poll<Result<T, RecvError>> {
         ready!(crate::trace::trace_leaf(cx));
-        // Keep track of task budget
+        // 跟踪协作式调度预算。
         let coop = ready!(crate::task::coop::poll_proceed(cx));
 
-        // Load the state
+        // 读取通道状态。
         let mut state = State::load(&self.state, Acquire);
 
         if state.is_complete() {
@@ -1333,20 +1278,17 @@ impl<T> Inner<T> {
             if state.is_rx_task_set() {
                 let will_notify = unsafe { self.rx_task.will_wake(cx) };
 
-                // Check if the task is still the same
+                // 检查注册的任务是否仍是同一个。
                 if !will_notify {
-                    // Unset the task
+                    // 清除旧任务。
                     state = State::unset_rx_task(&self.state);
                     if state.is_complete() {
-                        // Set the flag again so that the waker is released in drop
+                        // 重新设置标志，确保 drop 路径会释放 waker。
                         State::set_rx_task(&self.state);
 
                         coop.made_progress();
-                        // SAFETY: If `state.is_complete()` returns true, then the
-                        // `VALUE_SENT` bit has been set and the sender side of the
-                        // channel will no longer attempt to access the inner
-                        // `UnsafeCell`. Therefore, it is now safe for us to access the
-                        // cell.
+                        // SAFETY: 如果 `state.is_complete()` 返回 true，则 `VALUE_SENT` 位已经设置，
+                        // 通道发送端不会再尝试访问内部 `UnsafeCell`。因此，此时由接收端访问该单元是安全的。
                         return match unsafe { self.consume_value() } {
                             Some(value) => Ready(Ok(value)),
                             None => Ready(Err(RecvError(()))),
@@ -1358,12 +1300,12 @@ impl<T> Inner<T> {
             }
 
             if !state.is_rx_task_set() {
-                // Attempt to set the task
+                // 尝试注册当前任务。
                 unsafe {
                     self.rx_task.set_task(cx);
                 }
 
-                // Update the state
+                // 发布任务已注册状态。
                 state = State::set_rx_task(&self.state);
 
                 if state.is_complete() {
@@ -1381,7 +1323,7 @@ impl<T> Inner<T> {
         }
     }
 
-    /// Called by `Receiver` to indicate that the value will never be received.
+    /// 由 `Receiver` 调用，表示该值永远不会再被接收。
     fn close(&self) -> State {
         let prev = State::set_closed(&self.state);
 
@@ -1393,42 +1335,40 @@ impl<T> Inner<T> {
 
         if prev.is_rx_task_set() && !prev.is_complete() {
             State::unset_rx_task(&self.state);
-            // SAFETY: The sender only accesses `rx_task` (via
-            // `wake_by_ref`) in `complete()` after successfully setting
-            // `VALUE_SENT`. But `set_complete` will not set `VALUE_SENT`
-            // if `CLOSED` is already set (its CAS loop breaks early).
-            // Since `prev` shows that `VALUE_SENT` was not set before we
-            // set `CLOSED`, the sender can no longer set `VALUE_SENT` and
-            // will never access `rx_task`. Therefore, we have exclusive
-            // access here.
+            // SAFETY: 发送端只会在 `complete()` 成功设置 `VALUE_SENT` 后，
+            // 通过 `wake_by_ref` 访问 `rx_task`。但如果 `CLOSED` 已设置，
+            // `set_complete` 不会设置 `VALUE_SENT`（它的 CAS 循环会提前退出）。
+            // `prev` 表明在我们设置 `CLOSED` 前 `VALUE_SENT` 尚未设置，
+            // 因此发送端已经无法再设置 `VALUE_SENT`，也就不会再访问 `rx_task`。
+            // 所以此处拥有独占访问权。
             unsafe { self.rx_task.drop_task() };
         }
 
         prev
     }
 
-    /// Consumes the value. This function does not check `state`.
+    /// 消费通道中的值。
+    ///
+    /// 该函数不会检查 `state`。
     ///
     /// # Safety
     ///
-    /// Calling this method concurrently on multiple threads will result in a
-    /// data race. The `VALUE_SENT` state bit is used to ensure that only the
-    /// sender *or* the receiver will call this method at a given point in time.
-    /// If `VALUE_SENT` is not set, then only the sender may call this method;
-    /// if it is set, then only the receiver may call this method.
+    /// 在多个线程上并发调用该方法会导致数据竞争。`VALUE_SENT` 状态位用于保证任一时刻
+    /// 只有发送端*或*接收端会调用该方法。如果 `VALUE_SENT` 未设置，则只有发送端可以调用；
+    /// 如果已经设置，则只有接收端可以调用。
     unsafe fn consume_value(&self) -> Option<T> {
         self.value.with_mut(|ptr| unsafe { (*ptr).take() })
     }
 
-    /// Returns true if there is a value. This function does not check `state`.
+    /// 如果当前保存了值，则返回 true。
+    ///
+    /// 该函数不会检查 `state`。
     ///
     /// # Safety
     ///
-    /// Calling this method concurrently on multiple threads will result in a
-    /// data race. The `VALUE_SENT` state bit is used to ensure that only the
-    /// sender *or* the receiver will call this method at a given point in time.
-    /// If `VALUE_SENT` is not set, then only the sender may call this method;
-    /// if it is set, then only the receiver may call this method.
+    /// 在多个线程上并发调用该方法会导致数据竞争。`VALUE_SENT` 状态位用于保证任一时刻
+    /// 只有发送端*或*接收端会调用该方法。如果 `VALUE_SENT` 未设置，则只有发送端可以调用；
+    /// 如果已经设置，则只有接收端可以调用。
     unsafe fn has_value(&self) -> bool {
         self.value.with(|ptr| unsafe { (*ptr).is_some() })
     }
@@ -1457,12 +1397,10 @@ impl<T> Drop for Inner<T> {
             }
         }
 
-        // SAFETY: we have `&mut self`, and therefore we have
-        // exclusive access to the value.
+        // SAFETY: 这里持有 `&mut self`，因此拥有对值的独占访问权。
         unsafe {
-            // Note: the assertion holds because if the value has been sent by sender,
-            // we must ensure that the value must have been consumed by the receiver before
-            // dropping the `Inner`.
+            // 注意：该断言成立，因为如果值已经由发送端发出，
+            // 在丢弃 `Inner` 前必须保证它已经被接收端消费。
             debug_assert!(self.consume_value().is_none());
         }
     }
@@ -1478,28 +1416,26 @@ impl<T: fmt::Debug> fmt::Debug for Inner<T> {
     }
 }
 
-/// Indicates that a waker for the receiving task has been set.
+/// 表示已经设置接收任务的 waker。
 ///
 /// # Safety
 ///
-/// If this bit is not set, the `rx_task` field may be uninitialized.
+/// 如果该位未设置，`rx_task` 字段可能尚未初始化。
 const RX_TASK_SET: usize = 0b00001;
-/// Indicates that a value has been stored in the channel's inner `UnsafeCell`.
+/// 表示值已经存入通道内部的 `UnsafeCell`。
 ///
 /// # Safety
 ///
-/// This bit controls which side of the channel is permitted to access the
-/// `UnsafeCell`. If it is set, the `UnsafeCell` may ONLY be accessed by the
-/// receiver. If this bit is NOT set, the `UnsafeCell` may ONLY be accessed by
-/// the sender.
+/// 该位控制通道哪一侧可以访问 `UnsafeCell`。如果该位已设置，`UnsafeCell` **只能**
+/// 由接收端访问；如果该位未设置，`UnsafeCell` **只能**由发送端访问。
 const VALUE_SENT: usize = 0b00010;
 const CLOSED: usize = 0b00100;
 
-/// Indicates that a waker for the sending task has been set.
+/// 表示已经设置发送任务的 waker。
 ///
 /// # Safety
 ///
-/// If this bit is not set, the `tx_task` field may be uninitialized.
+/// 如果该位未设置，`tx_task` 字段可能尚未初始化。
 const TX_TASK_SET: usize = 0b01000;
 
 impl State {
@@ -1512,27 +1448,22 @@ impl State {
     }
 
     fn set_complete(cell: &AtomicUsize) -> State {
-        // This method is a compare-and-swap loop rather than a fetch-or like
-        // other `set_$WHATEVER` methods on `State`. This is because we must
-        // check if the state has been closed before setting the `VALUE_SENT`
-        // bit.
+        // 该方法使用 compare-and-swap 循环，而不是像其它 `State` 上的
+        // `set_$WHATEVER` 方法那样使用 fetch-or，因为设置 `VALUE_SENT` 位前，
+        // 必须先检查状态是否已经关闭。
         //
-        // We don't want to set both the `VALUE_SENT` bit if the `CLOSED`
-        // bit is already set, because `VALUE_SENT` will tell the receiver that
-        // it's okay to access the inner `UnsafeCell`. Immediately after calling
-        // `set_complete`, if the channel was closed, the sender will _also_
-        // access the `UnsafeCell` to take the value back out, so if a
-        // `poll_recv` or `try_recv` call is occurring concurrently, both
-        // threads may try to access the `UnsafeCell` if we were to set the
-        // `VALUE_SENT` bit on a closed channel.
+        // 如果 `CLOSED` 位已经设置，就不能再设置 `VALUE_SENT` 位，因为 `VALUE_SENT`
+        // 会告诉接收端可以访问内部 `UnsafeCell`。调用 `set_complete` 后，如果通道已关闭，
+        // 发送端也会访问 `UnsafeCell` 以取回值；如果此时 `poll_recv` 或 `try_recv`
+        // 正在并发执行，在已关闭通道上设置 `VALUE_SENT` 位会让两个线程都可能访问
+        // `UnsafeCell`。
         let mut state = cell.load(Ordering::Relaxed);
         loop {
             if State(state).is_closed() {
                 break;
             }
-            // TODO: This could be `Release`, followed by an `Acquire` fence *if*
-            // the `RX_TASK_SET` flag is set. However, `loom` does not support
-            // fences yet.
+            // TODO: 如果设置了 `RX_TASK_SET` 标志，这里可以改成 `Release`，
+            // 后接一个 `Acquire` fence。不过 `loom` 目前还不支持 fence。
             match cell.compare_exchange_weak(
                 state,
                 state | VALUE_SENT,
@@ -1565,8 +1496,7 @@ impl State {
     }
 
     fn set_closed(cell: &AtomicUsize) -> State {
-        // Acquire because we want all later writes (attempting to poll) to be
-        // ordered after this.
+        // 使用 Acquire，是为了让后续所有写入（尝试 poll）都排在这次关闭标记之后。
         let val = cell.fetch_or(CLOSED, Acquire);
         State(val)
     }

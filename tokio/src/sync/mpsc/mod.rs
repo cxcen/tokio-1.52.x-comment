@@ -1,104 +1,84 @@
 #![cfg_attr(not(feature = "sync"), allow(dead_code, unreachable_pub))]
 
-//! A multi-producer, single-consumer queue for sending values between
-//! asynchronous tasks.
+//! 多生产者、单消费者队列，用于在异步任务之间传递值。
 //!
-//! This module provides two variants of the channel: bounded and unbounded. The
-//! bounded variant has a limit on the number of messages that the channel can
-//! store, and if this limit is reached, trying to send another message will
-//! wait until a message is received from the channel. An unbounded channel has
-//! an infinite capacity, so the `send` method will always complete immediately.
-//! This makes the [`UnboundedSender`] usable from both synchronous and
-//! asynchronous code.
+//! 本模块提供两种通道：
 //!
-//! Similar to the `mpsc` channels provided by `std`, the channel constructor
-//! functions provide separate send and receive handles, [`Sender`] and
-//! [`Receiver`] for the bounded channel, [`UnboundedSender`] and
-//! [`UnboundedReceiver`] for the unbounded channel. If there is no message to read,
-//! the current task will be notified when a new value is sent. [`Sender`] and
-//! [`UnboundedSender`] allow sending values into the channel. If the bounded
-//! channel is at capacity, the send is rejected and the task will be notified
-//! when additional capacity is available. In other words, the channel provides
-//! backpressure.
+//! - 有界通道：最多缓存指定数量的消息。缓冲区满时，继续发送会等待接收端消费消息，
+//!   因而提供背压。
+//! - 无界通道：不等待容量，`send` 会立即完成；因此 [`UnboundedSender`] 可以在同步和
+//!   异步代码中使用。
 //!
-//! This channel is also suitable for the single-producer single-consumer
-//! use-case. (Unless you only need to send one message, in which case you
-//! should use the [oneshot] channel.)
+//! 与 `std` 的 `mpsc` 通道类似，构造函数会返回独立的发送端和接收端：
 //!
-//! # Disconnection
+//! - 有界通道使用 [`Sender`] 和 [`Receiver`]。
+//! - 无界通道使用 [`UnboundedSender`] 和 [`UnboundedReceiver`]。
 //!
-//! When all [`Sender`] handles have been dropped, it is no longer
-//! possible to send values into the channel. This is considered the termination
-//! event of the stream. Once all senders have been dropped and any remaining
-//! buffered values have been received, `Receiver::recv` returns `None`
-//! (and `Receiver::poll_recv` returns `Poll::Ready(None)`).
+//! 当没有可读消息时，当前任务会在新值发送后被唤醒。该通道也适用于单生产者、单消费者
+//! 场景；如果只需要发送一个消息，应使用 [oneshot] 通道。
 //!
-//! If the [`Receiver`] handle is dropped, then messages can no longer
-//! be read out of the channel. In this case, all further attempts to send will
-//! result in an error. Additionally, all unread messages will be drained from the
-//! channel and dropped.
+//! # 断开连接
 //!
-//! # Clean Shutdown
+//! 当所有 [`Sender`] 都被丢弃后，通道不再允许发送新值。这是流的终止事件：所有发送端
+//! 丢弃且剩余缓冲值被接收完毕后，`Receiver::recv` 返回 `None`，
+//! `Receiver::poll_recv` 返回 `Poll::Ready(None)`。
 //!
-//! When the [`Receiver`] is dropped, it is possible for unprocessed messages to
-//! remain in the channel. Instead, it is usually desirable to perform a "clean"
-//! shutdown. To do this, the receiver first calls `close`, which will prevent
-//! any further messages to be sent into the channel. Then, the receiver
-//! consumes the channel to completion, at which point the receiver can be
-//! dropped.
+//! 如果 [`Receiver`] 被丢弃，通道中的消息再也不能被读取。此后所有发送都会失败，尚未
+//! 读取的消息会从通道中 drain 并被丢弃。
 //!
-//! # Communicating between sync and async code
+//! # 干净关闭
 //!
-//! When you want to communicate between synchronous and asynchronous code, there
-//! are two situations to consider:
+//! 直接丢弃 [`Receiver`] 可能留下未处理消息。需要干净关闭时，接收端应先调用 `close`
+//! 阻止后续发送，再持续接收直到通道完成，最后再丢弃接收端。
 //!
-//! **Bounded channel**: If you need a bounded channel, you should use a bounded
-//! Tokio `mpsc` channel for both directions of communication. Instead of calling
-//! the async [`send`][bounded-send] or [`recv`][bounded-recv] methods, in
-//! synchronous code you will need to use the [`blocking_send`][blocking-send] or
-//! [`blocking_recv`][blocking-recv] methods.
+//! # 同步与异步代码通信
 //!
-//! **Unbounded channel**: You should use the kind of channel that matches where
-//! the receiver is. So for sending a message _from async to sync_, you should
-//! use [the standard library unbounded channel][std-unbounded] or
-//! [crossbeam][crossbeam-unbounded].  Similarly, for sending a message _from sync
-//! to async_, you should use an unbounded Tokio `mpsc` channel.
+//! 在同步代码和异步代码之间通信时，需要区分两种情况：
 //!
-//! Please be aware that the above remarks were written with the `mpsc` channel
-//! in mind, but they can also be generalized to other kinds of channels. In
-//! general, any channel method that isn't marked async can be called anywhere,
-//! including outside of the runtime. For example, sending a message on a
-//! [oneshot] channel from outside the runtime is perfectly fine.
+//! - **有界通道**：两端都应使用 Tokio 的有界 `mpsc` 通道。同步代码中不要调用异步
+//!   [`send`][bounded-send] 或 [`recv`][bounded-recv]，而应使用
+//!   [`blocking_send`][blocking-send] 或 [`blocking_recv`][blocking-recv]。
+//! - **无界通道**：应根据接收端所在环境选择通道。async 到 sync 可使用
+//!   [标准库无界通道][std-unbounded] 或 [crossbeam][crossbeam-unbounded]；sync 到
+//!   async 可使用 Tokio 的无界 `mpsc` 通道。
 //!
-//! # Multiple runtimes
+//! 这些原则虽然以 `mpsc` 为例，也适用于其他通道：任何未标记为 async 的通道方法都可以
+//! 在 runtime 外部调用。例如，在 runtime 外部通过 [oneshot] 通道发送消息是允许的。
 //!
-//! The `mpsc` channel is runtime agnostic. You can freely move it between
-//! different instances of the Tokio runtime or even use it from non-Tokio
-//! runtimes.
+//! # 多 runtime
 //!
-//! When used in a Tokio runtime, it participates in
-//! [cooperative scheduling](crate::task::coop#cooperative-scheduling) to avoid
-//! starvation. This feature does not apply when used from non-Tokio runtimes.
+//! `mpsc` 通道与 runtime 无关，可以在不同 Tokio runtime 之间移动，也可以在非 Tokio
+//! runtime 中使用。
 //!
-//! As an exception, methods ending in `_timeout` are not runtime agnostic
-//! because they require access to the Tokio timer. See the documentation of
-//! each `*_timeout` method for more information on its use.
+//! 在 Tokio runtime 中使用时，它会参与
+//! [协作式调度](crate::task::coop#cooperative-scheduling)，避免任务长时间占用执行权。
+//! 该特性不适用于非 Tokio runtime。
 //!
-//! # Allocation behavior
+//! 例外是以 `_timeout` 结尾的方法：它们需要访问 Tokio timer，因此不是 runtime 无关的。
+//! 具体用法见各个 `*_timeout` 方法的文档。
 //!
-//! <div class="warning">The implementation details described in this section may change in future
-//! Tokio releases.</div>
+//! # 分配行为
 //!
-//! The mpsc channel stores elements in blocks. Blocks are organized in a linked list. Sending
-//! pushes new elements onto the block at the front of the list, and receiving pops them off the
-//! one at the back. A block can hold 32 messages on a 64-bit target and 16 messages on a 32-bit
-//! target. This number is independent of channel and message size. Each block also stores 4
-//! pointer-sized values for bookkeeping (so on a 64-bit machine, each message has 1 byte of
-//! overhead).
+//! <div class="warning">本节描述的是当前实现细节，后续 Tokio 版本可能调整。</div>
 //!
-//! When all values in a block have been received, it becomes empty. It will then be freed, unless
-//! the channel's first block (where newly-sent elements are being stored) has no next block. In
-//! that case, the empty block is reused as the next block.
+//! `mpsc` 通道把元素存储在块中，块之间组成链表。发送端在链表前端所在的块中追加元素，
+//! 接收端从链表后端弹出元素。一个块在 64 位目标上容纳 32 条消息，在 32 位目标上容纳
+//! 16 条消息；这个数量与通道容量和消息大小无关。每个块还保存 4 个指针宽度的簿记值，
+//! 因此在 64 位机器上，每条消息约有 1 字节额外开销。
+//!
+//! 当一个块中的所有值都已接收，它会变为空块。空块通常会被释放；如果通道第一个块
+//! 没有后继块，则该空块会作为下一个块复用。
+//!
+//! # 实现说明
+//!
+//! - 有界通道通过 `batch_semaphore` 的 permit 表示剩余容量；发送方必须先取得
+//!   permit，接收方消费消息后再归还 permit，从而形成背压。
+//! - 无界通道复用同一套链表队列，但不等待容量；它用一个原子计数记录待接收消息数，
+//!   并把最低位作为关闭标记。
+//! - 所有 mpsc 变体都把消息存入块链表。发送方用递增的全局位置认领槽位，接收方按
+//!   FIFO 顺序读取并负责回收或复用空块。
+//! - 关闭有两条路径：最后一个发送方会写入合成的关闭标记，接收方主动关闭则会关闭
+//!   容量控制结构并继续 drain 已缓冲的消息。
 //!
 //! [`Sender`]: crate::sync::mpsc::Sender
 //! [`Receiver`]: crate::sync::mpsc::Receiver
@@ -132,10 +112,14 @@ pub use self::unbounded::{
 
 pub mod error;
 
-/// The number of values a block can contain.
+/// 一个块可容纳的值数量。
 ///
-/// This value must be a power of 2. It also must be smaller than the number of
-/// bits in `usize`.
+/// 该值必须是 `2` 的幂，并且必须小于 `usize` 的位数。
+///
+/// # 实现说明
+///
+/// `BLOCK_CAP` 同时决定块内槽位数量和 `ready_slots` 位图布局。`loom` 使用更小的
+/// 值以压缩状态空间，让并发交错更容易被模型检查覆盖。
 #[cfg(all(target_pointer_width = "64", not(loom)))]
 pub(crate) const BLOCK_CAP: usize = 32;
 

@@ -3,35 +3,27 @@ use crate::runtime::context;
 use std::future::poll_fn;
 use std::task::{ready, Poll};
 
-/// Yields execution back to the Tokio runtime.
+/// 把执行权让回 Tokio 运行时。
 ///
-/// A task yields by awaiting on `yield_now()`, and may resume when that future
-/// completes (with no output.) The current task will be re-added as a pending
-/// task at the _back_ of the pending queue. Any other pending tasks will be
-/// scheduled. No other waking is required for the task to continue.
+/// 任务通过等待 `yield_now()` 来让出执行权，并可在该 future 完成后继续运行。
+/// 此 future 不产生输出。当前任务会作为 pending 任务重新加入 pending 队列尾部，
+/// 其他 pending 任务将有机会被调度。当前任务继续运行不需要额外唤醒。
 ///
-/// See also the usage example in the [task module](index.html#yield_now).
+/// 另见 [task 模块](index.html#yield_now)中的用法示例。
 ///
-/// ## Non-guarantees
+/// ## 不保证事项
 ///
-/// This function may not yield all the way up to the executor if there are any
-/// special combinators above it in the call stack. For example, if a
-/// [`tokio::select!`] has another branch complete during the same poll as the
-/// `yield_now()`, then the yield is not propagated all the way up to the
-/// runtime.
+/// 如果调用栈上层存在特殊组合器，此函数未必会一路让出到执行器。
+/// 例如，如果 [`tokio::select!`] 的另一个分支在与 `yield_now()` 相同的一次 poll 中完成，
+/// 这次让出就不会继续传播到运行时。
 ///
-/// It is generally not guaranteed that the runtime behaves like you expect it
-/// to when deciding which task to schedule next after a call to `yield_now()`.
-/// In particular, the runtime may choose to poll the task that just ran
-/// `yield_now()` again immediately without polling any other tasks first. For
-/// example, the runtime will not drive the IO driver between every poll of a
-/// task, and this could result in the runtime polling the current task again
-/// immediately even if there is another task that could make progress if that
-/// other task is waiting for a notification from the IO driver.
+/// 调用 `yield_now()` 后，运行时下一步调度哪个任务并不保证符合使用者的直觉。
+/// 特别是，运行时可能立即再次 poll 刚刚执行 `yield_now()` 的任务，而不是先 poll 其他任务。
+/// 例如，运行时不会在每次任务 poll 之间都驱动 IO driver；如果另一个任务正在等待 IO driver 通知，
+/// 当前任务仍可能被立刻再次 poll，即使那个任务随后也能取得进展。
 ///
-/// In general, changes to the order in which the runtime polls tasks is not
-/// considered a breaking change, and your program should be correct no matter
-/// which order the runtime polls your tasks in.
+/// 一般来说，运行时 poll 任务顺序的变化不视为破坏性变更；
+/// 程序不应依赖特定调度顺序才能保持正确。
 ///
 /// [`tokio::select!`]: macro@crate::select
 #[cfg_attr(docsrs, doc(cfg(feature = "rt")))]

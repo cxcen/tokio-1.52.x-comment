@@ -24,18 +24,18 @@ use std::{fmt, thread};
 
 /// 单线程调度器（current_thread）
 ///
-/// 在调用 block_on 的线程上执行所有任务，不创建额外线程。
+/// 在调用 `block_on` 的线程上执行所有任务，不为普通异步任务创建额外 worker 线程。
 /// 适用于：
 ///   - 单线程环境（嵌入式、WASM）
-///   - 需要 non-Send 任务的场景（LocalSet）
-///   - 低延迟场景（无线程切换开销）
+///   - 需要在本地 runtime 上运行 `!Send` 任务的场景
+///   - 希望调度行为绑定到当前线程的场景
 ///
 /// # 与多线程调度器的区别
 ///
-/// - 没有工作窃取（单线程，无需竞争）
-/// - 没有 LIFO 槽（使用 VecDeque，FIFO 顺序）
-/// - 支持 non-Send 任务（通过 LocalOwnedTasks）
-/// - block_on 驱动整个调度器（而非独立的 worker 线程）
+/// - 没有工作窃取（只有一个拥有 `Core` 的调度线程）
+/// - 没有 LIFO 槽（本地队列使用 `VecDeque`，按 FIFO 顺序取任务）
+/// - 在 local runtime 安全边界内支持 `!Send` 任务
+/// - `block_on` 驱动整个调度器（而不是由后台 worker 线程持续运行）
 ///
 /// # Core 转移机制
 ///
@@ -52,7 +52,7 @@ pub(crate) struct CurrentThread {
 
 /// 单线程调度器句柄
 pub(crate) struct Handle {
-    /// 运行时名称（用于调试和指标）
+    /// 运行时名称（用于调试输出和 taskdump 等诊断能力）
     name: Option<String>,
 
     /// 跨线程共享的调度器状态（注入队列、任务列表等）
@@ -64,10 +64,10 @@ pub(crate) struct Handle {
     /// 阻塞线程池 spawner（用于 spawn_blocking）
     pub(crate) blocking_spawner: blocking::Spawner,
 
-    /// 随机数生成器种子
+    /// 随机数生成器种子；传给运行时上下文，供需要随机化的调度路径使用。
     pub(crate) seed_generator: RngSeedGenerator,
 
-    /// 用户提供的任务生命周期 hooks
+    /// 用户提供的任务生命周期 hooks。
     pub(crate) task_hooks: TaskHooks,
 
     /// 若为 LocalRuntime，记录拥有线程的 ID（防止跨线程访问）
@@ -81,44 +81,61 @@ pub(crate) struct Handle {
 ///   - block_on 返回时放回 AtomicCell
 ///   - block_in_place 时转移给新线程
 struct Core {
-    /// 本地任务队列（FIFO 顺序，VecDeque 支持高效的头部弹出）
+    /// 本地任务队列。
+    ///
+    /// 当前持有 `Core` 的线程独占访问它，所以入队/出队不需要锁。普通本地唤醒会
+    /// `push_back`，调度循环从 `pop_front` 取任务，形成 FIFO 顺序。
     tasks: VecDeque<Notified>,
 
     /// 调度计数器，每次主循环迭代递增（用于定期检查全局队列）
     tick: u32,
 
     /// 资源驱动器（I/O、时间）。
-    /// park 前取出，park 后放回（满足借用检查器要求）。
+    ///
+    /// `park` 前临时取出，`park` 后放回。这样 `Context` 可以在把 `Core` 暴露给
+    /// runtime TLS 的同时独占调用 driver，避免在同一个 `Core` 上形成重叠可变借用。
     driver: Option<Driver>,
 
-    /// 运行时指标批次（定期提交到 WorkerMetrics）
+    /// 运行时指标批次。
+    ///
+    /// 调度循环先在本地累计 poll、park、队列等指标，再批量提交到唯一的
+    /// [`WorkerMetrics`]，减少热路径上的共享状态写入。
     metrics: MetricsBatch,
 
     /// 检查全局注入队列的频率（每隔多少个 tick 检查一次）
     global_queue_interval: u32,
 
-    /// 是否有未处理的 panic（配置了 shutdown_on_unhandled_panic 时使用）
+    /// 是否有未处理的 panic。
+    ///
+    /// 当配置了 `UnhandledPanic::ShutdownRuntime` 时，任务 harness 会设置这个标志。
+    /// 主循环观察到它后停止继续调度，并在外层转换成 runtime shutdown panic。
     unhandled_panic: bool,
 }
 
 /// 跨线程共享的调度器状态
 struct Shared {
-    /// 全局注入队列（从非 worker 线程 spawn 的任务放入此队列）
+    /// 全局注入队列。
+    ///
+    /// 从 runtime 外部、其他线程，或当前没有持有 `Core` 的上下文调度任务时，任务会先
+    /// 进入这里，再由拥有 `Core` 的 `block_on` 线程拉取。
     inject: Inject<Arc<Handle>>,
 
-    /// 所有活跃任务的所有权集合（关闭时批量取消）
+    /// 所有活跃任务的所有权集合；关闭时先关闭集合并批量取消剩余任务。
     owned: OwnedTasks<Arc<Handle>>,
 
-    /// 标记 block_on 线程是否已被唤醒（防止重复唤醒）
+    /// 标记 `block_on` 外层 future 是否需要再次 poll。
+    ///
+    /// 这个标志同时用于合并重复唤醒：从 `false` 切到 `true` 的线程负责 unpark driver，
+    /// 已经为 `true` 时无需重复通知。
     woken: AtomicBool,
 
     /// 调度器配置选项
     config: Config,
 
-    /// 调度器级别的运行时指标
+    /// 调度器级别的运行时指标，记录远程调度等不属于单个本地队列的事件。
     scheduler_metrics: SchedulerMetrics,
 
-    /// 单线程调度器只有一个 worker，因此只有一个 WorkerMetrics
+    /// 单线程调度器只有一个逻辑 worker，因此只有一个 [`WorkerMetrics`] 槽位。
     worker_metrics: WorkerMetrics,
 }
 
@@ -130,10 +147,12 @@ pub(crate) struct Context {
     handle: Arc<Handle>,
 
     /// 调度器核心（持有此字段的线程可以执行调度）。
-    /// RefCell 允许在不可变引用下修改（单线程，无并发）。
+    ///
+    /// `RefCell<Option<_>>` 是运行时 TLS 中的临时存放点：poll 任务或调用 hook 时，
+    /// 代码可以通过当前 scheduler 上下文访问 `Core`，结束后再由调用方取回。
     core: RefCell<Option<Box<Core>>>,
 
-    /// 延迟唤醒队列（yield_now 产生的 Waker）
+    /// 延迟唤醒队列，主要承接 `yield_now` 这类“本轮稍后再唤醒”的 waker。
     pub(crate) defer: Defer,
 }
 
@@ -161,7 +180,7 @@ impl CurrentThread {
         let worker_metrics = WorkerMetrics::from_config(&config);
         worker_metrics.set_thread_id(thread::current().id());
 
-        // Get the configured global queue interval, or use the default.
+        // 优先使用用户配置的全局队列检查间隔；未配置时使用单线程调度器默认值。
         let global_queue_interval = config
             .global_queue_interval
             .unwrap_or(DEFAULT_GLOBAL_QUEUE_INTERVAL);
@@ -225,9 +244,9 @@ impl CurrentThread {
         crate::runtime::context::enter_runtime(handle, false, |blocking| {
             let handle = handle.as_current_thread();
 
-            // Attempt to steal the scheduler core and block_on the future if we can
-            // there, otherwise, lets select on a notification that the core is
-            // available or the future is complete.
+            // 每次循环都尝试取得 `Core` 的独占所有权。取得后当前线程负责驱动整个
+            // scheduler；若已被另一个线程持有，则在“Core 可用通知”和“外层 future
+            // 自己完成”之间等待。
             loop {
                 if let Some(core) = self.take_core(handle) {
                     handle
@@ -263,6 +282,8 @@ impl CurrentThread {
     fn take_core(&self, handle: &Arc<Handle>) -> Option<CoreGuard<'_>> {
         let core = self.core.take()?;
 
+        // 成功取出 `Core` 后，把它包装进线程局部 scheduler context。`CoreGuard`
+        // 的 Drop 会负责放回 `AtomicCell`，保证 panic 时也不会永久丢失 driver。
         Some(CoreGuard {
             context: scheduler::Context::CurrentThread(Context {
                 handle: handle.clone(),
@@ -276,16 +297,14 @@ impl CurrentThread {
     pub(crate) fn shutdown(&mut self, handle: &scheduler::Handle) {
         let handle = handle.as_current_thread();
 
-        // Avoid a double panic if we are currently panicking and
-        // the lock may be poisoned.
-
         let core = match self.take_core(handle) {
             Some(core) => core,
+            // 若正在 unwind，避免因为无法取回 Core 再触发第二次 panic。
             None if std::thread::panicking() => return,
             None => panic!("Oh no! We never placed the Core back, this is a bug!"),
         };
 
-        // Check that the thread-local is not being destroyed
+        // runtime 可能在线程局部变量析构期间被 drop；此时不能再设置 scheduler TLS。
         let tls_available = context::with_current(|_| ()).is_ok();
 
         if tls_available {
@@ -294,9 +313,8 @@ impl CurrentThread {
                 (core, ())
             });
         } else {
-            // Shutdown without setting the context. `tokio::spawn` calls will
-            // fail, but those will fail either way because the thread-local is
-            // not available anymore.
+            // TLS 已不可用时，只能直接取出 `Core` 做关闭清理。这个阶段即使用户代码
+            // 尝试 `tokio::spawn` 也会失败，因为 runtime 上下文本身已经不能进入。
             let context = core.context.expect_current_thread();
             let core = context.core.borrow_mut().take().unwrap();
 
@@ -307,31 +325,28 @@ impl CurrentThread {
 }
 
 fn shutdown2(mut core: Box<Core>, handle: &Handle) -> Box<Core> {
-    // Drain the OwnedTasks collection. This call also closes the
-    // collection, ensuring that no tasks are ever pushed after this
-    // call returns.
+    // 先关闭并取消 OwnedTasks。关闭集合后不会再有新任务成功绑定进来。
     handle.shared.owned.close_and_shutdown_all(0);
 
-    // Drain local queue
-    // We already shut down every task, so we just need to drop the task.
+    // 本地队列里只剩已被取消/关闭的任务句柄，直接 drop 即可。
     while let Some(task) = core.next_local_task(handle) {
         drop(task);
     }
 
-    // Close the injection queue
+    // 关闭全局注入队列，阻止后续远程调度继续推入任务。
     handle.shared.inject.close();
 
-    // Drain remote queue
+    // 清空已经进入全局注入队列的任务句柄。
     while let Some(task) = handle.shared.inject.pop() {
         drop(task);
     }
 
     assert!(handle.shared.owned.is_empty());
 
-    // Submit metrics
+    // 在 driver 关闭前提交最后一批本地指标。
     core.submit_metrics(handle);
 
-    // Shutdown the resource drivers
+    // 最后关闭 I/O 与 time driver。此时任务已经全部取消，不会再产生新的 driver 操作。
     if let Some(driver) = core.driver.as_mut() {
         driver.shutdown(&handle.driver);
     }
@@ -436,10 +451,9 @@ impl Context {
             core = c;
         }
 
-        // If `before_park` spawns a task (or otherwise schedules work for us), then we should not
-        // park the thread.
+        // `before_park` hook 可能 spawn 任务或触发新的唤醒；这种情况下本轮不能真正休眠。
         if !self.has_pending_work(&core) {
-            // Park until the thread is signaled
+            // 没有待处理工作时，才进入 driver park 等待 I/O、timer 或远程调度唤醒。
             core.metrics.about_to_park();
             core.submit_metrics(handle);
 
@@ -458,7 +472,10 @@ impl Context {
         core
     }
 
-    /// 零超时 park：让 I/O 驱动器运行一次但不真正休眠（用于维护 tick）
+    /// 零超时 park：让驱动器运行一次但不真正休眠。
+    ///
+    /// 主循环每处理一批任务后会让 driver 有机会拉取 I/O 事件、推进 timer，
+    /// 避免纯任务负载长期占住线程导致 driver 饥饿。
     fn park_yield(&self, mut core: Box<Core>, handle: &Handle) -> Box<Core> {
         let mut driver = core.driver.take().expect("driver missing");
 
@@ -470,12 +487,18 @@ impl Context {
         core
     }
 
-    /// 检查是否有待处理的工作（本地队列、延迟队列、或已被唤醒）
+    /// 检查是否有待处理工作。
+    ///
+    /// 包括本地队列任务、延迟 waker，或外层 `block_on` future 已被唤醒。
     fn has_pending_work(&self, core: &Core) -> bool {
         !core.tasks.is_empty() || !self.defer.is_empty() || self.handle.shared.woken.load(Acquire)
     }
 
-    /// park 的内部实现：将 core 存入上下文，调用驱动器 park，唤醒延迟任务。
+    /// park 的内部实现。
+    ///
+    /// `driver.park*` 在 scheduler 上下文中运行，因此 driver 内部若触发任务唤醒，
+    /// 可以通过当前 `Context` 直接进入本地队列。driver 返回后再唤醒 defer 队列，
+    /// 让 `yield_now` 推迟到本轮 driver 处理之后恢复。
     fn park_internal(
         &self,
         core: Box<Core>,
@@ -494,20 +517,19 @@ impl Context {
         core
     }
 
-    /// 将 core 存入线程局部上下文，执行 f，取回 core。
+    /// 将 `Core` 放入当前 scheduler 上下文，执行 `f` 后再取回。
     ///
     /// 这是单线程调度器的核心原语：
     ///   - 任务执行期间 core 存储在 RefCell 中
     ///   - 任务内部可以通过上下文访问调度器（spawn、yield_now 等）
     ///   - f 执行完成后取回 core，继续调度循环
     fn enter<R>(&self, core: Box<Core>, f: impl FnOnce() -> R) -> (Box<Core>, R) {
-        // 将 core 存入线程局部上下文（更高层有 drop-guard 保证取回）
+        // 将 `Core` 暂存到当前 `Context`，让 `f` 内部的 spawn/yield/wake 路径能访问它。
         *self.core.borrow_mut() = Some(core);
 
-        // 执行闭包（任务 poll、park 等操作）
         let ret = f();
 
-        // 取回 core（若 core 为 None，说明有 bug）
+        // `Core` 必须被原样放回。若这里取不到，说明某条路径破坏了调度器所有权协议。
         let core = self.core.borrow_mut().take().expect("core missing");
         (core, ret)
     }
@@ -553,13 +575,12 @@ impl Handle {
         handle
     }
 
-    /// Spawn a task which isn't safe to send across thread boundaries onto the runtime.
+    /// 把不能跨线程移动的 future spawn 到当前 runtime。
     ///
     /// # Safety
     ///
-    /// This should only be used when this is a `LocalRuntime` or in another case where the runtime
-    /// provably cannot be driven from or moved to different threads from the one on which the task
-    /// is spawned.
+    /// 只能在 `LocalRuntime`，或调用方能证明 runtime 不会从创建该任务的线程之外被驱动
+    /// / 移动时使用。否则 `!Send` future 可能在错误线程上被 poll。
     #[track_caller]
     pub(crate) unsafe fn spawn_local<F>(
         me: &Arc<Self>,
@@ -571,7 +592,7 @@ impl Handle {
         F: crate::future::Future + 'static,
         F::Output: 'static,
     {
-        // Safety: the caller guarantees that this is only called on a `LocalRuntime`.
+        // Safety: 调用方保证该 `!Send` future 不会被跨线程驱动。
         let (handle, notified) = unsafe {
             me.shared
                 .owned
@@ -591,7 +612,10 @@ impl Handle {
         handle
     }
 
-    /// Capture a snapshot of this runtime's state.
+    /// 捕获当前 runtime 的任务快照。
+    ///
+    /// taskdump 需要同时观察本地队列、全局注入队列和 owned 集合。这里只在当前
+    /// runtime 上下文可用时读取 `Core`，避免从外部凭空窃取 driver。
     #[cfg(all(
         tokio_unstable,
         feature = "taskdump",
@@ -604,9 +628,9 @@ impl Handle {
 
         let mut traces = vec![];
 
-        // todo: how to make this work outside of a runtime context?
+        // TODO: 目前 taskdump 只能在 runtime 上下文中采集；后续需要设计外部采集方式。
         context::with_scheduler(|maybe_context| {
-            // drain the local queue
+            // 只能在当前调度器上下文中拿到本地队列。
             let context = if let Some(context) = maybe_context {
                 context.expect_current_thread()
             } else {
@@ -629,12 +653,11 @@ impl Handle {
                 .map(|(id, trace)| dump::Task::new(id, trace))
                 .collect();
 
-            // Avoid double borrow panic
+            // 后面要处理 defer 队列，先释放对 `core` 的可变借用，避免 RefCell 重入 panic。
             drop(maybe_core);
 
-            // Taking a taskdump could wakes every task, but we probably don't want
-            // the `yield_now` vector to be that large under normal circumstances.
-            // Therefore, we free its allocation.
+            // taskdump 可能唤醒所有延迟任务；这会让 `yield_now` 的临时 vector 突然变大。
+            // 这里唤醒并释放它的分配，避免诊断路径长期放大正常运行时的内存占用。
             wake_deferred_tasks_and_free(context);
         });
 
@@ -664,10 +687,14 @@ impl Handle {
         self.shared.owned.num_alive_tasks()
     }
 
+    /// 返回全局注入队列长度，用于 runtime metrics。
     pub(crate) fn injection_queue_depth(&self) -> usize {
         self.shared.inject.len()
     }
 
+    /// 返回指定 worker 的指标槽位。
+    ///
+    /// current-thread 只有一个逻辑 worker，因此合法索引只能是 0。
     pub(crate) fn worker_metrics(&self, worker: usize) -> &WorkerMetrics {
         assert_eq!(0, worker);
         &self.shared.worker_metrics
@@ -676,27 +703,35 @@ impl Handle {
 
 cfg_unstable_metrics! {
     impl Handle {
+        /// 返回 scheduler 级指标对象。
         pub(crate) fn scheduler_metrics(&self) -> &SchedulerMetrics {
             &self.shared.scheduler_metrics
         }
 
+        /// 返回本地队列深度。
+        ///
+        /// current-thread 只有一个 worker，索引校验由 `worker_metrics` 负责。
         pub(crate) fn worker_local_queue_depth(&self, worker: usize) -> usize {
             self.worker_metrics(worker).queue_depth()
         }
 
+        /// 返回阻塞线程池当前线程数。
         pub(crate) fn num_blocking_threads(&self) -> usize {
             self.blocking_spawner.num_threads()
         }
 
+        /// 返回阻塞线程池中的空闲线程数。
         pub(crate) fn num_idle_blocking_threads(&self) -> usize {
             self.blocking_spawner.num_idle_threads()
         }
 
+        /// 返回等待阻塞线程池执行的任务数。
         pub(crate) fn blocking_queue_depth(&self) -> usize {
             self.blocking_spawner.queue_depth()
         }
 
         cfg_64bit_metrics! {
+            /// 返回该 runtime 已 spawn 的任务总数。
             pub(crate) fn spawned_tasks_count(&self) -> u64 {
                 self.shared.owned.spawned_tasks_count()
             }
@@ -707,10 +742,12 @@ cfg_unstable_metrics! {
 use std::num::NonZeroU64;
 
 impl Handle {
+    /// 返回 owned task 集合的唯一 id，用于判断任务是否属于同一个 runtime。
     pub(crate) fn owned_id(&self) -> NonZeroU64 {
         self.shared.owned.id
     }
 
+    /// 返回运行时名称。
     pub(crate) fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
@@ -748,7 +785,8 @@ impl Schedule for Arc<Handle> {
             Some(CurrentThread(cx)) if Arc::ptr_eq(self, &cx.handle) => {
                 let mut core = cx.core.borrow_mut();
 
-                // 若 core 为 None，说明运行时正在关闭，无需调度
+                // 若 `Core` 当前不在 TLS 中，说明运行时正在关闭或处于不可调度阶段；
+                // 此时任务已经不会再被正常轮询，直接丢弃本次调度请求。
                 if let Some(core) = core.as_mut() {
                     core.push_task(self, task);
                 }
@@ -772,25 +810,27 @@ impl Schedule for Arc<Handle> {
     }
 
     cfg_unstable! {
+        /// 任务 harness 在未处理 panic 时回调这里。
+        ///
+        /// `Ignore` 保持默认行为；`ShutdownRuntime` 会关闭 owned 集合并设置
+        /// `core.unhandled_panic`，让主循环尽快停止继续 poll 其他任务。
         fn unhandled_panic(&self) {
             use crate::runtime::UnhandledPanic;
 
             match self.shared.config.unhandled_panic {
                 UnhandledPanic::Ignore => {
-                    // Do nothing
+                    // 默认策略下，panic 只影响对应任务的 JoinHandle。
                 }
                 UnhandledPanic::ShutdownRuntime => {
                     use scheduler::Context::CurrentThread;
 
-                    // This hook is only called from within the runtime, so
-                    // `context::with_scheduler` should match with `&self`, i.e.
-                    // there is no opportunity for a nested scheduler to be
-                    // called.
+                    // 这个 hook 只会从当前 runtime 的任务 poll 路径进入，因此 scheduler
+                    // TLS 必须指向同一个 `Handle`。若不匹配，说明调用链已经破坏运行时上下文。
                     context::with_scheduler(|maybe_cx| match maybe_cx {
                         Some(CurrentThread(cx)) if Arc::ptr_eq(self, &cx.handle) => {
                             let mut core = cx.core.borrow_mut();
 
-                            // If `None`, the runtime is shutting down, so there is no need to signal shutdown
+                            // `None` 表示 runtime 已经在关闭中，无需重复发起关闭信号。
                             if let Some(core) = core.as_mut() {
                                 core.unhandled_panic = true;
                                 self.shared.owned.close_and_shutdown_all(0);
@@ -824,7 +864,8 @@ impl Wake for Handle {
         if !already_woken {
             use scheduler::Context::CurrentThread;
 
-            // 若已在当前调度器上下文中，无需唤醒（循环会自然检测到 woken=true）
+            // 若已在当前调度器上下文中，无需额外 unpark；当前循环会自然检测到
+            // `woken = true` 并重新 poll 外层 future。
             context::with_scheduler(|maybe_cx| match maybe_cx {
                 Some(CurrentThread(cx)) if Arc::ptr_eq(arc_self, &cx.handle) => {}
                 _ => {
@@ -889,7 +930,7 @@ impl CoreGuard<'_> {
                 }
 
                 for _ in 0..handle.shared.config.event_interval {
-                    // Make sure we didn't hit an unhandled_panic
+                    // 如果某个任务触发了“未处理 panic 关闭 runtime”策略，立即退出调度循环。
                     if core.unhandled_panic {
                         return (core, None);
                     }
@@ -911,7 +952,7 @@ impl CoreGuard<'_> {
 
                             core.metrics.start_processing_scheduled_tasks();
 
-                            // Try polling the `block_on` future next
+                            // 没有立即可运行任务时，回到外层循环优先检查 `block_on` future。
                             continue 'outer;
                         }
                     };
@@ -936,8 +977,8 @@ impl CoreGuard<'_> {
 
                 core.metrics.end_processing_scheduled_tasks();
 
-                // Yield to the driver, this drives the timer and pulls any
-                // pending I/O events.
+                // 处理完一批任务后让出给 driver 一次。零超时 park 会推进 timer 并拉取
+                // 已就绪 I/O，但不会在线程上真正阻塞。
                 core = context.park_yield(core, handle);
 
                 core.metrics.start_processing_scheduled_tasks();
@@ -947,24 +988,27 @@ impl CoreGuard<'_> {
         match ret {
             Some(ret) => ret,
             None => {
-                // `block_on` panicked.
+                // 某个 spawned task panic，且 runtime 配置为立刻关闭。
                 panic!("a spawned task panicked and the runtime is configured to shut down on unhandled panic");
             }
         }
     }
 
-    /// Enters the scheduler context. This sets the queue and other necessary
-    /// scheduler state in the thread-local.
+    /// 进入 scheduler 上下文并执行闭包。
+    ///
+    /// 该方法把 `Core` 从 `Context` 中取出交给闭包，闭包返回后再放回。外层通过
+    /// `context::set_scheduler` 设置 runtime TLS，使闭包内部的任务 poll、hook、
+    /// driver park 都能看到正确的 current-thread scheduler。
     fn enter<F, R>(self, f: F) -> R
     where
         F: FnOnce(Box<Core>, &Context) -> (Box<Core>, R),
     {
         let context = self.context.expect_current_thread();
 
-        // Remove `core` from `context` to pass into the closure.
+        // 从 `Context` 取出 `Core`，把独占所有权交给闭包。
         let core = context.core.borrow_mut().take().expect("core missing");
 
-        // Call the closure and place `core` back
+        // 设置 scheduler TLS 后执行闭包，闭包必须把 `Core` 交还回来。
         let (core, ret) = context::set_scheduler(&self.context, || f(core, context));
 
         *context.core.borrow_mut() = Some(core);
@@ -978,11 +1022,11 @@ impl Drop for CoreGuard<'_> {
         let context = self.context.expect_current_thread();
 
         if let Some(core) = context.core.borrow_mut().take() {
-            // Replace old scheduler back into the state to allow
-            // other threads to pick it up and drive it.
+            // 把 `Core` 放回 `CurrentThread` 的共享槽位，让其他正在 `block_on` 的线程
+            // 有机会取得 driver 并继续驱动 runtime。
             self.scheduler.core.set(core);
 
-            // Wake up other possible threads that could steal the driver.
+            // 通知可能正在等待 `Core` 可用的其他线程。
             self.scheduler.notify.notify_one();
         }
     }

@@ -10,52 +10,39 @@ use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::task::ready;
 
 cfg_io_driver! {
-    /// Associates an I/O resource that implements the [`std::io::Read`] and/or
-    /// [`std::io::Write`] traits with the reactor that drives it.
+    /// 把实现 [`std::io::Read`] 或 [`std::io::Write`] 的 I/O 资源关联到驱动它的反应器。
     ///
-    /// `PollEvented` uses [`Registration`] internally to take a type that
-    /// implements [`mio::event::Source`] as well as [`std::io::Read`] and/or
-    /// [`std::io::Write`] and associate it with a reactor that will drive it.
+    /// `PollEvented` 内部使用 [`Registration`]，把同时实现 [`mio::event::Source`]
+    /// 与同步读/写特征的类型注册到反应器。注册后，运行时 I/O 驱动会负责接收操作系统
+    /// 就绪事件，并用它唤醒等待该资源的任务。
     ///
-    /// Once the [`mio::event::Source`] type is wrapped by `PollEvented`, it can be
-    /// used from within the future's execution model. As such, the
-    /// `PollEvented` type provides [`AsyncRead`] and [`AsyncWrite`]
-    /// implementations using the underlying I/O resource as well as readiness
-    /// events provided by the reactor.
+    /// 一旦 [`mio::event::Source`] 被 `PollEvented` 包装，它就能按 `Future` 的执行模型使用。
+    /// `PollEvented` 会结合底层 I/O 资源和反应器提供的就绪事件，实现
+    /// [`AsyncRead`] 与 [`AsyncWrite`]。
     ///
-    /// **Note**: While `PollEvented` is `Sync` (if the underlying I/O type is
-    /// `Sync`), the caller must ensure that there are at most two tasks that
-    /// use a `PollEvented` instance concurrently. One for reading and one for
-    /// writing. While violating this requirement is "safe" from a Rust memory
-    /// model point of view, it will result in unexpected behavior in the form
-    /// of lost notifications and tasks hanging.
+    /// **注意：** 当底层 I/O 类型是 `Sync` 时，`PollEvented` 也是 `Sync`。
+    /// 但调用方仍必须保证同一个实例最多被两个任务并发使用：一个读任务和一个写任务。
+    /// 违反该要求不会造成 Rust 内存安全问题，但可能丢失通知，让任务永久挂起。
     ///
-    /// ## Readiness events
+    /// ## 就绪事件
     ///
-    /// Besides just providing [`AsyncRead`] and [`AsyncWrite`] implementations,
-    /// this type also supports access to the underlying readiness event stream.
-    /// While similar in function to what [`Registration`] provides, the
-    /// semantics are a bit different.
+    /// 除了提供 [`AsyncRead`] 和 [`AsyncWrite`] 实现，该类型还允许访问底层就绪
+    /// 事件流。它与 [`Registration`] 功能相近，但语义略有不同。
     ///
-    /// Two functions are provided to access the readiness events:
-    /// [`poll_read_ready`] and [`poll_write_ready`]. These functions return the
-    /// current readiness state of the `PollEvented` instance. If
-    /// [`poll_read_ready`] indicates read readiness, immediately calling
-    /// [`poll_read_ready`] again will also indicate read readiness.
+    /// 访问就绪事件的函数有两个：[`poll_read_ready`] 与 [`poll_write_ready`]。
+    /// 它们返回 `PollEvented` 当前缓存的就绪状态。如果 [`poll_read_ready`]
+    /// 指示可读，那么立刻再次调用 [`poll_read_ready`] 也会继续指示可读。
     ///
-    /// When the operation is attempted and is unable to succeed due to the I/O
-    /// resource not being ready, the caller must call [`clear_readiness`].
-    /// This clears the readiness state until a new readiness event is received.
+    /// 当调用方尝试实际 I/O 操作并因资源未就绪而失败时，必须调用 [`clear_readiness`]。
+    /// 这会清除缓存的就绪状态，直到反应器收到新的就绪事件。
     ///
-    /// This allows the caller to implement additional functions. For example,
-    /// [`TcpListener`] implements `poll_accept` by using [`poll_read_ready`] and
-    /// [`clear_readiness`].
+    /// 该机制允许调用方构建更高层方法。例如，[`TcpListener`] 通过
+    /// [`poll_read_ready`] 和 [`clear_readiness`] 实现 `poll_accept`。
     ///
-    /// ## Platform-specific events
+    /// ## 平台特定事件
     ///
-    /// `PollEvented` also allows receiving platform-specific `mio::Ready` events.
-    /// These events are included as part of the read readiness event stream. The
-    /// write readiness event stream is only for `Ready::writable()` events.
+    /// `PollEvented` 还允许接收平台特定的 `mio::Ready` 事件。
+    /// 这些事件会并入读 readiness 事件流；写 readiness 事件流只包含可写事件。
     ///
     /// [`AsyncRead`]: crate::io::AsyncRead
     /// [`AsyncWrite`]: crate::io::AsyncWrite
@@ -72,39 +59,36 @@ cfg_io_driver! {
 // ===== impl PollEvented =====
 
 impl<E: Source> PollEvented<E> {
-    /// Creates a new `PollEvented` associated with the default reactor.
+    /// 创建一个关联到默认反应器的 `PollEvented`。
     ///
-    /// The returned `PollEvented` has readable and writable interests. For more control, use
-    /// [`Self::new_with_interest`].
+    /// 返回的 `PollEvented` 同时关注可读和可写事件。需要控制关注集合时，
+    /// 请使用 [`Self::new_with_interest`]。
     ///
-    /// # Panics
+    /// # 触发 `panic` 的情况
     ///
-    /// This function panics if thread-local runtime is not set.
+    /// 如果当前线程没有设置线程局部运行时，则此函数会 `panic`。
     ///
-    /// The runtime is usually set implicitly when this function is called
-    /// from a future driven by a tokio runtime, otherwise runtime can be set
-    /// explicitly with [`Runtime::enter`](crate::runtime::Runtime::enter) function.
+    /// 当此函数从 Tokio 运行时驱动的 `Future` 中调用时，运行时通常已经隐式设置；
+    /// 否则可通过 [`Runtime::enter`](crate::runtime::Runtime::enter) 显式进入运行时。
     #[track_caller]
     #[cfg_attr(feature = "signal", allow(unused))]
     pub(crate) fn new(io: E) -> io::Result<Self> {
         PollEvented::new_with_interest(io, Interest::READABLE | Interest::WRITABLE)
     }
 
-    /// Creates a new `PollEvented` associated with the default reactor, for
-    /// specific `Interest` state. `new_with_interest` should be used over `new`
-    /// when you need control over the readiness state, such as when a file
-    /// descriptor only allows reads. This does not add `hup` or `error` so if
-    /// you are interested in those states, you will need to add them to the
-    /// readiness state passed to this function.
+    /// 创建一个关联到默认反应器、并使用指定 [`Interest`] 的 `PollEvented`。
     ///
-    /// # Panics
+    /// 当需要控制就绪状态时，应优先使用 `new_with_interest` 而不是 `new`。
+    /// 例如，某个文件描述符只允许读取时，就不应注册写兴趣。
+    /// 该函数不会自动加入 `hup` 或 `error`，如果调用方关注这些状态，需要在传入的
+    /// 关注集合中显式包含它们。
     ///
-    /// This function panics if thread-local runtime is not set.
+    /// # 触发 `panic` 的情况
     ///
-    /// The runtime is usually set implicitly when this function is called from
-    /// a future driven by a tokio runtime, otherwise runtime can be set
-    /// explicitly with [`Runtime::enter`](crate::runtime::Runtime::enter)
-    /// function.
+    /// 如果当前线程没有设置线程局部运行时，则此函数会 `panic`。
+    ///
+    /// 当此函数从 Tokio 运行时驱动的 `Future` 中调用时，运行时通常已经隐式设置；
+    /// 否则可通过 [`Runtime::enter`](crate::runtime::Runtime::enter) 显式进入运行时。
     #[track_caller]
     #[cfg_attr(feature = "signal", allow(unused))]
     pub(crate) fn new_with_interest(io: E, interest: Interest) -> io::Result<Self> {
@@ -124,24 +108,24 @@ impl<E: Source> PollEvented<E> {
         })
     }
 
-    /// Returns a reference to the registration.
+    /// 返回底层注册项的共享引用。
     #[cfg(any(feature = "net", all(feature = "process", target_os = "linux")))]
     pub(crate) fn registration(&self) -> &Registration {
         &self.registration
     }
 
-    /// Deregisters the inner io from the registration and returns a Result containing the inner io.
+    /// 从注册项中注销内部 I/O 对象，并把该对象返回给调用方。
     #[cfg(any(feature = "net", feature = "process"))]
     pub(crate) fn into_inner(mut self) -> io::Result<E> {
-        let mut inner = self.io.take().unwrap(); // As io shouldn't ever be None, just unwrap here.
+        let mut inner = self.io.take().unwrap(); // `io` 只会在 drop/into_inner 路径被取走，这里应始终存在。
         self.registration.deregister(&mut inner)?;
         Ok(inner)
     }
 
-    /// Re-register under new runtime with `interest`.
+    /// 使用新的运行时和关注集合重新注册。
     #[cfg(all(feature = "process", target_os = "linux"))]
     pub(crate) fn reregister(&mut self, interest: Interest) -> io::Result<()> {
-        let io = self.io.as_mut().unwrap(); // As io shouldn't ever be None, just unwrap here.
+        let io = self.io.as_mut().unwrap(); // `io` 只会在 drop/into_inner 路径被取走，这里应始终存在。
         let _ = self.registration.deregister(io);
         self.registration =
             Registration::new_with_interest_and_handle(io, interest, scheduler::Handle::current())?;
@@ -157,7 +141,8 @@ feature! {
     use std::task::{Context, Poll};
 
     impl<E: Source> PollEvented<E> {
-        // Safety: The caller must ensure that `E` can read into uninitialized memory
+        // 安全性：调用方必须保证 `E` 可以安全地向未初始化内存写入读取结果，
+        // 不会读取缓冲区中的旧字节，并会准确报告初始化长度。
         pub(crate) unsafe fn poll_read<'a>(
             &'a self,
             cx: &mut Context<'_>,
@@ -173,22 +158,21 @@ feature! {
 
                 let b = unsafe { &mut *(buf.unfilled_mut() as *mut [std::mem::MaybeUninit<u8>] as *mut [u8]) };
 
-                // used only when the cfgs below apply
+                // 仅在下面 cfg 优化启用时使用。
                 #[allow(unused_variables)]
                 let len = b.len();
 
                 match self.io.as_ref().unwrap().read(b) {
                     Ok(n) => {
-                        // When mio is using the epoll or kqueue selector, reading a partially full
-                        // buffer is sufficient to show that the socket buffer has been drained.
+                        // 当 Mio 使用 epoll 或 kqueue selector 时，读到一个未填满的缓冲区
+                        // 足以说明套接字缓冲区已经被排空。
                         //
-                        // This optimization does not work for level-triggered selectors such as
-                        // windows or when poll is used.
+                        // 该优化不适用于 Windows 或 `poll` 这类电平触发选择器。
                         //
-                        // Read more:
+                        // 详情见：
                         // https://github.com/tokio-rs/tokio/issues/5866
                         #[cfg(all(
-                            // keep in sync with poll_write
+                            // 与 poll_write 中的 cfg 保持同步。
                             not(mio_unsupported_force_poll_poll),
                             any(
                                 // epoll
@@ -212,8 +196,7 @@ feature! {
                             self.registration.clear_readiness(evt);
                         }
 
-                        // Safety: We trust `TcpStream::read` to have filled up `n` bytes in the
-                        // buffer.
+                        // 安全性：底层 `Read` 调用成功返回 `n`，表示缓冲区前 `n` 字节已经初始化。
                         unsafe { buf.assume_init(n) };
                         buf.advance(n);
                         return Poll::Ready(Ok(()));
@@ -237,12 +220,12 @@ feature! {
 
                 match self.io.as_ref().unwrap().write(buf) {
                     Ok(n) => {
-                        // if we write only part of our buffer, this is sufficient on unix to show
-                        // that the socket buffer is full.  Unfortunately this assumption
-                        // fails for level-triggered selectors (like on Windows or poll even for
-                        // UNIX): https://github.com/tokio-rs/tokio/issues/5866
+                        // 在 Unix 的 epoll/kqueue 路径上，如果只写出部分缓冲区，通常足以说明
+                        // 套接字缓冲区已满。不幸的是，该假设不适用于电平触发选择器
+                        // （例如 Windows，或 Unix 上使用 `poll` 时）：
+                        // https://github.com/tokio-rs/tokio/issues/5866
                         #[cfg(all(
-                            // keep in sync with poll_read
+                            // 与 poll_read 中的 cfg 保持同步。
                             not(mio_unsupported_force_poll_poll),
                             any(
                                 // epoll
@@ -312,7 +295,7 @@ impl<E: Source + fmt::Debug> fmt::Debug for PollEvented<E> {
 impl<E: Source> Drop for PollEvented<E> {
     fn drop(&mut self) {
         if let Some(mut io) = self.io.take() {
-            // Ignore errors
+            // drop 路径无法返回注销错误；资源即将释放，忽略失败。
             let _ = self.registration.deregister(&mut io);
         }
     }

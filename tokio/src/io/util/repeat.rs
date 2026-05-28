@@ -8,13 +8,12 @@ use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 
 cfg_io_util! {
-    /// An async reader which yields one byte over and over and over and over and
-    /// over and...
+    /// 会无限重复同一个字节的异步读取端。
     ///
-    /// This struct is generally created by calling [`repeat`][repeat]. Please
-    /// see the documentation of `repeat()` for more details.
+    /// 该结构体通常由 [`repeat`][repeat] 创建。每次读取都会用配置好的字节填满调用方
+    /// 提供的剩余缓冲区，因此它不会自然返回 EOF。
     ///
-    /// This is an asynchronous version of [`std::io::Repeat`][std].
+    /// 这是 [`std::io::Repeat`][std] 的异步版本。
     ///
     /// [repeat]: fn@repeat
     /// [std]: std::io::Repeat
@@ -23,16 +22,16 @@ cfg_io_util! {
         byte: u8,
     }
 
-    /// Creates an instance of an async reader that infinitely repeats one byte.
+    /// 创建一个无限重复指定字节的异步读取端。
     ///
-    /// All reads from this reader will succeed by filling the specified buffer with
-    /// the given byte.
+    /// 对该读取端的所有读取都会立即成功，并用给定字节填充目标缓冲区的剩余部分。
+    /// 如果调用方传入空缓冲区，本次读取也会成功完成但不会写入字节。
     ///
-    /// This is an asynchronous version of [`std::io::repeat`][std].
+    /// 这是 [`std::io::repeat`][std] 的异步版本。
     ///
     /// [std]: std::io::repeat
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::io::{self, AsyncReadExt};

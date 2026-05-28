@@ -5,18 +5,15 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::{fmt, mem, ops, ptr};
 
-/// Owned RAII structure used to release the exclusive write access of a lock when
-/// dropped.
+/// 拥有所有权的 RAII 结构，在丢弃时释放锁的独占写访问权。
 ///
-/// This structure is created by the [`write_owned`] method
-/// on [`RwLock`].
+/// 该结构由 [`RwLock`] 上的 [`write_owned`] 方法创建。
 ///
 /// [`write_owned`]: method@crate::sync::RwLock::write_owned
 /// [`RwLock`]: struct@crate::sync::RwLock
 #[clippy::has_significant_drop]
 pub struct OwnedRwLockWriteGuard<T: ?Sized> {
-    // When changing the fields in this struct, make sure to update the
-    // `skip_drop` method.
+    // 修改该结构字段时，必须同步更新 `skip_drop` 方法。
     #[cfg(all(tokio_unstable, feature = "tracing"))]
     pub(super) resource_span: tracing::Span,
     pub(super) permits_acquired: u32,
@@ -25,7 +22,7 @@ pub struct OwnedRwLockWriteGuard<T: ?Sized> {
     pub(super) _p: PhantomData<T>,
 }
 
-#[allow(dead_code)] // Unused fields are still used in Drop.
+#[allow(dead_code)] // 未直接读取的字段仍会在 Drop 相关转移中使用。
 struct Inner<T: ?Sized> {
     #[cfg(all(tokio_unstable, feature = "tracing"))]
     resource_span: tracing::Span,
@@ -37,8 +34,8 @@ struct Inner<T: ?Sized> {
 impl<T: ?Sized> OwnedRwLockWriteGuard<T> {
     fn skip_drop(self) -> Inner<T> {
         let me = mem::ManuallyDrop::new(self);
-        // SAFETY: This duplicates the values in every field of the guard, then
-        // forgets the originals, so in the end no value is duplicated.
+        // SAFETY: 这里会复制保护对象每个字段的值，随后忘记原值，
+        // 因此最终不会出现任何值被重复持有或重复释放。
         unsafe {
             Inner {
                 #[cfg(all(tokio_unstable, feature = "tracing"))]
@@ -50,17 +47,14 @@ impl<T: ?Sized> OwnedRwLockWriteGuard<T> {
         }
     }
 
-    /// Makes a new [`OwnedRwLockMappedWriteGuard`] for a component of the locked
-    /// data.
+    /// 为已锁定数据的某个组件创建新的 [`OwnedRwLockMappedWriteGuard`]。
     ///
-    /// This operation cannot fail as the `OwnedRwLockWriteGuard` passed in
-    /// already locked the data.
+    /// 由于传入的 `OwnedRwLockWriteGuard` 已经锁定数据，该操作不会失败。
     ///
-    /// This is an associated function that needs to be used as
-    /// `OwnedRwLockWriteGuard::map(..)`. A method would interfere with methods
-    /// of the same name on the contents of the locked data.
+    /// 这是关联函数，需要以 `OwnedRwLockWriteGuard::map(..)` 形式使用。
+    /// 如果做成方法，会与被锁定数据上同名方法发生冲突。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -100,19 +94,17 @@ impl<T: ?Sized> OwnedRwLockWriteGuard<T> {
         }
     }
 
-    /// Makes a new [`OwnedRwLockReadGuard`] for a component of the locked data.
+    /// 为已锁定数据的某个组件创建新的 [`OwnedRwLockReadGuard`]。
     ///
-    /// This operation cannot fail as the `OwnedRwLockWriteGuard` passed in already
-    /// locked the data.
+    /// 由于传入的 `OwnedRwLockWriteGuard` 已经锁定数据，该操作不会失败。
     ///
-    /// This is an associated function that needs to be used as
-    /// `OwnedRwLockWriteGuard::downgrade_map(..)`. A method would interfere with methods of
-    /// the same name on the contents of the locked data.
+    /// 这是关联函数，需要以 `OwnedRwLockWriteGuard::downgrade_map(..)` 形式使用。
+    /// 如果做成方法，会与被锁定数据上同名方法发生冲突。
     ///
-    /// Inside of `f`, you retain exclusive access to the data, despite only being given a `&T`. Handing out a
-    /// `&mut T` would result in unsoundness, as you could use interior mutability.
+    /// 在 `f` 内部，即使只获得 `&T`，仍然保留对数据的独占访问权。
+    /// 如果交出 `&mut T`，调用者可能通过内部可变性破坏 soundness。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -146,7 +138,7 @@ impl<T: ?Sized> OwnedRwLockWriteGuard<T> {
             resource_span: this.resource_span,
         };
 
-        // Release all but one of the permits held by the write guard
+        // 写保护对象持有全部 permit；降级为读保护对象时只保留一个，其余全部释放。
         let to_release = (this.permits_acquired - 1) as usize;
         guard.lock.s.release(to_release);
 
@@ -171,20 +163,18 @@ impl<T: ?Sized> OwnedRwLockWriteGuard<T> {
         guard
     }
 
-    /// Attempts to make a new [`OwnedRwLockMappedWriteGuard`] for a component
-    /// of the locked data. The original guard is returned if the closure
-    /// returns `None`.
+    /// 尝试为已锁定数据的某个组件创建新的 [`OwnedRwLockMappedWriteGuard`]。
     ///
-    /// This operation cannot fail as the `OwnedRwLockWriteGuard` passed in
-    /// already locked the data.
+    /// 如果闭包返回 `None`，则返回原始保护对象。
     ///
-    /// This is an associated function that needs to be
-    /// used as `OwnedRwLockWriteGuard::try_map(...)`. A method would interfere
-    /// with methods of the same name on the contents of the locked data.
+    /// 由于传入的 `OwnedRwLockWriteGuard` 已经锁定数据，该操作不会失败。
+    ///
+    /// 这是关联函数，需要以 `OwnedRwLockWriteGuard::try_map(...)` 形式使用。
+    /// 如果做成方法，会与被锁定数据上同名方法发生冲突。
     ///
     /// [`RwLockMappedWriteGuard`]: struct@crate::sync::RwLockMappedWriteGuard
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -230,23 +220,21 @@ impl<T: ?Sized> OwnedRwLockWriteGuard<T> {
         })
     }
 
-    /// Attempts to make a new [`OwnedRwLockReadGuard`] for a component of
-    /// the locked data. The original guard is returned if the closure returns
-    /// `None`.
+    /// 尝试为已锁定数据的某个组件创建新的 [`OwnedRwLockReadGuard`]。
     ///
-    /// This operation cannot fail as the `OwnedRwLockWriteGuard` passed in already
-    /// locked the data.
+    /// 如果闭包返回 `None`，则返回原始保护对象。
     ///
-    /// This is an associated function that needs to be
-    /// used as `OwnedRwLockWriteGuard::try_downgrade_map(...)`. A method would interfere with
-    /// methods of the same name on the contents of the locked data.
+    /// 由于传入的 `OwnedRwLockWriteGuard` 已经锁定数据，该操作不会失败。
     ///
-    /// Inside of `f`, you retain exclusive access to the data, despite only being given a `&T`. Handing out a
-    /// `&mut T` would result in unsoundness, as you could use interior mutability.
+    /// 这是关联函数，需要以 `OwnedRwLockWriteGuard::try_downgrade_map(...)` 形式使用。
+    /// 如果做成方法，会与被锁定数据上同名方法发生冲突。
     ///
-    /// If this function returns `Err(...)`, the lock is never unlocked nor downgraded.
+    /// 在 `f` 内部，即使只获得 `&T`，仍然保留对数据的独占访问权。
+    /// 如果交出 `&mut T`，调用者可能通过内部可变性破坏 soundness。
     ///
-    /// # Examples
+    /// 如果本函数返回 `Err(...)`，锁既不会解锁，也不会降级。
+    ///
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -286,7 +274,7 @@ impl<T: ?Sized> OwnedRwLockWriteGuard<T> {
             resource_span: this.resource_span,
         };
 
-        // Release all but one of the permits held by the write guard
+        // 写保护对象持有全部 permit；降级为读保护对象时只保留一个，其余全部释放。
         let to_release = (this.permits_acquired - 1) as usize;
         guard.lock.s.release(to_release);
 
@@ -311,27 +299,24 @@ impl<T: ?Sized> OwnedRwLockWriteGuard<T> {
         Ok(guard)
     }
 
-    /// Converts this `OwnedRwLockWriteGuard` into an
-    /// `OwnedRwLockMappedWriteGuard`. This method can be used to store a
-    /// non-mapped guard in a struct field that expects a mapped guard.
+    /// 将此 `OwnedRwLockWriteGuard` 转换为 `OwnedRwLockMappedWriteGuard`。
     ///
-    /// This is equivalent to calling `OwnedRwLockWriteGuard::map(guard, |me| me)`.
+    /// 当结构字段需要保存映射保护对象，而当前持有的是非映射保护对象时，可使用该方法。
+    ///
+    /// 这等价于调用 `OwnedRwLockWriteGuard::map(guard, |me| me)`。
     #[inline]
     pub fn into_mapped(this: Self) -> OwnedRwLockMappedWriteGuard<T> {
         Self::map(this, |me| me)
     }
 
-    /// Atomically downgrades a write lock into a read lock without allowing
-    /// any writers to take exclusive access of the lock in the meantime.
+    /// 原子地将写锁降级为读锁，期间不允许任何 writer 获得该锁的独占访问权。
     ///
-    /// **Note:** This won't *necessarily* allow any additional readers to acquire
-    /// locks, since [`RwLock`] is fair and it is possible that a writer is next
-    /// in line.
+    /// **注意：** 这不一定会允许更多 reader 获取锁，因为 [`RwLock`] 是公平的，
+    /// 队列中的下一个等待者可能是 writer。
     ///
-    /// Returns an RAII guard which will drop this read access of the `RwLock`
-    /// when dropped.
+    /// 返回 RAII 保护对象；它在丢弃时释放此 `RwLock` 的读访问权。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # use tokio::sync::RwLock;
@@ -366,7 +351,7 @@ impl<T: ?Sized> OwnedRwLockWriteGuard<T> {
             resource_span: this.resource_span,
         };
 
-        // Release all but one of the permits held by the write guard
+        // 写保护对象持有全部 permit；降级为读保护对象时只保留一个，其余全部释放。
         let to_release = (this.permits_acquired - 1) as usize;
         guard.lock.s.release(to_release);
 
@@ -391,9 +376,9 @@ impl<T: ?Sized> OwnedRwLockWriteGuard<T> {
         guard
     }
 
-    /// Returns a reference to the original `Arc<RwLock>`.
+    /// 返回指向原始 `Arc<RwLock>` 的引用。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;

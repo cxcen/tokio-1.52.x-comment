@@ -1,7 +1,8 @@
 // 当前调度器 Handle 的线程局部管理
 //
 // 每个线程通过 HandleCell 存储当前活跃的调度器 Handle。
-// 支持嵌套进入（depth 计数器），确保 Guard drop 时正确恢复之前的 Handle。
+// 支持嵌套进入：新 guard 保存旧 Handle，depth 只负责校验 drop 顺序，
+// 真正的“栈元素”保存在每个 SetCurrentGuard 的 prev 字段里。
 //
 // # 使用场景
 //
@@ -32,7 +33,8 @@ use std::marker::PhantomData;
 /// 进入运行时上下文的守卫（RAII 模式）。
 ///
 /// drop 时自动恢复之前的调度器 Handle。
-/// 标记为 !Send（不能跨线程移动），确保 Guard 在创建它的线程上 drop。
+/// 标记为 !Send（不能跨线程移动），确保 Guard 在创建它的线程上 drop，
+/// 因为要恢复的是创建线程上的 TLS。
 #[derive(Debug)]
 #[must_use]
 pub(crate) struct SetCurrentGuard {
@@ -46,12 +48,14 @@ pub(crate) struct SetCurrentGuard {
     _p: PhantomData<SyncNotSend>,
 }
 
-/// 线程局部的调度器 Handle 存储单元
+/// 线程局部的调度器 Handle 存储单元。
 pub(super) struct HandleCell {
-    /// 当前活跃的调度器 Handle（None 表示不在任何运行时上下文中）
+    /// 当前活跃的调度器 Handle（None 表示没有 Handle::enter 或 runtime enter 生效）。
     handle: RefCell<Option<scheduler::Handle>>,
 
-    /// 嵌套进入深度（每次 try_set_current 递增，Guard drop 时递减）
+    /// 嵌套进入深度（每次 try_set_current 递增，Guard drop 时递减）。
+    ///
+    /// 用于发现 guard 非 LIFO drop；它不是索引，也不保存 Handle 本身。
     depth: Cell<usize>,
 }
 
@@ -69,6 +73,8 @@ pub(crate) fn try_set_current(handle: &scheduler::Handle) -> Option<SetCurrentGu
 ///   - Ok(R)：成功获取 Handle 并调用 f
 ///   - Err(TryCurrentError::NoContext)：当前线程不在任何运行时上下文中
 ///   - Err(TryCurrentError::ThreadLocalDestroyed)：线程局部变量已被销毁
+///
+/// 调用点通常会把 NoContext 映射为用户可见的“没有运行时”错误。
 pub(crate) fn with_current<F, R>(f: F) -> Result<R, TryCurrentError>
 where
     F: FnOnce(&scheduler::Handle) -> R,
@@ -85,7 +91,8 @@ impl Context {
     ///
     /// 保存之前的 Handle（用于 Guard drop 时恢复），递增嵌套深度。
     pub(super) fn set_current(&self, handle: &scheduler::Handle) -> SetCurrentGuard {
-        // 替换当前 Handle，保存之前的 Handle
+        // 替换当前 Handle，保存之前的 Handle。clone 只克隆调度器引用句柄，
+        // 不会复制底层运行时。
         let old_handle = self.current.handle.borrow_mut().replace(handle.clone());
         let depth = self.current.depth.get();
 
@@ -94,6 +101,8 @@ impl Context {
         let depth = depth + 1;
         self.current.depth.set(depth);
 
+        // prev + depth 一起描述“这一层 enter”。drop 时 depth 必须仍然匹配，
+        // 然后才能把 prev 放回 TLS。
         SetCurrentGuard {
             prev: old_handle,
             depth,
@@ -136,7 +145,7 @@ impl Drop for SetCurrentGuard {
                 }
             }
 
-            // 恢复之前的 Handle，递减嵌套深度
+            // 恢复之前的 Handle，递减嵌套深度。take() 使重复 drop 路径不会再次使用 prev。
             *ctx.current.handle.borrow_mut() = self.prev.take();
             ctx.current.depth.set(depth - 1);
         });

@@ -11,8 +11,8 @@ use std::path::Path;
 
 #[derive(Debug)]
 pub(crate) struct Open {
-    /// This field will be read by the kernel during the operation, so we
-    /// need to ensure it is valid for the entire duration of the operation.
+    /// 内核会在操作执行期间读取该路径指针，因此 `CString` 必须由 `Open` 持有到
+    /// 完成队列项返回，不能只在提交前临时构造。
     #[allow(dead_code)]
     path: CString,
 }
@@ -36,7 +36,10 @@ impl Cancellable for Open {
 }
 
 impl Op<Open> {
-    /// Submit a request to open a file.
+    /// 通过 io-uring 提交打开文件请求。
+    ///
+    /// 路径会先转换成不含内部 NUL 字节的 `CString`，再连同打开标志一起移动进
+    /// `Open`。这样即使内核稍后才处理提交项，路径内存仍然有效。
     pub(crate) fn open(path: &Path, options: &UringOpenOptions) -> io::Result<Op<Open>> {
         let inner_opt = options;
         let path = cstr(path)?;
@@ -52,7 +55,8 @@ impl Op<Open> {
             .mode(inner_opt.mode)
             .build();
 
-        // SAFETY: Parameters are valid for the entire duration of the operation
+        // 安全性：`Open` 持有路径内存，打开标志和 mode 是值语义参数；
+        // 因此提交项中的参数在整个异步打开操作期间都保持有效。
         let op = unsafe { Op::new(open_op, Open { path }) };
         Ok(op)
     }

@@ -11,20 +11,23 @@ use std::task::{ready, Context, Poll};
 use std::{io, mem};
 
 pin_project! {
-    /// Future for the [`read_to_string`](super::AsyncReadExt::read_to_string) method.
+    /// [`read_to_string`](super::AsyncReadExt::read_to_string) 方法返回的异步值。
+    ///
+    /// 该异步值先把输入完整读取到字节缓冲区，再一次性进行 UTF-8 校验；如果校验失败，
+    /// 会恢复原始字符串内容并返回 `InvalidData`。
     #[derive(Debug)]
     #[must_use = "futures do nothing unless you `.await` or poll them"]
     pub struct ReadToString<'a, R: ?Sized> {
         reader: &'a mut R,
-        // This is the buffer we were provided. It will be replaced with an empty string
-        // while reading to postpone utf-8 handling until after reading.
+        // 调用方提供的输出字符串。读取期间会被临时替换为空字符串，
+        // 把 UTF-8 处理推迟到全部读取完成之后。
         output: &'a mut String,
-        // The actual allocation of the string is moved into this vector instead.
+        // 字符串原有分配会移动到这里，以字节形式承接读取结果。
         buf: VecWithInitialized<Vec<u8>>,
-        // The number of bytes appended to buf. This can be less than buf.len() if
-        // the buffer was not empty when the operation was started.
+        // 本次操作追加到 `buf` 的字节数；如果调用开始前字符串已有内容，
+        // 该值会小于 `buf.len()`。
         read: usize,
-        // Make this future `!Unpin` for compatibility with async trait methods.
+        // 让该异步值保持 `!Unpin`，与异步特征方法生成的 `Future` 行为兼容。
         #[pin]
         _pin: PhantomPinned,
     }
@@ -57,7 +60,7 @@ fn read_to_string_internal<R: AsyncRead + ?Sized>(
     let io_res = ready!(read_to_end_internal(buf, reader, read, cx));
     let utf8_res = String::from_utf8(buf.take());
 
-    // At this point both buf and output are empty. The allocation is in utf8_res.
+    // 此时 `buf` 与 `output` 都为空；实际分配已经移动到 `utf8_res` 中。
 
     debug_assert!(buf.is_empty());
     debug_assert!(output.is_empty());

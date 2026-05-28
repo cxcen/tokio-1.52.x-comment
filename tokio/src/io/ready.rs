@@ -13,47 +13,48 @@ const WRITE_CLOSED: usize = 0b0_1000;
 const PRIORITY: usize = 0b1_0000;
 const ERROR: usize = 0b10_0000;
 
-/// Describes the readiness state of an I/O resources.
+/// 描述 I/O 资源的就绪状态。
 ///
-/// `Ready` tracks which operation an I/O resource is ready to perform.
+/// `Ready` 跟踪资源当前可执行哪些操作。关闭事件会被视为对应方向的就绪，
+/// 这样等待读/写的任务能在 EOF 或半关闭时被唤醒并观察到最终状态。
 #[cfg_attr(docsrs, doc(cfg(feature = "net")))]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Ready(usize);
 
 impl Ready {
-    /// Returns the empty `Ready` set.
+    /// 返回空的 `Ready` 集合。
     pub const EMPTY: Ready = Ready(0);
 
-    /// Returns a `Ready` representing readable readiness.
+    /// 返回表示可读就绪的 `Ready`。
     pub const READABLE: Ready = Ready(READABLE);
 
-    /// Returns a `Ready` representing writable readiness.
+    /// 返回表示可写就绪的 `Ready`。
     pub const WRITABLE: Ready = Ready(WRITABLE);
 
-    /// Returns a `Ready` representing read closed readiness.
+    /// 返回表示读半边已关闭的 `Ready`。
     pub const READ_CLOSED: Ready = Ready(READ_CLOSED);
 
-    /// Returns a `Ready` representing write closed readiness.
+    /// 返回表示写半边已关闭的 `Ready`。
     pub const WRITE_CLOSED: Ready = Ready(WRITE_CLOSED);
 
-    /// Returns a `Ready` representing priority readiness.
+    /// 返回表示 priority 就绪的 `Ready`。
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[cfg_attr(docsrs, doc(cfg(any(target_os = "linux", target_os = "android"))))]
     pub const PRIORITY: Ready = Ready(PRIORITY);
 
-    /// Returns a `Ready` representing error readiness.
+    /// 返回表示错误就绪的 `Ready`。
     pub const ERROR: Ready = Ready(ERROR);
 
-    /// Returns a `Ready` representing readiness for all operations.
+    /// 返回表示所有操作就绪的 `Ready`。
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub const ALL: Ready =
         Ready(READABLE | WRITABLE | READ_CLOSED | WRITE_CLOSED | ERROR | PRIORITY);
 
-    /// Returns a `Ready` representing readiness for all operations.
+    /// 返回表示所有操作就绪的 `Ready`。
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     pub const ALL: Ready = Ready(READABLE | WRITABLE | READ_CLOSED | WRITE_CLOSED | ERROR);
 
-    // Must remain crate-private to avoid adding a public dependency on Mio.
+    // 必须保持 crate-private，避免公开 API 暴露对 Mio 的依赖。
     pub(crate) fn from_mio(event: &mio::event::Event) -> Ready {
         let mut ready = Ready::EMPTY;
 
@@ -98,9 +99,9 @@ impl Ready {
         ready
     }
 
-    /// Returns true if `Ready` is the empty set.
+    /// 如果 `Ready` 是空集合，则返回 `true`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::io::Ready;
@@ -112,9 +113,9 @@ impl Ready {
         self == Ready::EMPTY
     }
 
-    /// Returns `true` if the value includes `readable`.
+    /// 如果该值包含可读就绪，则返回 `true`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::io::Ready;
@@ -128,9 +129,9 @@ impl Ready {
         self.contains(Ready::READABLE) || self.is_read_closed()
     }
 
-    /// Returns `true` if the value includes writable `readiness`.
+    /// 如果该值包含可写就绪，则返回 `true`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::io::Ready;
@@ -144,9 +145,9 @@ impl Ready {
         self.contains(Ready::WRITABLE) || self.is_write_closed()
     }
 
-    /// Returns `true` if the value includes read-closed `readiness`.
+    /// 如果该值包含读半边关闭就绪，则返回 `true`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::io::Ready;
@@ -159,9 +160,9 @@ impl Ready {
         self.contains(Ready::READ_CLOSED)
     }
 
-    /// Returns `true` if the value includes write-closed `readiness`.
+    /// 如果该值包含写半边关闭就绪，则返回 `true`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::io::Ready;
@@ -174,9 +175,9 @@ impl Ready {
         self.contains(Ready::WRITE_CLOSED)
     }
 
-    /// Returns `true` if the value includes priority `readiness`.
+    /// 如果该值包含 priority 就绪，则返回 `true`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::io::Ready;
@@ -191,9 +192,9 @@ impl Ready {
         self.contains(Ready::PRIORITY)
     }
 
-    /// Returns `true` if the value includes error `readiness`.
+    /// 如果该值包含错误就绪，则返回 `true`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::io::Ready;
@@ -206,31 +207,27 @@ impl Ready {
         self.contains(Ready::ERROR)
     }
 
-    /// Returns true if `self` is a superset of `other`.
+    /// 如果 `self` 是 `other` 的超集，则返回 `true`。
     ///
-    /// `other` may represent more than one readiness operations, in which case
-    /// the function only returns true if `self` contains all readiness
-    /// specified in `other`.
+    /// `other` 可以表示多个就绪操作；只有 `self` 包含 `other` 指定的全部就绪位时，
+    /// 此函数才返回 `true`。
     pub(crate) fn contains<T: Into<Self>>(self, other: T) -> bool {
         let other = other.into();
         (self & other) == other
     }
 
-    /// Creates a `Ready` instance using the given `usize` representation.
+    /// 从给定 `usize` 表示创建 `Ready`。
     ///
-    /// The `usize` representation must have been obtained from a call to
-    /// `Readiness::as_usize`.
+    /// 该 `usize` 必须来自 `Readiness::as_usize` 这类内部表示。
     ///
-    /// This function is mainly provided to allow the caller to get a
-    /// readiness value from an `AtomicUsize`.
+    /// 该函数主要用于从 `AtomicUsize` 中恢复就绪位。
     pub(crate) fn from_usize(val: usize) -> Ready {
         Ready(val & Ready::ALL.as_usize())
     }
 
-    /// Returns a `usize` representation of the `Ready` value.
+    /// 返回 `Ready` 的 `usize` 表示。
     ///
-    /// This function is mainly provided to allow the caller to store a
-    /// readiness value in an `AtomicUsize`.
+    /// 该函数主要用于把就绪位存入 `AtomicUsize`。
     pub(crate) fn as_usize(self) -> usize {
         self.0
     }

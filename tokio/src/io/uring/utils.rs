@@ -5,11 +5,12 @@ use std::{ffi::CString, io, path::Path};
 
 pub(crate) type ArcFd = Arc<dyn AsRawFd + Send + Sync + 'static>;
 
-/// Raw file descriptor trait for io-uring operations.
+/// io-uring 操作使用的文件描述符抽象。
 ///
-/// `Arc<dyn AsRawFd>` does not satisfy `AsRawFd` because the blanket impl
-/// for `Arc<T>` requires `T: Sized`. This trait bridges that gap so both
-/// `OwnedFd` and `ArcFd` can be used generically with `Op::read_at`.
+/// `Arc<dyn AsRawFd>` 不能直接满足 [`AsRawFd`]，因为标准库为 `Arc<T>` 提供的
+/// 泛型实现要求 `T: Sized`。该特征把这个差异封装起来，使 `OwnedFd` 和
+/// `ArcFd` 都能作为 `Op::read_at` 的泛型文件描述符参数，同时保持读操作期间的所有权或
+/// 引用计数有效。
 pub(crate) trait UringFd: Send + Sync + 'static {
     fn as_raw_fd(&self) -> RawFd;
 }

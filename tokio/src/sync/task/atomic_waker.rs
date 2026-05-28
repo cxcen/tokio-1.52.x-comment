@@ -25,7 +25,14 @@ use std::task::Waker;
 /// A single `AtomicWaker` may be reused for any number of calls to `register` or
 /// `wake`.
 pub(crate) struct AtomicWaker {
+    /// `WAITING`、`REGISTERING`、`WAKING` 位组成的轻量状态锁。
+    ///
+    /// 成功从 `WAITING` CAS 到某个非空状态的线程，独占访问 `waker` cell。
     state: AtomicUsize,
+
+    /// 当前注册的 `Waker`。
+    ///
+    /// 只能在 `state` 已经授予 `REGISTERING` 或 `WAKING` 独占权时访问。
     waker: UnsafeCell<Option<Waker>>,
 }
 
@@ -127,6 +134,16 @@ impl UnwindSafe for AtomicWaker {}
 // 2) Call register before attempting to observe the application state. Since
 //    Thread A still holds the `wake` lock, the call to `register` will result
 //    in the task waking itself and get scheduled again.
+//
+// # 中文实现摘要
+//
+// - `register` 是 producer：先用 Acquire CAS 进入 `REGISTERING`，写入新的 `Waker`，
+//   再用 AcqRel 释放状态。
+// - `wake` 是 consumer：用 AcqRel 设置 `WAKING`，如果拿到独占权就取出并唤醒 waker。
+// - 当 `register` 释放状态时发现 `WAKING` bit，说明 wake 与注册重叠；注册线程会取出刚写入的
+//   waker 并自行唤醒，避免丢失这次 wake。
+// - `AtomicWaker` 只保证内存安全；多个并发 `register` 会竞争同一个槽位，
+//   调用者仍需外部协议决定谁该注册。
 
 /// Idle state.
 const WAITING: usize = 0;
@@ -187,6 +204,8 @@ impl AtomicWaker {
         {
             WAITING => {
                 unsafe {
+                    // 进入 `REGISTERING` 后，本线程独占 `waker` cell；即使 `into_waker`
+                    // panic，也必须在返回前恢复 `WAITING`，否则后续注册会永久认为 cell 被占用。
                     // If `into_waker` panics (because it's code outside of
                     // AtomicWaker) we need to prime a guard that is called on
                     // unwind to restore the waker to a WAITING state. Otherwise
@@ -273,6 +292,8 @@ impl AtomicWaker {
                 }
             }
             WAKING => {
+                // `wake` 正在取出旧 waker。新注册的 waker 还没有进入 cell，
+                // 因此由当前 `register` 调用直接唤醒它，维持“注册后若发生 wake 则会被唤醒”的语义。
                 // Currently in the process of waking the task, i.e.,
                 // `wake` is currently being called on the old waker.
                 // So, we call wake on the new waker.
@@ -319,7 +340,7 @@ impl AtomicWaker {
                 // SAFETY: the waking lock has been acquired.
                 let waker = unsafe { self.waker.with_mut(|t| (*t).take()) };
 
-                // Release the lock.
+                // Release 释放 `WAKING` 独占权；后续 Acquire/CAS 的注册者会看到 cell 已空。
                 let old_state = self.state.swap(WAITING, Release);
                 debug_assert!(old_state == WAKING);
 
@@ -354,7 +375,11 @@ impl fmt::Debug for AtomicWaker {
     }
 }
 
+// Safety: `waker` 的内部可变性由 `state` 原子状态机串行化；跨线程移动或共享时，
+// 只有持有 `REGISTERING`/`WAKING` 状态的线程能访问 `UnsafeCell`。
 unsafe impl Send for AtomicWaker {}
+
+// Safety: 同上。并发调用最多竞争状态 bit，不会同时取得对 `waker` cell 的可变访问。
 unsafe impl Sync for AtomicWaker {}
 
 trait WakerRef {

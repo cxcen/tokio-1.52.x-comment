@@ -1,5 +1,13 @@
 #![allow(irrefutable_let_patterns)]
 
+//! `LocalRuntime` 实现。
+//!
+//! # 调度模型
+//!
+//! `LocalRuntime` 当前只包装 `current_thread` scheduler。它不能跨线程移动，
+//! 因而可以在 runtime 所在线程内安全运行 `!Send` future，并让
+//! `spawn_local` 不依赖额外的 `LocalSet`。
+
 use crate::runtime::blocking::BlockingPool;
 use crate::runtime::scheduler::CurrentThread;
 use crate::runtime::{context, Builder, EnterGuard, Handle, BOX_FUTURE_THRESHOLD};
@@ -30,27 +38,43 @@ use std::time::Duration;
 /// [module]: crate::runtime
 #[derive(Debug)]
 pub struct LocalRuntime {
-    /// Task scheduler
+    /// 本地 task 调度器。
+    ///
+    /// 当前只有 `CurrentThread` 变体；保留 enum 形状是为了隔离公开类型和内部
+    /// scheduler 表示。
     scheduler: LocalRuntimeScheduler,
 
-    /// Handle to runtime, also contains driver handles
+    /// runtime handle，同时持有 driver handle。
+    ///
+    /// `Handle` 可以 clone 并跨线程发送，因此通过它只能 spawn `Send` task；
+    /// `!Send` task 必须走 `LocalRuntime::spawn_local` 或本地 runtime 上下文。
     handle: Handle,
 
-    /// Blocking pool handle, used to signal shutdown
+    /// blocking pool handle，用于 shutdown 时通知阻塞线程池。
     blocking_pool: BlockingPool,
 
-    /// Marker used to make this !Send and !Sync.
+    /// 让 `LocalRuntime` 成为 `!Send + !Sync` 的 marker。
+    ///
+    /// 本地 runtime 的 scheduler 与 `!Send` task 都绑定创建它的线程，因此 runtime
+    /// 本体不能跨线程移动或共享。
     _phantom: PhantomData<*mut u8>,
 }
 
-/// The runtime scheduler is always a `current_thread` scheduler right now.
+/// `LocalRuntime` 的内部 scheduler。
+///
+/// 目前固定为 `current_thread` scheduler；所有 task 都在调用 `block_on` 的线程上
+/// 被驱动。
 #[derive(Debug)]
 pub(crate) enum LocalRuntimeScheduler {
-    /// Execute all tasks on the current-thread.
+    /// 在当前线程执行所有 task。
     CurrentThread(CurrentThread),
 }
 
 impl LocalRuntime {
+    /// 从 builder 已构造好的组件组装 `LocalRuntime`。
+    ///
+    /// 该函数只保存 scheduler、handle 和 blocking pool；线程绑定语义由
+    /// `_phantom` 和 current-thread scheduler 共同表达。
     pub(crate) fn from_parts(
         scheduler: LocalRuntimeScheduler,
         handle: Handle,
@@ -151,7 +175,9 @@ impl LocalRuntime {
         let fut_size = std::mem::size_of::<F>();
         let meta = SpawnMeta::new_unnamed(fut_size);
 
-        // safety: spawn_local can only be called from `LocalRuntime`, which this is
+        // Safety: `LocalRuntime` 本体是 `!Send + !Sync`，只能在创建它的线程上使用。
+        // 因此通过这里进入 `spawn_local_named` 的 `!Send` future 不会被迁移到其它
+        // worker 线程。
         unsafe {
             if std::mem::size_of::<F>() > BOX_FUTURE_THRESHOLD {
                 self.handle.spawn_local_named(Box::pin(future), meta)
@@ -236,9 +262,12 @@ impl LocalRuntime {
             target_os = "linux",
             any(target_arch = "aarch64", target_arch = "x86", target_arch = "x86_64")
         ))]
+        // taskdump 需要把根 future 包进 trace root，避免 dump 时捕获到 runtime
+        // 入口以上的栈帧。
         let future = crate::runtime::task::trace::Trace::root(future);
 
         #[cfg(all(tokio_unstable, feature = "tracing"))]
+        // tracing feature 下，`block_on` 本身也作为一个可观测 task 入口记录元数据。
         let future = crate::util::trace::task(
             future,
             "block_on",
@@ -249,6 +278,8 @@ impl LocalRuntime {
         let _enter = self.enter();
 
         if let LocalRuntimeScheduler::CurrentThread(exec) = &self.scheduler {
+            // `LocalRuntime` 复用 current-thread scheduler，由当前线程持续 drive
+            // driver 与本地 task 直到传入 future 完成。
             exec.block_on(&self.handle.inner, future)
         } else {
             unreachable!("LocalRuntime only supports current_thread")
@@ -334,7 +365,7 @@ impl LocalRuntime {
     /// # }
     /// ```
     pub fn shutdown_timeout(mut self, duration: Duration) {
-        // Wakeup and shutdown all the worker threads
+        // 唤醒 runtime 并关闭调度器；随后等待 blocking pool 直到超时。
         self.handle.inner.shutdown();
         self.blocking_pool.shutdown(Some(duration));
     }
@@ -381,8 +412,8 @@ impl LocalRuntime {
 impl Drop for LocalRuntime {
     fn drop(&mut self) {
         if let LocalRuntimeScheduler::CurrentThread(current_thread) = &mut self.scheduler {
-            // This ensures that tasks spawned on the current-thread
-            // runtime are dropped inside the runtime's context.
+            // 在 runtime context 内 drop current-thread task，保证 task 的析构路径仍能
+            // 访问正确的 driver/handle TLS。
             let _guard = context::try_set_current(&self.handle.inner);
             current_thread.shutdown(&self.handle.inner);
         } else {

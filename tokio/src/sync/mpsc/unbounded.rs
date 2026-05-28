@@ -5,26 +5,26 @@ use crate::sync::mpsc::error::{SendError, TryRecvError};
 use std::fmt;
 use std::task::{Context, Poll};
 
-/// Send values to the associated `UnboundedReceiver`.
+/// 向关联的 `UnboundedReceiver` 发送值。
 ///
-/// Instances are created by the [`unbounded_channel`] function.
+/// 实例由 [`unbounded_channel`] 创建。
 pub struct UnboundedSender<T> {
     chan: chan::Tx<T, Semaphore>,
 }
 
-/// An unbounded sender that does not prevent the channel from being closed.
+/// 不会阻止通道关闭的无界弱发送端。
 ///
-/// If all [`UnboundedSender`] instances of a channel were dropped and only
-/// `WeakUnboundedSender` instances remain, the channel is closed.
+/// 如果某个通道的所有 [`UnboundedSender`] 都已丢弃，只剩 `WeakUnboundedSender`，
+/// 该通道会关闭。
 ///
-/// In order to send messages, the `WeakUnboundedSender` needs to be upgraded using
-/// [`WeakUnboundedSender::upgrade`], which returns `Option<UnboundedSender>`. It returns `None`
-/// if all `UnboundedSender`s have been dropped, and otherwise it returns an `UnboundedSender`.
+/// 发送消息前必须先调用 [`WeakUnboundedSender::upgrade`] 升级为
+/// `Option<UnboundedSender>`。如果所有强发送端都已丢弃，返回 `None`；否则返回新的
+/// `UnboundedSender`。
 ///
 /// [`UnboundedSender`]: UnboundedSender
 /// [`WeakUnboundedSender::upgrade`]: WeakUnboundedSender::upgrade
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```
 /// use tokio::sync::mpsc::unbounded_channel;
@@ -34,10 +34,10 @@ pub struct UnboundedSender<T> {
 /// let (tx, _rx) = unbounded_channel::<i32>();
 /// let tx_weak = tx.downgrade();
 ///
-/// // Upgrading will succeed because `tx` still exists.
+/// // `tx` 仍然存在，因此升级成功。
 /// assert!(tx_weak.upgrade().is_some());
 ///
-/// // If we drop `tx`, then it will fail.
+/// // 丢弃最后一个强发送端后，升级失败。
 /// drop(tx);
 /// assert!(tx_weak.clone().upgrade().is_none());
 /// # }
@@ -62,15 +62,15 @@ impl<T> fmt::Debug for UnboundedSender<T> {
     }
 }
 
-/// Receive values from the associated `UnboundedSender`.
+/// 从关联的 `UnboundedSender` 接收值。
 ///
-/// Instances are created by the [`unbounded_channel`] function.
+/// 实例由 [`unbounded_channel`] 创建。
 ///
-/// This receiver can be turned into a `Stream` using [`UnboundedReceiverStream`].
+/// 可通过 [`UnboundedReceiverStream`] 把该接收端转换为 `Stream`。
 ///
 /// [`UnboundedReceiverStream`]: https://docs.rs/tokio-stream/0.1/tokio_stream/wrappers/struct.UnboundedReceiverStream.html
 pub struct UnboundedReceiver<T> {
-    /// The channel receiver
+    /// 通道接收端。
     chan: chan::Rx<T, Semaphore>,
 }
 
@@ -82,16 +82,12 @@ impl<T> fmt::Debug for UnboundedReceiver<T> {
     }
 }
 
-/// Creates an unbounded mpsc channel for communicating between asynchronous
-/// tasks without backpressure.
+/// 创建一个无背压的无界 `mpsc` 通道，用于异步任务之间通信。
 ///
-/// A `send` on this channel will always succeed as long as the receive half has
-/// not been closed. If the receiver falls behind, messages will be arbitrarily
-/// buffered.
+/// 只要接收半部尚未关闭，该通道上的 `send` 就会成功。如果接收端落后，消息会持续缓冲。
 ///
-/// **Note** that the amount of available system memory is an implicit bound to
-/// the channel. Using an `unbounded` channel has the ability of causing the
-/// process to run out of memory. In this case, the process will be aborted.
+/// **注意：** 可用系统内存是该通道的隐式上限。无界通道可能导致进程耗尽内存；发生时
+/// 进程会 abort。
 pub fn unbounded_channel<T>() -> (UnboundedSender<T>, UnboundedReceiver<T>) {
     let (tx, rx) = chan::channel(Semaphore(AtomicUsize::new(0)));
 
@@ -101,7 +97,12 @@ pub fn unbounded_channel<T>() -> (UnboundedSender<T>, UnboundedReceiver<T>) {
     (tx, rx)
 }
 
-/// No capacity
+/// 无界通道的计数器。
+///
+/// # 实现说明
+///
+/// 高位记录当前待接收消息数，最低位记录接收端是否关闭。发送端每成功发送一个消息加
+/// `2`，接收端每消费一个消息减 `2`。
 #[derive(Debug)]
 pub(crate) struct Semaphore(pub(crate) AtomicUsize);
 
@@ -110,27 +111,21 @@ impl<T> UnboundedReceiver<T> {
         UnboundedReceiver { chan }
     }
 
-    /// Receives the next value for this receiver.
+    /// 接收该接收端的下一个值。
     ///
-    /// This method returns `None` if the channel has been closed and there are
-    /// no remaining messages in the channel's buffer. This indicates that no
-    /// further values can ever be received from this `Receiver`. The channel is
-    /// closed when all senders have been dropped, or when [`close`] is called.
+    /// 如果通道已经关闭，且缓冲区中没有剩余消息，则返回 `None`。这表示该 `Receiver`
+    /// 后续不会再收到值。通道会在所有发送端丢弃或调用 [`close`] 后关闭。
     ///
-    /// If there are no messages in the channel's buffer, but the channel has
-    /// not yet been closed, this method will sleep until a message is sent or
-    /// the channel is closed.
+    /// 如果缓冲区为空但通道尚未关闭，该方法会等待，直到新消息发送或通道关闭。
     ///
-    /// # Cancel safety
+    /// # 取消安全
     ///
-    /// This method is cancel safe. If `recv` is used as the event in a
-    /// [`tokio::select!`](crate::select) statement and some other branch
-    /// completes first, it is guaranteed that no messages were received on this
-    /// channel.
+    /// 该方法取消安全。如果在 [`tokio::select!`](crate::select) 中把 `recv` 作为一个分支，
+    /// 且其它分支先完成，可以保证本通道没有消息被该调用接收。
     ///
     /// [`close`]: Self::close
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -148,7 +143,7 @@ impl<T> UnboundedReceiver<T> {
     /// # }
     /// ```
     ///
-    /// Values are buffered:
+    /// 值会被缓冲：
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -170,35 +165,26 @@ impl<T> UnboundedReceiver<T> {
         poll_fn(|cx| self.poll_recv(cx)).await
     }
 
-    /// Receives the next values for this receiver and extends `buffer`.
+    /// 接收多个值并追加到 `buffer`。
     ///
-    /// This method extends `buffer` by no more than a fixed number of values
-    /// as specified by `limit`. If `limit` is zero, the function returns
-    /// immediately with `0`. The return value is the number of values added to
-    /// `buffer`.
+    /// 该方法最多向 `buffer` 追加 `limit` 个值。如果 `limit` 为 `0`，函数立即返回 `0`。
+    /// 返回值表示实际追加到 `buffer` 的值数量。
     ///
-    /// For `limit > 0`, if there are no messages in the channel's queue,
-    /// but the channel has not yet been closed, this method will sleep
-    /// until a message is sent or the channel is closed.
+    /// 当 `limit > 0` 且队列为空但通道尚未关闭时，该方法会等待，直到有消息发送或通道关闭。
     ///
-    /// For non-zero values of `limit`, this method will never return `0` unless
-    /// the channel has been closed and there are no remaining messages in the
-    /// channel's queue. This indicates that no further values can ever be
-    /// received from this `Receiver`. The channel is closed when all senders
-    /// have been dropped, or when [`close`] is called.
+    /// 对非零 `limit`，只有在通道关闭且队列中没有剩余消息时才会返回 `0`。这表示该
+    /// `Receiver` 后续不会再收到值。通道会在所有发送端丢弃或调用 [`close`] 后关闭。
     ///
-    /// The capacity of `buffer` is increased as needed.
+    /// `buffer` 的容量会按需增长。
     ///
-    /// # Cancel safety
+    /// # 取消安全
     ///
-    /// This method is cancel safe. If `recv_many` is used as the event in a
-    /// [`tokio::select!`](crate::select) statement and some other branch
-    /// completes first, it is guaranteed that no messages were received on this
-    /// channel.
+    /// 该方法取消安全。如果在 [`tokio::select!`](crate::select) 中把 `recv_many` 作为分支，
+    /// 且其它分支先完成，可以保证本通道没有消息被该调用接收。
     ///
     /// [`close`]: Self::close
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -213,26 +199,22 @@ impl<T> UnboundedReceiver<T> {
     /// tx2.send("second").unwrap();
     /// tx2.send("third").unwrap();
     ///
-    /// // Call `recv_many` to receive up to `limit` (2) values.
+    /// // 调用 `recv_many`，最多接收 `limit` 个值。
     /// assert_eq!(2, rx.recv_many(&mut buffer, limit).await);
     /// assert_eq!(vec!["first", "second"], buffer);
     ///
-    /// // If the buffer is full, the next call to `recv_many`
-    /// // reserves additional capacity.
+    /// // 如果 `buffer` 已满，下次 `recv_many` 会追加容量。
     /// assert_eq!(1, rx.recv_many(&mut buffer, limit).await);
     ///
     /// tokio::spawn(async move {
     ///     tx.send("fourth").unwrap();
     /// });
     ///
-    /// // 'tx' is dropped, but `recv_many`
-    /// // is guaranteed not to return 0 as the channel
-    /// // is not yet closed.
+    /// // `tx` 已丢弃，但通道尚未关闭，因此 `recv_many` 保证不会返回 `0`。
     /// assert_eq!(1, rx.recv_many(&mut buffer, limit).await);
     /// assert_eq!(vec!["first", "second", "third", "fourth"], buffer);
     ///
-    /// // Once the last sender is dropped, the channel is
-    /// // closed and `recv_many` returns 0, capacity unchanged.
+    /// // 最后一个发送端丢弃后通道关闭，`recv_many` 返回 `0`，容量不变。
     /// drop(tx2);
     /// assert_eq!(0, rx.recv_many(&mut buffer, limit).await);
     /// assert_eq!(vec!["first", "second", "third", "fourth"], buffer);
@@ -243,16 +225,15 @@ impl<T> UnboundedReceiver<T> {
         poll_fn(|cx| self.chan.recv_many(cx, buffer, limit)).await
     }
 
-    /// Tries to receive the next value for this receiver.
+    /// 尝试为该接收端接收下一个值。
     ///
-    /// This method returns the [`Empty`] error if the channel is currently
-    /// empty, but there are still outstanding [senders] or [permits].
+    /// 如果通道当前为空，但仍有存活的[发送端][senders]或 [permit][permits]，返回
+    /// [`Empty`]。
     ///
-    /// This method returns the [`Disconnected`] error if the channel is
-    /// currently empty, and there are no outstanding [senders] or [permits].
+    /// 如果通道当前为空，且没有存活的[发送端][senders]或 [permit][permits]，返回
+    /// [`Disconnected`]。
     ///
-    /// Unlike the [`poll_recv`] method, this method will never return an
-    /// [`Empty`] error spuriously.
+    /// 与 [`poll_recv`] 不同，该方法不会伪造 [`Empty`] 错误。
     ///
     /// [`Empty`]: crate::sync::mpsc::error::TryRecvError::Empty
     /// [`Disconnected`]: crate::sync::mpsc::error::TryRecvError::Disconnected
@@ -260,7 +241,7 @@ impl<T> UnboundedReceiver<T> {
     /// [senders]: crate::sync::mpsc::Sender
     /// [permits]: crate::sync::mpsc::Permit
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -276,7 +257,7 @@ impl<T> UnboundedReceiver<T> {
     /// assert_eq!(Err(TryRecvError::Empty), rx.try_recv());
     ///
     /// tx.send("hello").unwrap();
-    /// // Drop the last sender, closing the channel.
+    /// // 丢弃最后一个发送端，关闭通道。
     /// drop(tx);
     ///
     /// assert_eq!(Ok("hello"), rx.try_recv());
@@ -287,14 +268,13 @@ impl<T> UnboundedReceiver<T> {
         self.chan.try_recv()
     }
 
-    /// Blocking receive to call outside of asynchronous contexts.
+    /// 在异步上下文外调用的阻塞接收。
     ///
-    /// # Panics
+    /// # 触发 panic 的条件
     ///
-    /// This function panics if called within an asynchronous execution
-    /// context.
+    /// 如果在异步执行上下文中调用该函数，会 panic。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -322,9 +302,9 @@ impl<T> UnboundedReceiver<T> {
         crate::future::block_on(self.recv())
     }
 
-    /// Variant of [`Self::recv_many`] for blocking contexts.
+    /// [`Self::recv_many`] 的阻塞上下文版本。
     ///
-    /// The same conditions as in [`Self::blocking_recv`] apply.
+    /// 适用条件与 [`Self::blocking_recv`] 相同。
     #[track_caller]
     #[cfg(feature = "sync")]
     #[cfg_attr(docsrs, doc(alias = "recv_many_blocking"))]
@@ -332,26 +312,24 @@ impl<T> UnboundedReceiver<T> {
         crate::future::block_on(self.recv_many(buffer, limit))
     }
 
-    /// Closes the receiving half of a channel, without dropping it.
+    /// 关闭通道接收半部，但不丢弃接收端。
     ///
-    /// This prevents any further messages from being sent on the channel while
-    /// still enabling the receiver to drain messages that are buffered.
+    /// 这会阻止后续消息发送，同时允许接收端继续 drain 已缓冲的消息。
     ///
-    /// To guarantee that no messages are dropped, after calling `close()`,
-    /// `recv()` must be called until `None` is returned.
+    /// 为保证不丢消息，调用 `close()` 后必须持续调用 `recv()`，直到返回 `None`。
     pub fn close(&mut self) {
         self.chan.close();
     }
 
-    /// Checks if a channel is closed.
+    /// 检查通道是否已经关闭。
     ///
-    /// This method returns `true` if the channel has been closed. The channel is closed
-    /// when all [`UnboundedSender`] have been dropped, or when [`UnboundedReceiver::close`] is called.
+    /// 当所有 [`UnboundedSender`] 都被丢弃，或调用 [`UnboundedReceiver::close`] 后，通道
+    /// 视为关闭，此时返回 `true`。
     ///
     /// [`UnboundedSender`]: crate::sync::mpsc::UnboundedSender
     /// [`UnboundedReceiver::close`]: crate::sync::mpsc::UnboundedReceiver::close
     ///
-    /// # Examples
+    /// # 示例
     /// ```
     /// use tokio::sync::mpsc;
     ///
@@ -369,11 +347,11 @@ impl<T> UnboundedReceiver<T> {
         self.chan.is_closed()
     }
 
-    /// Checks if a channel is empty.
+    /// 检查通道是否为空。
     ///
-    /// This method returns `true` if the channel has no messages.
+    /// 通道中没有消息时返回 `true`。
     ///
-    /// # Examples
+    /// # 示例
     /// ```
     /// use tokio::sync::mpsc;
     ///
@@ -391,9 +369,9 @@ impl<T> UnboundedReceiver<T> {
         self.chan.is_empty()
     }
 
-    /// Returns the number of messages in the channel.
+    /// 返回通道中的消息数量。
     ///
-    /// # Examples
+    /// # 示例
     /// ```
     /// use tokio::sync::mpsc;
     ///
@@ -410,52 +388,41 @@ impl<T> UnboundedReceiver<T> {
         self.chan.len()
     }
 
-    /// Polls to receive the next message on this channel.
+    /// 轮询接收该通道的下一条消息。
     ///
-    /// This method returns:
+    /// 返回值：
     ///
-    ///  * `Poll::Pending` if no messages are available but the channel is not
-    ///    closed, or if a spurious failure happens.
-    ///  * `Poll::Ready(Some(message))` if a message is available.
-    ///  * `Poll::Ready(None)` if the channel has been closed and all messages
-    ///    sent before it was closed have been received.
+    /// - `Poll::Pending`：暂无可用消息，但通道尚未关闭，或发生了可重试的伪失败。
+    /// - `Poll::Ready(Some(message))`：有消息可接收。
+    /// - `Poll::Ready(None)`：通道已关闭，且关闭前发送的所有消息都已接收。
     ///
-    /// When the method returns `Poll::Pending`, the `Waker` in the provided
-    /// `Context` is scheduled to receive a wakeup when a message is sent on any
-    /// receiver, or when the channel is closed.  Note that on multiple calls to
-    /// `poll_recv` or `poll_recv_many`, only the `Waker` from the `Context`
-    /// passed to the most recent call is scheduled to receive a wakeup.
+    /// 返回 `Poll::Pending` 时，传入 `Context` 中的 `Waker` 会在任一发送端发送消息或通道
+    /// 关闭时被唤醒。多次调用 `poll_recv` 或 `poll_recv_many` 时，只有最近一次调用传入
+    /// 的 `Waker` 会被保留。
     ///
-    /// If this method returns `Poll::Pending` due to a spurious failure, then
-    /// the `Waker` will be notified when the situation causing the spurious
-    /// failure has been resolved. Note that receiving such a wakeup does not
-    /// guarantee that the next call will succeed — it could fail with another
-    /// spurious failure.
+    /// 如果因为伪失败返回 `Poll::Pending`，导致伪失败的状态解决后会唤醒该 `Waker`。
+    /// 收到唤醒不保证下一次调用一定成功；它仍可能再次遇到伪失败。
     pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<T>> {
         self.chan.recv(cx)
     }
 
-    /// Polls to receive multiple messages on this channel, extending the provided buffer.
+    /// 轮询接收多条消息，并追加到给定 `buffer`。
     ///
-    /// This method returns:
-    /// * `Poll::Pending` if no messages are available but the channel is not closed, or if a
-    ///   spurious failure happens.
-    /// * `Poll::Ready(count)` where `count` is the number of messages successfully received and
-    ///   stored in `buffer`. This can be less than, or equal to, `limit`.
-    /// * `Poll::Ready(0)` if `limit` is set to zero or when the channel is closed.
+    /// 返回值：
     ///
-    /// When the method returns `Poll::Pending`, the `Waker` in the provided
-    /// `Context` is scheduled to receive a wakeup when a message is sent on any
-    /// receiver, or when the channel is closed.  Note that on multiple calls to
-    /// `poll_recv` or `poll_recv_many`, only the `Waker` from the `Context`
-    /// passed to the most recent call is scheduled to receive a wakeup.
+    /// - `Poll::Pending`：暂无可用消息，但通道尚未关闭，或发生了可重试的伪失败。
+    /// - `Poll::Ready(count)`：`count` 是成功接收并写入 `buffer` 的消息数量，可能小于
+    ///   或等于 `limit`。
+    /// - `Poll::Ready(0)`：`limit` 为 `0`，或通道已关闭。
     ///
-    /// Note that this method does not guarantee that exactly `limit` messages
-    /// are received. Rather, if at least one message is available, it returns
-    /// as many messages as it can up to the given limit. This method returns
-    /// zero only if the channel is closed (or if `limit` is zero).
+    /// 返回 `Poll::Pending` 时，传入 `Context` 中的 `Waker` 会在任一发送端发送消息或通道
+    /// 关闭时被唤醒。多次调用 `poll_recv` 或 `poll_recv_many` 时，只有最近一次调用传入
+    /// 的 `Waker` 会被保留。
     ///
-    /// # Examples
+    /// 该方法不保证正好接收 `limit` 条消息。只要至少有一条消息可用，它会在给定上限内
+    /// 尽可能多地接收。只有通道关闭或 `limit` 为 `0` 时才返回 `0`。
+    ///
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -472,12 +439,12 @@ impl<T> UnboundedReceiver<T> {
     /// }
     ///
     /// impl<'a> Future for MyReceiverFuture<'a> {
-    ///     type Output = usize; // Number of messages received
+    ///     type Output = usize; // 接收到的消息数量
     ///
     ///     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     ///         let MyReceiverFuture { receiver, buffer, limit } = &mut *self;
     ///
-    ///         // Now `receiver` and `buffer` are mutable references, and `limit` is copied
+    ///         // 此处 `receiver` 和 `buffer` 是可变引用，`limit` 已复制。
     ///         match receiver.poll_recv_many(cx, *buffer, *limit) {
     ///             Poll::Pending => Poll::Pending,
     ///             Poll::Ready(count) => Poll::Ready(count),
@@ -515,12 +482,12 @@ impl<T> UnboundedReceiver<T> {
         self.chan.recv_many(cx, buffer, limit)
     }
 
-    /// Returns the number of [`UnboundedSender`] handles.
+    /// 返回 [`UnboundedSender`] 句柄数量。
     pub fn sender_strong_count(&self) -> usize {
         self.chan.sender_strong_count()
     }
 
-    /// Returns the number of [`WeakUnboundedSender`] handles.
+    /// 返回 [`WeakUnboundedSender`] 句柄数量。
     pub fn sender_weak_count(&self) -> usize {
         self.chan.sender_weak_count()
     }
@@ -531,16 +498,13 @@ impl<T> UnboundedSender<T> {
         UnboundedSender { chan }
     }
 
-    /// Attempts to send a message on this `UnboundedSender` without blocking.
+    /// 尝试通过该 `UnboundedSender` 非阻塞发送消息。
     ///
-    /// This method is not marked as `async` because sending a message to an unbounded channel
-    /// never requires any form of waiting. This is due to the channel's infinite capacity,
-    /// allowing the `send` operation to complete immediately. As a result, the `send` method can be
-    /// used in both synchronous and asynchronous code without issues.
+    /// 该方法不是 `async`，因为向无界通道发送消息不需要等待容量，`send` 可以立即完成。
+    /// 因此它可同时用于同步和异步代码。
     ///
-    /// If the receive half of the channel is closed, either due to [`close`]
-    /// being called or the [`UnboundedReceiver`] having been dropped, this
-    /// function returns an error. The error includes the value passed to `send`.
+    /// 如果接收半部已经因调用 [`close`] 或丢弃 [`UnboundedReceiver`] 而关闭，该函数返回
+    /// 错误，错误中包含传给 `send` 的原始值。
     ///
     /// [`close`]: UnboundedReceiver::close
     /// [`UnboundedReceiver`]: UnboundedReceiver
@@ -565,8 +529,7 @@ impl<T> UnboundedSender<T> {
             }
 
             if curr == usize::MAX ^ 1 {
-                // Overflowed the ref count. There is no safe way to recover, so
-                // abort the process. In practice, this should never happen.
+                // 消息计数溢出后没有安全恢复方式，只能终止进程；实际运行中不应触发。
                 process::abort()
             }
 
@@ -584,17 +547,15 @@ impl<T> UnboundedSender<T> {
         }
     }
 
-    /// Completes when the receiver has dropped.
+    /// 在接收端丢弃后完成。
     ///
-    /// This allows the producers to get notified when interest in the produced
-    /// values is canceled and immediately stop doing work.
+    /// 这允许生产者在消费者不再关心产出值时收到通知，并立即停止工作。
     ///
-    /// # Cancel safety
+    /// # 取消安全
     ///
-    /// This method is cancel safe. Once the channel is closed, it stays closed
-    /// forever and all future calls to `closed` will return immediately.
+    /// 该方法取消安全。通道一旦关闭，就会保持关闭，后续所有 `closed` 调用都会立即返回。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::mpsc;
@@ -624,9 +585,9 @@ impl<T> UnboundedSender<T> {
         self.chan.closed().await;
     }
 
-    /// Checks if the channel has been closed. This happens when the
-    /// [`UnboundedReceiver`] is dropped, or when the
-    /// [`UnboundedReceiver::close`] method is called.
+    /// 检查通道是否已经关闭。
+    ///
+    /// 当 [`UnboundedReceiver`] 被丢弃，或调用 [`UnboundedReceiver::close`] 时，通道关闭。
     ///
     /// [`UnboundedReceiver`]: crate::sync::mpsc::UnboundedReceiver
     /// [`UnboundedReceiver::close`]: crate::sync::mpsc::UnboundedReceiver::close
@@ -646,9 +607,9 @@ impl<T> UnboundedSender<T> {
         self.chan.is_closed()
     }
 
-    /// Returns `true` if senders belong to the same channel.
+    /// 判断两个发送端是否属于同一个通道。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<()>();
@@ -662,10 +623,10 @@ impl<T> UnboundedSender<T> {
         self.chan.same_channel(&other.chan)
     }
 
-    /// Converts the `UnboundedSender` to a [`WeakUnboundedSender`] that does not count
-    /// towards RAII semantics, i.e. if all `UnboundedSender` instances of the
-    /// channel were dropped and only `WeakUnboundedSender` instances remain,
-    /// the channel is closed.
+    /// 将 `UnboundedSender` 转换为不参与 RAII 关闭语义的 [`WeakUnboundedSender`]。
+    ///
+    /// 换言之，如果某个通道的所有 `UnboundedSender` 都已丢弃，只剩
+    /// `WeakUnboundedSender`，该通道会关闭。
     #[must_use = "Downgrade creates a WeakSender without destroying the original non-weak sender."]
     pub fn downgrade(&self) -> WeakUnboundedSender<T> {
         WeakUnboundedSender {
@@ -673,12 +634,12 @@ impl<T> UnboundedSender<T> {
         }
     }
 
-    /// Returns the number of [`UnboundedSender`] handles.
+    /// 返回 [`UnboundedSender`] 句柄数量。
     pub fn strong_count(&self) -> usize {
         self.chan.strong_count()
     }
 
-    /// Returns the number of [`WeakUnboundedSender`] handles.
+    /// 返回 [`WeakUnboundedSender`] 句柄数量。
     pub fn weak_count(&self) -> usize {
         self.chan.weak_count()
     }
@@ -701,19 +662,19 @@ impl<T> Drop for WeakUnboundedSender<T> {
 }
 
 impl<T> WeakUnboundedSender<T> {
-    /// Tries to convert a `WeakUnboundedSender` into an [`UnboundedSender`].
-    /// This will return `Some` if there are other `Sender` instances alive and
-    /// the channel wasn't previously dropped, otherwise `None` is returned.
+    /// 尝试把 `WeakUnboundedSender` 转换为 [`UnboundedSender`]。
+    ///
+    /// 如果仍有其它强发送端存活，且通道没有关闭，返回 `Some`；否则返回 `None`。
     pub fn upgrade(&self) -> Option<UnboundedSender<T>> {
         chan::Tx::upgrade(self.chan.clone()).map(UnboundedSender::new)
     }
 
-    /// Returns the number of [`UnboundedSender`] handles.
+    /// 返回 [`UnboundedSender`] 句柄数量。
     pub fn strong_count(&self) -> usize {
         self.chan.strong_count()
     }
 
-    /// Returns the number of [`WeakUnboundedSender`] handles.
+    /// 返回 [`WeakUnboundedSender`] 句柄数量。
     pub fn weak_count(&self) -> usize {
         self.chan.weak_count()
     }

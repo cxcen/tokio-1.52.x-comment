@@ -21,7 +21,10 @@ where
 }
 
 pin_project! {
-    /// Future returned by [`read_buf`](crate::io::AsyncReadExt::read_buf).
+    /// [`read_buf`](crate::io::AsyncReadExt::read_buf) 返回的异步值。
+    ///
+    /// 该类型直接借用 [`BufMut`] 的未填充区域构造 [`ReadBuf`]，完成后只推进
+    /// 实际初始化并读取的字节数。
     #[derive(Debug)]
     #[must_use = "futures do nothing unless you `.await` or poll them"]
     pub struct ReadBuf<'a, R: ?Sized, B: ?Sized> {
@@ -55,13 +58,12 @@ where
             let ptr = buf.filled().as_ptr();
             ready!(Pin::new(me.reader).poll_read(cx, &mut buf)?);
 
-            // Ensure the pointer does not change from under us
+            // 确认底层 `poll_read` 没有替换 `ReadBuf` 的填充区域指针。
             assert_eq!(ptr, buf.filled().as_ptr());
             buf.filled().len()
         };
 
-        // Safety: This is guaranteed to be the number of initialized (and read)
-        // bytes due to the invariants provided by `ReadBuf::filled`.
+        // 安全性：`ReadBuf::filled` 的不变量保证 `n` 正好是已经初始化且被读取的字节数。
         unsafe {
             me.buf.advance_mut(n);
         }

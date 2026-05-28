@@ -1,9 +1,16 @@
-//! Channel error types.
+//! `mpsc` 通道错误类型。
+//!
+//! # 语义说明
+//!
+//! 这些错误都会保留无法发送的原始值，便于调用方在接收端关闭、通道已满或发送超时后
+//! 选择重试、记录或回收资源。
 
 use std::error::Error;
 use std::fmt;
 
-/// Error returned by [`Sender::send`](super::Sender::send).
+/// [`Sender::send`](super::Sender::send) 返回的错误。
+///
+/// 仅在接收半部已经关闭或丢弃时产生，内部保存未发送出去的值。
 #[derive(PartialEq, Eq, Clone, Copy)]
 pub struct SendError<T>(pub T);
 
@@ -21,22 +28,20 @@ impl<T> fmt::Display for SendError<T> {
 
 impl<T> Error for SendError<T> {}
 
-// ===== TrySendError =====
+// ===== `TrySendError` =====
 
-/// Error returned by [`Sender::try_send`](super::Sender::try_send).
+/// [`Sender::try_send`](super::Sender::try_send) 返回的错误。
 #[derive(PartialEq, Eq, Clone, Copy)]
 pub enum TrySendError<T> {
-    /// The data could not be sent on the channel because the channel is
-    /// currently full and sending would require blocking.
+    /// 通道当前已满，发送该值需要等待容量。
     Full(T),
 
-    /// The receive half of the channel was explicitly closed or has been
-    /// dropped.
+    /// 接收半部已经显式关闭或被丢弃。
     Closed(T),
 }
 
 impl<T> TrySendError<T> {
-    /// Consume the `TrySendError`, returning the unsent value.
+    /// 消费 `TrySendError`，取回未发送的值。
     pub fn into_inner(self) -> T {
         match self {
             TrySendError::Full(val) => val,
@@ -75,16 +80,14 @@ impl<T> From<SendError<T>> for TrySendError<T> {
     }
 }
 
-// ===== TryRecvError =====
+// ===== `TryRecvError` =====
 
-/// Error returned by [`Receiver::try_recv`](super::Receiver::try_recv).
+/// [`Receiver::try_recv`](super::Receiver::try_recv) 返回的错误。
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub enum TryRecvError {
-    /// This **channel** is currently empty, but the **Sender**(s) have not yet
-    /// disconnected, so data may yet become available.
+    /// 通道当前为空，但发送端尚未全部断开，后续仍可能收到数据。
     Empty,
-    /// The **channel**'s sending half has become disconnected, and there will
-    /// never be any more data received on it.
+    /// 通道发送半部已经断开，后续不可能再收到数据。
     Disconnected,
 }
 
@@ -99,9 +102,11 @@ impl fmt::Display for TryRecvError {
 
 impl Error for TryRecvError {}
 
-// ===== RecvError =====
+// ===== `RecvError` =====
 
-/// Error returned by `Receiver`.
+/// `Receiver` 曾经使用的接收错误。
+///
+/// 当前 `recv` 返回 `Option`，因此该类型仅为兼容保留。
 #[derive(Debug, Clone)]
 #[doc(hidden)]
 #[deprecated(note = "This type is unused because recv returns an Option.")]
@@ -118,22 +123,20 @@ impl fmt::Display for RecvError {
 impl Error for RecvError {}
 
 cfg_time! {
-    // ===== SendTimeoutError =====
+    // ===== `SendTimeoutError` =====
 
     #[derive(PartialEq, Eq, Clone, Copy)]
-    /// Error returned by [`Sender::send_timeout`](super::Sender::send_timeout).
+    /// [`Sender::send_timeout`](super::Sender::send_timeout) 返回的错误。
     pub enum SendTimeoutError<T> {
-        /// The data could not be sent on the channel because the channel is
-        /// full, and the timeout to send has elapsed.
+        /// 通道一直处于满载状态，等待发送容量的时间已经耗尽。
         Timeout(T),
 
-        /// The receive half of the channel was explicitly closed or has been
-        /// dropped.
+        /// 接收半部已经显式关闭或被丢弃。
         Closed(T),
     }
 
     impl<T> SendTimeoutError<T> {
-        /// Consume the `SendTimeoutError`, returning the unsent value.
+        /// 消费 `SendTimeoutError`，取回未发送的值。
         pub fn into_inner(self) -> T {
             match self {
                 SendTimeoutError::Timeout(val) => val,

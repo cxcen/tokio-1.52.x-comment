@@ -5,57 +5,45 @@ use std::ops::DerefMut;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-/// Reads bytes asynchronously.
+/// 异步读取并缓冲字节。
 ///
-/// This trait is analogous to [`std::io::BufRead`], but integrates with
-/// the asynchronous task system. In particular, the [`poll_fill_buf`] method,
-/// unlike [`BufRead::fill_buf`], will automatically queue the current task for wakeup
-/// and return if data is not yet available, rather than blocking the calling
-/// thread.
+/// 该特征类似 [`std::io::BufRead`]，但与异步任务系统集成。
+/// 与会阻塞当前线程的 [`BufRead::fill_buf`] 不同，[`poll_fill_buf`] 在数据尚不可用时会注册
+/// 当前任务的唤醒器并返回。
 ///
-/// Utilities for working with `AsyncBufRead` values are provided by
-/// [`AsyncBufReadExt`].
+/// 操作 `AsyncBufRead` 值的便捷方法由 [`AsyncBufReadExt`] 提供。
 ///
 /// [`std::io::BufRead`]: std::io::BufRead
 /// [`poll_fill_buf`]: AsyncBufRead::poll_fill_buf
 /// [`BufRead::fill_buf`]: std::io::BufRead::fill_buf
 /// [`AsyncBufReadExt`]: crate::io::AsyncBufReadExt
 pub trait AsyncBufRead: AsyncRead {
-    /// Attempts to return the contents of the internal buffer, filling it with more data
-    /// from the inner reader if it is empty.
+    /// 尝试返回内部缓冲区的内容；如果缓冲区为空，则从内部读取端读取更多数据。
     ///
-    /// On success, returns `Poll::Ready(Ok(buf))`.
+    /// 成功时返回 `Poll::Ready(Ok(buf))`。
     ///
-    /// If no data is available for reading, the method returns
-    /// `Poll::Pending` and arranges for the current task (via
-    /// `cx.waker().wake_by_ref()`) to receive a notification when the object becomes
-    /// readable or is closed.
+    /// 如果当前没有可读数据，该方法返回 `Poll::Pending`，并通过
+    /// `cx.waker().wake_by_ref()` 安排当前任务在对象变为可读或关闭时收到通知。
     ///
-    /// This function is a lower-level call. It needs to be paired with the
-    /// [`consume`] method to function properly. When calling this
-    /// method, none of the contents will be "read" in the sense that later
-    /// calling [`poll_read`] may return the same contents. As such, [`consume`] must
-    /// be called with the number of bytes that are consumed from this buffer to
-    /// ensure that the bytes are never returned twice.
+    /// 这是一个较底层的接口，必须与 [`consume`] 配套使用。调用此方法本身并不会把返回的字节
+    /// 标记为“已读”；如果之后直接调用 [`poll_read`]，仍可能再次得到相同内容。
+    /// 因此，消费了返回切片中的多少字节，就必须用相同数量调用 [`consume`]，
+    /// 避免同一批字节被返回两次。
     ///
-    /// An empty buffer returned indicates that the stream has reached EOF.
+    /// 返回空缓冲区表示流已经到达 EOF。
     ///
     /// [`poll_read`]: AsyncRead::poll_read
     /// [`consume`]: AsyncBufRead::consume
     fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>>;
 
-    /// Tells this buffer that `amt` bytes have been consumed from the buffer,
-    /// so they should no longer be returned in calls to [`poll_read`].
+    /// 告知缓冲区已有 `amt` 字节被消费，后续 [`poll_read`] 不应再返回这些字节。
     ///
-    /// This function is a lower-level call. It needs to be paired with the
-    /// [`poll_fill_buf`] method to function properly. This function does
-    /// not perform any I/O, it simply informs this object that some amount of
-    /// its buffer, returned from [`poll_fill_buf`], has been consumed and should
-    /// no longer be returned. As such, this function may do odd things if
-    /// [`poll_fill_buf`] isn't called before calling it.
+    /// 这是一个较底层的接口，必须与 [`poll_fill_buf`] 配套使用。
+    /// 该函数不执行任何 I/O，只更新内部缓冲区的消费位置，表示上一次
+    /// [`poll_fill_buf`] 返回的部分内容已经被调用方处理完毕。
+    /// 如果没有先调用 [`poll_fill_buf`] 就调用它，具体行为取决于实现。
     ///
-    /// The `amt` must be `<=` the number of bytes in the buffer returned by
-    /// [`poll_fill_buf`].
+    /// `amt` 必须小于或等于最近一次 [`poll_fill_buf`] 返回缓冲区的字节数。
     ///
     /// [`poll_read`]: AsyncRead::poll_read
     /// [`poll_fill_buf`]: AsyncBufRead::poll_fill_buf
