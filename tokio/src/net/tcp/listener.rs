@@ -12,28 +12,34 @@ use std::net::{self, SocketAddr};
 use std::task::{ready, Context, Poll};
 
 cfg_net! {
-    /// A TCP socket server, listening for connections.
+    /// 监听入站连接的 TCP socket。
     ///
-    /// You can accept a new connection by using the [`accept`](`TcpListener::accept`)
-    /// method.
+    /// `TcpListener` 持有已经绑定并进入监听状态的系统 socket，并通过 Tokio 的 I/O
+    /// driver 等待可读 readiness；当内核 accept 队列中出现新连接时，
+    /// [`accept`](`TcpListener::accept`) 会构造对应的 [`TcpStream`] 并返回远端地址。
     ///
-    /// A `TcpListener` can be turned into a `Stream` with [`TcpListenerStream`].
+    /// 需要把监听器作为 `Stream` 使用时，可以通过 [`TcpListenerStream`] 适配。该适配器
+    /// 不会改变底层 socket 的所有权语义：监听器被丢弃后，系统 socket 会关闭，后续连接
+    /// 不再被接受。
     ///
-    /// The socket will be closed when the value is dropped.
+    /// # 错误处理
+    ///
+    /// `accept` 可能返回多种 I/O 错误，这些错误不一定都表示监听器已经不可用。例如：
+    ///
+    /// * 进程暂时耗尽文件描述符或句柄。
+    /// * 对端在连接仍排队等待 `accept` 时关闭。
+    /// * 平台网络栈返回瞬时错误。
+    ///
+    /// 因此把 `TcpListener` 转成 stream 后，调用方通常应显式决定哪些错误需要重试、
+    /// 记录或终止服务，而不是把所有错误都当成监听循环的永久失败。
     ///
     /// [`TcpListenerStream`]: https://docs.rs/tokio-stream/0.1/tokio_stream/wrappers/struct.TcpListenerStream.html
+    /// [`TcpStream`]: struct@crate::net::TcpStream
     ///
-    /// # Errors
+    /// # 示例
     ///
-    /// Note that accepting a connection can lead to various errors and not all
-    /// of them are necessarily fatal ‒ for example having too many open file
-    /// descriptors or the other side closing the connection while it waits in
-    /// an accept queue. These would terminate the stream if not handled in any
-    /// way.
+    /// 使用 `accept`：
     ///
-    /// # Examples
-    ///
-    /// Using `accept`:
     /// ```no_run
     /// use tokio::net::TcpListener;
     ///
@@ -41,7 +47,7 @@ cfg_net! {
     ///
     /// async fn process_socket<T>(socket: T) {
     ///     # drop(socket);
-    ///     // do work with socket here
+    ///     // 在这里处理新连接。
     /// }
     ///
     /// #[tokio::main]
@@ -61,29 +67,26 @@ cfg_net! {
 
 impl TcpListener {
     cfg_not_wasip1! {
-        /// Creates a new `TcpListener`, which will be bound to the specified address.
+        /// 创建并绑定一个新的 `TcpListener`。
         ///
-        /// The returned listener is ready for accepting connections.
+        /// 返回的监听器已经完成 `bind` 和 `listen`，可以立即调用 [`accept`] 等待入站连接。
+        /// 地址参数会通过 [`ToSocketAddrs`] 解析；如果解析得到多个地址，Tokio 会按迭代器
+        /// 顺序逐个尝试绑定，直到某个地址成功。所有地址都失败时，返回最后一次绑定失败的
+        /// 错误；如果解析没有产生任何地址，则返回 `InvalidInput`。
         ///
-        /// Binding with a port number of 0 will request that the OS assigns a port
-        /// to this listener. The port allocated can be queried via the `local_addr`
-        /// method.
+        /// 端口号为 `0` 时表示请求操作系统分配临时端口。实际分配的端口需要在绑定成功后
+        /// 通过 [`local_addr`](Self::local_addr) 查询；不要在调用前假设端口值。
         ///
-        /// The address type can be any implementor of the [`ToSocketAddrs`] trait.
-        /// If `addr` yields multiple addresses, bind will be attempted with each of
-        /// the addresses until one succeeds and returns the listener. If none of
-        /// the addresses succeed in creating a listener, the error returned from
-        /// the last attempt (the last address) is returned.
+        /// Unix 平台上此函数会设置 `SO_REUSEADDR`，以匹配常见服务器快速重启场景。需要在
+        /// 绑定前精细配置 socket 选项（例如 `SO_REUSEPORT`、双栈、buffer 大小或其它
+        /// 平台专属选项）时，请改用 [`TcpSocket`]，先配置再调用 `bind` / `listen`。
         ///
-        /// This function sets the `SO_REUSEADDR` option on the socket on Unix.
-        ///
-        /// To configure the socket before binding, you can use the [`TcpSocket`]
-        /// type.
+        /// [`accept`]: Self::accept
         ///
         /// [`ToSocketAddrs`]: trait@crate::net::ToSocketAddrs
         /// [`TcpSocket`]: struct@crate::net::TcpSocket
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// use tokio::net::TcpListener;
@@ -91,10 +94,10 @@ impl TcpListener {
         ///
         /// #[tokio::main]
         /// async fn main() -> io::Result<()> {
-        /// #   if cfg!(miri) { return Ok(()); } // No `socket` in miri.
+        /// #   if cfg!(miri) { return Ok(()); } // Miri 不支持 `socket`。
         ///     let listener = TcpListener::bind("127.0.0.1:2345").await?;
         ///
-        ///     // use the listener
+        ///     // 使用监听器接受连接。
         ///
         ///     # let _ = listener;
         ///     Ok(())
@@ -126,22 +129,21 @@ impl TcpListener {
         }
     }
 
-    /// Accepts a new incoming connection from this listener.
+    /// 从监听器接受一个新的入站 TCP 连接。
     ///
-    /// This function will yield once a new TCP connection is established. When
-    /// established, the corresponding [`TcpStream`] and the remote peer's
-    /// address will be returned.
+    /// 当内核 accept 队列为空时，future 会等待 socket 的可读 readiness；当连接已经完成
+    /// TCP 握手并可被接受时，返回对应的 [`TcpStream`] 和远端地址。返回的 stream 已注册到
+    /// 当前运行时的 I/O driver，后续读写遵循 Tokio 的 readiness 与 `WouldBlock` 清理规则。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. If the method is used as the event in a
-    /// [`tokio::select!`](crate::select) statement and some other branch
-    /// completes first, then it is guaranteed that no new connections were
-    /// accepted by this method.
+    /// 该方法是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的某个分支参与竞争，
+    /// 且其它分支先完成，则可以保证这个调用没有从 accept 队列中取走连接。已经由内核排队的
+    /// 连接仍留给后续 `accept` 调用处理。
     ///
     /// [`TcpStream`]: struct@crate::net::TcpStream
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::TcpListener;
@@ -171,12 +173,12 @@ impl TcpListener {
         Ok((stream, addr))
     }
 
-    /// Polls to accept a new incoming connection to this listener.
+    /// 轮询接受一个新的入站连接。
     ///
-    /// If there is no connection to accept, `Poll::Pending` is returned and the
-    /// current task will be notified by a waker.  Note that on multiple calls
-    /// to `poll_accept`, only the `Waker` from the `Context` passed to the most
-    /// recent call is scheduled to receive a wakeup.
+    /// 这是 [`accept`](Self::accept) 的底层 poll 入口。没有连接可接受时会注册当前
+    /// `Context` 中的 `Waker` 并返回 `Poll::Pending`；如果后续多次调用 `poll_accept`，
+    /// 只有最近一次调用提供的 `Waker` 会被安排唤醒。遇到 `WouldBlock` 会清理已消费的
+    /// readiness 并重新等待，避免旧的 readiness 缓存导致忙轮询。
     pub fn poll_accept(&self, cx: &mut Context<'_>) -> Poll<io::Result<(TcpStream, SocketAddr)>> {
         loop {
             let ev = ready!(self.io.registration().poll_read_ready(cx))?;
@@ -194,30 +196,27 @@ impl TcpListener {
         }
     }
 
-    /// Creates new `TcpListener` from a `std::net::TcpListener`.
+    /// 从已有的 [`std::net::TcpListener`] 创建 Tokio `TcpListener`。
     ///
-    /// This function is intended to be used to wrap a TCP listener from the
-    /// standard library in the Tokio equivalent.
+    /// 这个入口适合先用标准库、`socket2` 或平台 API 完成 socket 创建、绑定和选项配置，
+    /// 再把监听器交给 Tokio 运行时驱动。转换不会重新绑定地址，也不会修改 backlog；
+    /// 它只负责把已有 listener 注册到当前运行时的 I/O driver。
     ///
-    /// This API is typically paired with the `socket2` crate and the `Socket`
-    /// type to build up and customize a listener before it's shipped off to the
-    /// backing event loop. This allows configuration of options like
-    /// `SO_REUSEPORT`, binding to multiple addresses, etc.
+    /// 常见用法是配合 `socket2::Socket` 设置 `SO_REUSEPORT`、多地址绑定策略或其它 Tokio
+    /// 默认构造器没有暴露的选项，然后再调用本函数完成异步化。
     ///
-    /// # Notes
+    /// # 前置条件
     ///
-    /// The caller is responsible for ensuring that the listener is in
-    /// non-blocking mode. Otherwise all I/O operations on the listener
-    /// will block the thread, which will cause unexpected behavior.
-    /// Non-blocking mode can be set using [`set_nonblocking`].
+    /// 调用方必须保证传入的 listener 已经处于 nonblocking 模式。否则任意一次 accept
+    /// 都可能阻塞运行时工作线程，导致同一线程上的其它任务无法推进。可以使用
+    /// [`set_nonblocking`] 设置该模式。
     ///
-    /// Passing a listener in blocking mode is always erroneous,
-    /// and the behavior in that case may change in the future.
-    /// For example, it could panic.
+    /// 传入 blocking listener 始终是错误用法；未来版本可能把这种情况改为 panic 或其它
+    /// 更早暴露的失败形式。
     ///
     /// [`set_nonblocking`]: std::net::TcpListener::set_nonblocking
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```rust,no_run
     /// use std::error::Error;
@@ -234,12 +233,11 @@ impl TcpListener {
     ///
     /// # Panics
     ///
-    /// This function panics if it is not called from within a runtime with
-    /// IO enabled.
+    /// 如果当前线程没有进入启用了 I/O 的 Tokio runtime，本函数会 panic。
     ///
-    /// The runtime is usually set implicitly when this function is called
-    /// from a future driven by a tokio runtime, otherwise runtime can be set
-    /// explicitly with [`Runtime::enter`](crate::runtime::Runtime::enter) function.
+    /// 在 Tokio runtime 驱动的 future 中调用时，运行时上下文通常已经隐式设置；在其它线程
+    /// 中调用时，需要先使用 [`Runtime::enter`](crate::runtime::Runtime::enter) 显式进入
+    /// 对应 runtime。
     #[track_caller]
     pub fn from_std(listener: net::TcpListener) -> io::Result<TcpListener> {
         check_socket_for_blocking(&listener)?;
@@ -249,12 +247,14 @@ impl TcpListener {
         Ok(TcpListener { io })
     }
 
-    /// Turns a [`tokio::net::TcpListener`] into a [`std::net::TcpListener`].
+    /// 将 [`tokio::net::TcpListener`] 转回 [`std::net::TcpListener`]。
     ///
-    /// The returned [`std::net::TcpListener`] will have nonblocking mode set as
-    /// `true`.  Use [`set_nonblocking`] to change the blocking mode if needed.
+    /// 转换会移出底层系统 socket 并注销 Tokio 的 I/O registration。返回的标准库 listener
+    /// 仍保持 nonblocking 模式；如果后续要在同步代码中使用，需要按需调用
+    /// [`set_nonblocking`] 调整。调用本函数后，原 Tokio listener 的异步 readiness 状态和
+    /// 已注册 waker 都不再可用。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```rust,no_run
     /// use std::error::Error;
@@ -307,12 +307,12 @@ impl TcpListener {
         }
     }
 
-    /// Returns the local address that this listener is bound to.
+    /// 返回监听器绑定的本地地址。
     ///
-    /// This can be useful, for example, when binding to port 0 to figure out
-    /// which port was actually bound.
+    /// 这通常用于端口为 `0` 的绑定场景：系统会选择一个可用端口，调用方需要在绑定成功后
+    /// 查询实际端口，再把它发布给客户端、测试夹具或其它进程。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```rust,no_run
     /// use tokio::net::TcpListener;
@@ -334,13 +334,14 @@ impl TcpListener {
         self.io.local_addr()
     }
 
-    /// Gets the value of the `IP_TTL` option for this socket.
+    /// 读取该 socket 的 `IP_TTL` 选项。
     ///
-    /// For more information about this option, see [`set_ttl`].
+    /// `IP_TTL` 影响从该监听 socket 派生出的网络包生存时间。关于写入该选项的语义，
+    /// 参见 [`set_ttl`]。
     ///
     /// [`set_ttl`]: method@Self::set_ttl
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::TcpListener;
@@ -361,12 +362,12 @@ impl TcpListener {
         self.io.ttl()
     }
 
-    /// Sets the value for the `IP_TTL` option on this socket.
+    /// 设置该 socket 的 `IP_TTL` 选项。
     ///
-    /// This value sets the time-to-live field that is used in every packet sent
-    /// from this socket.
+    /// 该值会作为从该 socket 发送的数据包的 time-to-live 字段。实际接受范围和是否可继承到
+    /// 已接受连接由操作系统网络栈决定；设置失败会按平台错误原样返回。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::TcpListener;
@@ -390,10 +391,10 @@ impl TcpListener {
 impl TryFrom<net::TcpListener> for TcpListener {
     type Error = io::Error;
 
-    /// Consumes stream, returning the tokio I/O object.
+    /// 消耗标准库监听器并返回 Tokio I/O 对象。
     ///
-    /// This is equivalent to
-    /// [`TcpListener::from_std(stream)`](TcpListener::from_std).
+    /// 这等价于 [`TcpListener::from_std(stream)`](TcpListener::from_std)，包括 nonblocking
+    /// 前置条件和必须处于启用 I/O 的 runtime 上下文中的要求。
     fn try_from(stream: net::TcpListener) -> Result<Self, Self::Error> {
         Self::from_std(stream)
     }
