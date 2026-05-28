@@ -2,20 +2,27 @@ use std::future;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
-/// Converts or resolves without blocking to one or more `SocketAddr` values.
+/// 将输入转换或解析为一个或多个 `SocketAddr`。
 ///
-/// # DNS
+/// # DNS 解析
 ///
-/// Implementations of `ToSocketAddrs` for string types require a DNS lookup.
+/// 字符串形式的地址会先尝试按字面量解析；只有无法直接解析为
+/// `SocketAddr` / `IpAddr` 时才会把工作交给系统 DNS 解析。
+/// DNS 查询本身可能阻塞当前线程，因此 Tokio 的实现会把这类路径放到
+/// blocking pool 中执行，避免占用异步 I/O 驱动线程。
 ///
-/// # Calling
+/// # 调用边界
 ///
-/// Currently, this trait is only used as an argument to Tokio functions that
-/// need to reference a target socket address. To perform a `SocketAddr`
-/// conversion directly, use [`lookup_host()`](super::lookup_host()).
+/// 当前这个 trait 只作为 Tokio 网络 API 的地址参数使用，负责把用户传入的
+/// 地址描述延迟转换成可连接或可绑定的 socket 地址。需要显式得到地址迭代器时，
+/// 请调用 [`lookup_host()`](super::lookup_host())，这样 DNS 解析、错误返回和
+/// 空结果都由同一条异步路径处理。
 ///
-/// This trait is sealed and is intended to be opaque. The details of the trait
-/// will change. Stabilization is pending enhancements to the Rust language.
+/// # 稳定性
+///
+/// 这个 trait 是 sealed 的，不承诺公开内部关联类型和 future 形状。这样 Tokio
+/// 可以在 Rust 语言能力允许之后调整实现细节，同时不把 DNS 调度策略、迭代器
+/// 存储方式或生命周期折衷暴露成长期 API 契约。
 pub trait ToSocketAddrs: sealed::ToSocketAddrsPriv {}
 
 type ReadyFuture<T> = future::Ready<io::Result<T>>;
@@ -29,7 +36,7 @@ cfg_net! {
     }
 }
 
-// ===== impl &impl ToSocketAddrs =====
+// ===== `&impl ToSocketAddrs` 实现 =====
 
 impl<T: ToSocketAddrs + ?Sized> ToSocketAddrs for &T {}
 
@@ -45,7 +52,7 @@ where
     }
 }
 
-// ===== impl SocketAddr =====
+// ===== `SocketAddr` 实现 =====
 
 impl ToSocketAddrs for SocketAddr {}
 
@@ -59,7 +66,7 @@ impl sealed::ToSocketAddrsPriv for SocketAddr {
     }
 }
 
-// ===== impl SocketAddrV4 =====
+// ===== `SocketAddrV4` 实现 =====
 
 impl ToSocketAddrs for SocketAddrV4 {}
 
@@ -72,7 +79,7 @@ impl sealed::ToSocketAddrsPriv for SocketAddrV4 {
     }
 }
 
-// ===== impl SocketAddrV6 =====
+// ===== `SocketAddrV6` 实现 =====
 
 impl ToSocketAddrs for SocketAddrV6 {}
 
@@ -85,7 +92,7 @@ impl sealed::ToSocketAddrsPriv for SocketAddrV6 {
     }
 }
 
-// ===== impl (IpAddr, u16) =====
+// ===== `(IpAddr, u16)` 实现 =====
 
 impl ToSocketAddrs for (IpAddr, u16) {}
 
@@ -99,7 +106,7 @@ impl sealed::ToSocketAddrsPriv for (IpAddr, u16) {
     }
 }
 
-// ===== impl (Ipv4Addr, u16) =====
+// ===== `(Ipv4Addr, u16)` 实现 =====
 
 impl ToSocketAddrs for (Ipv4Addr, u16) {}
 
@@ -113,7 +120,7 @@ impl sealed::ToSocketAddrsPriv for (Ipv4Addr, u16) {
     }
 }
 
-// ===== impl (Ipv6Addr, u16) =====
+// ===== `(Ipv6Addr, u16)` 实现 =====
 
 impl ToSocketAddrs for (Ipv6Addr, u16) {}
 
@@ -127,7 +134,7 @@ impl sealed::ToSocketAddrsPriv for (Ipv6Addr, u16) {
     }
 }
 
-// ===== impl &[SocketAddr] =====
+// ===== `&[SocketAddr]` 实现 =====
 
 impl ToSocketAddrs for &[SocketAddr] {}
 
@@ -141,23 +148,22 @@ impl sealed::ToSocketAddrsPriv for &[SocketAddr] {
             addrs.to_vec()
         }
 
-        // This uses a helper method because clippy doesn't like the `to_vec()`
-        // call here (it will allocate, whereas `self.iter().copied()` would
-        // not), but it's actually necessary in order to ensure that the
-        // returned iterator is valid for the `'static` lifetime, which the
-        // borrowed `slice::Iter` iterator would not be.
+        // 这里通过独立辅助函数显式创建 `Vec`，让返回的 `IntoIter` 拥有地址数据。
+        // 虽然 `self.iter().copied()` 不需要分配，但它会把迭代器生命周期绑定到
+        // 借入的 slice，无法满足异步地址解析路径要求的 `'static` future/iterator。
+        // 分配的成本只发生在 slice 地址参数入口，换来的是与 DNS 阻塞任务一致的
+        // 所有权模型：后续 poll 和消费迭代器时不再依赖调用者栈上的借用。
         //
-        // Note that we can't actually add an `allow` attribute for
-        // `clippy::unnecessary_to_owned` here, as Tokio's CI runs clippy lints
-        // on Rust 1.52 to avoid breaking LTS releases of Tokio. Users of newer
-        // Rust versions who see this lint should just ignore it.
+        // 不能在这里添加 `clippy::unnecessary_to_owned` 的 `allow` 属性，因为 Tokio
+        // 仍会在 Rust 1.52 上运行 clippy 以保护 LTS 发布线。较新 Rust 版本报告
+        // 这个 lint 时应忽略它；这里的拥有化是生命周期契约的一部分。
         let iter = slice_to_vec(self).into_iter();
         future::ready(Ok(iter))
     }
 }
 
 cfg_net! {
-    // ===== impl str =====
+    // ===== `str` 实现 =====
 
     impl ToSocketAddrs for str {}
 
@@ -169,14 +175,17 @@ cfg_net! {
             use crate::blocking::spawn_blocking;
             use sealed::MaybeReady;
 
-            // First check if the input parses as a socket address
+            // 先走无阻塞的字面量解析路径；只有真正需要名称解析时才进入 blocking
+            // pool，避免把简单的 `127.0.0.1:8080` 之类地址也排入阻塞任务队列。
             let res: Result<SocketAddr, _> = self.parse();
 
             if let Ok(addr) = res {
                 return MaybeReady(sealed::State::Ready(Some(addr)));
             }
 
-            // Run DNS lookup on the blocking pool
+            // 系统 DNS 解析可能调用阻塞 libc / OS API，因此复制字符串并把所有权
+            // 移入 blocking 任务。这样 future 被取消时最多丢弃 JoinHandle，已启动的
+            // 解析任务仍按 blocking pool 的语义完成。
             let s = self.to_owned();
 
             MaybeReady(sealed::State::Blocking(spawn_blocking(move || {
@@ -185,7 +194,7 @@ cfg_net! {
         }
     }
 
-    // ===== impl (&str, u16) =====
+    // ===== `(&str, u16)` 实现 =====
 
     impl ToSocketAddrs for (&str, u16) {}
 
@@ -199,7 +208,9 @@ cfg_net! {
 
             let (host, port) = *self;
 
-            // try to parse the host as a regular IP address first
+            // 主机部分可能已经是 IP 字面量。先构造完整 `SocketAddr` 能跳过 DNS，
+            // 同时保留传入端口；IPv6 的 flowinfo/scope_id 在这个快捷路径中按标准库
+            // 构造函数保持为默认值。
             if let Ok(addr) = host.parse::<Ipv4Addr>() {
                 let addr = SocketAddrV4::new(addr, port);
                 let addr = SocketAddr::V4(addr);
@@ -222,7 +233,7 @@ cfg_net! {
         }
     }
 
-    // ===== impl (String, u16) =====
+    // ===== `(String, u16)` 实现 =====
 
     impl ToSocketAddrs for (String, u16) {}
 
@@ -235,7 +246,7 @@ cfg_net! {
         }
     }
 
-    // ===== impl String =====
+    // ===== `String` 实现 =====
 
     impl ToSocketAddrs for String {}
 
@@ -250,9 +261,11 @@ cfg_net! {
 }
 
 pub(crate) mod sealed {
-    //! The contents of this trait are intended to remain private and __not__
-    //! part of the `ToSocketAddrs` public API. The details will change over
-    //! time.
+    //! `ToSocketAddrs` 的私有实现层。
+    //!
+    //! 这里的关联类型、状态枚举和 future 形状只服务于 Tokio 内部调度：字面量地址可以
+    //! 立即返回，DNS 查询则需要跨 blocking pool 转交所有权。它们明确不是公开 API 的
+    //! 一部分，后续可以随着语言能力、运行时调度或 DNS 策略变化而调整。
 
     use std::future::Future;
     use std::io;

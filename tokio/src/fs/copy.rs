@@ -1,13 +1,12 @@
 use crate::fs::asyncify;
 use std::path::Path;
 
-/// Copies the contents of one file to another. This function will also copy the permission bits
-/// of the original file to the destination file.
-/// This function will overwrite the contents of to.
+/// 将一个文件的内容复制到另一个文件，并把源文件的权限位复制到目标文件。
 ///
-/// This is the async equivalent of [`std::fs::copy`].
+/// 如果目标路径已经存在，该函数会覆盖目标文件的内容。返回值表示复制的字节数；具体的
+/// 权限复制和覆盖语义与 [`std::fs::copy`] 保持一致。
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```no_run
 /// use tokio::fs;

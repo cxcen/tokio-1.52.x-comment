@@ -1,22 +1,29 @@
 #![cfg(not(loom))]
 
-//! TCP/UDP/Unix bindings for `tokio`.
+//! Tokio 的异步网络类型。
 //!
-//! This module contains the TCP/UDP/Unix networking types, similar to the standard
-//! library, which can be used to implement networking protocols.
+//! 本模块提供与标准库网络类型相对应的异步封装，用于实现 TCP、UDP、Unix socket
+//! 以及平台专属管道协议。Tokio 会把 socket 注册到运行时 I/O driver，通过 readiness
+//! 事件驱动 `Future` 唤醒；因此传入 `from_std` 一类入口的 socket 必须已经是
+//! nonblocking，否则会阻塞运行时线程并破坏调度公平性。
 //!
-//! # Organization
+//! # 组织结构
 //!
-//! * [`TcpListener`] and [`TcpStream`] provide functionality for communication over TCP
-//! * [`UdpSocket`] provides functionality for communication over UDP
-//! * [`UnixListener`] and [`UnixStream`] provide functionality for communication over a
-//!   Unix Domain Stream Socket **(available on Unix only)**
-//! * [`UnixDatagram`] provides functionality for communication
-//!   over Unix Domain Datagram Socket **(available on Unix only)**
-//! * [`tokio::net::unix::pipe`] for FIFO pipes **(available on Unix only)**
-//! * [`tokio::net::windows::named_pipe`] for Named Pipes **(available on Windows only)**
+//! * [`TcpListener`] 与 [`TcpStream`] 负责面向连接的 TCP 监听、连接和字节流 I/O。
+//! * [`UdpSocket`] 负责无连接 datagram I/O，可通过 `connect` 限定默认远端。
+//! * [`UnixListener`] 与 [`UnixStream`] 负责 Unix domain stream socket
+//!   **（仅 Unix 可用）**。
+//! * [`UnixDatagram`] 负责 Unix domain datagram socket **（仅 Unix 可用）**。
+//! * [`tokio::net::unix::pipe`] 提供 FIFO pipe 的异步封装 **（仅 Unix 可用）**。
+//! * [`tokio::net::windows::named_pipe`] 提供 Windows named pipe 支持
+//!   **（仅 Windows 可用）**。
 //!
-//! For IO resources not available in `tokio::net`, you can use [`AsyncFd`].
+//! # 扩展入口
+//!
+//! `tokio::net` 只封装 Tokio 明确支持的网络和管道资源。其它可以用文件描述符或句柄
+//! 表达、并能设置为 nonblocking 的 I/O 资源，可以使用 [`AsyncFd`] 注册到同一个
+//! readiness 机制中；这样能够复用运行时的唤醒与取消语义，而不需要为每种资源新增
+//! 专门类型。
 //!
 //! [`TcpListener`]: TcpListener
 //! [`TcpStream`]: TcpStream

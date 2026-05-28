@@ -3,35 +3,31 @@ use crate::fs::asyncify;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Returns the canonical, absolute form of a path with all intermediate
-/// components normalized and symbolic links resolved.
+/// 返回路径的规范化绝对形式，并解析中间组件和符号链接。
 ///
-/// This is an async version of [`std::fs::canonicalize`].
+/// 这是 [`std::fs::canonicalize`] 的异步版本。它适合把用户输入路径转换为系统可比较的
+/// 真实路径，但返回格式仍受平台路径规则影响。
 ///
-/// # Platform-specific behavior
+/// # 平台特定行为
 ///
-/// This function currently corresponds to the `realpath` function on Unix
-/// and the `CreateFile` and `GetFinalPathNameByHandle` functions on Windows.
-/// Note that, this [may change in the future][changes].
+/// 当前该函数在 Unix 上对应 `realpath`，在 Windows 上对应 `CreateFile` 与
+/// `GetFinalPathNameByHandle`。这些底层调用关系是实现细节，[未来可能调整][changes]。
 ///
-/// On Windows, this converts the path to use [extended length path][path]
-/// syntax, which allows your program to use longer path names, but means you
-/// can only join backslash-delimited paths to it, and it may be incompatible
-/// with other applications (if passed to the application on the command-line,
-/// or written to a file another application may read).
+/// 在 Windows 上，该函数会把路径转换为[扩展长度路径][path]语法。这样可以支持更长的
+/// 路径名，但后续只能拼接反斜杠分隔的路径片段；如果把该路径传给其他程序或写入其他
+/// 程序会读取的文件，可能存在兼容性问题。
 ///
 /// [changes]: https://doc.rust-lang.org/std/io/index.html#platform-specific-behavior
 /// [path]: https://msdn.microsoft.com/en-us/library/windows/desktop/aa365247(v=vs.85).aspx#maxpath
 ///
-/// # Errors
+/// # 错误
 ///
-/// This function will return an error in the following situations, but is not
-/// limited to just these cases:
+/// 该函数可能在以下情况返回错误，但错误来源不限于这些情况：
 ///
-/// * `path` does not exist.
-/// * A non-final component in path is not a directory.
+/// * `path` 不存在。
+/// * `path` 中的某个非末尾组件不是目录。
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```no_run
 /// use tokio::fs;

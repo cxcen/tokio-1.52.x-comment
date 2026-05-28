@@ -3,11 +3,12 @@ use crate::fs::asyncify;
 use std::io;
 use std::path::Path;
 
-/// Creates a new symbolic link on the filesystem.
+/// 在文件系统中创建一个新的符号链接。
 ///
-/// The `link` path will be a symbolic link pointing to the `original` path.
+/// `link` 路径会成为指向 `original` 的符号链接。Unix 符号链接不要求目标在创建时已经
+/// 存在；后续解析时是否有效由文件系统状态决定。
 ///
-/// This is an async version of [`std::os::unix::fs::symlink`].
+/// 这是 [`std::os::unix::fs::symlink`] 的异步版本。
 pub async fn symlink(original: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
     let original = original.as_ref().to_owned();
     let link = link.as_ref().to_owned();

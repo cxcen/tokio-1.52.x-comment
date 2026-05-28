@@ -17,7 +17,7 @@ use crate::io::AsyncRead;
 use bytes::BufMut;
 
 cfg_io_util! {
-    /// Defines numeric reader
+    /// 定义按固定宽度读取数值的扩展方法。
     macro_rules! read_impl {
         (
             $(
@@ -34,11 +34,11 @@ cfg_io_util! {
         }
     }
 
-    /// Reads bytes from a source.
+    /// 从异步数据源读取字节的扩展 trait。
     ///
-    /// Implemented as an extension trait, adding utility methods to all
-    /// [`AsyncRead`] types. Callers will tend to import this trait instead of
-    /// [`AsyncRead`].
+    /// 该 trait 为所有 [`AsyncRead`] 类型提供面向 `async/await` 的便捷方法。调用方通常
+    /// 导入 `AsyncReadExt` 来获得 `read`、`read_exact`、整数读取和读取到末尾等能力，
+    /// 而具体对象仍通过底层的 [`AsyncRead`] 轮询协议完成实际 I/O。
     ///
     /// ```no_run
     /// # #[cfg(not(target_family = "wasm"))]
@@ -51,7 +51,7 @@ cfg_io_util! {
     ///     let mut f = File::open("foo.txt").await?;
     ///     let mut buffer = [0; 10];
     ///
-    ///     // The `read` method is defined by this trait.
+    ///     // `read` 方法由这个扩展 trait 提供。
     ///     let n = f.read(&mut buffer[..]).await?;
     ///
     ///     Ok(())
@@ -59,20 +59,19 @@ cfg_io_util! {
     /// # }
     /// ```
     ///
-    /// See [module][crate::io] documentation for more details.
+    /// 更多异步 I/O 约定请参阅 [`crate::io`] 模块文档。
     ///
     /// [`AsyncRead`]: AsyncRead
     pub trait AsyncReadExt: AsyncRead {
-        /// Creates a new `AsyncRead` instance that chains this stream with
-        /// `next`.
+        /// 创建一个新的 `AsyncRead` 适配器，把当前读取器与 `next` 串联起来。
         ///
-        /// The returned `AsyncRead` instance will first read all bytes from this object
-        /// until EOF is encountered. Afterwards the output is equivalent to the
-        /// output of `next`.
+        /// 返回的读取器会先从当前对象读取，直到当前对象返回 EOF；之后所有读取都转发给
+        /// `next`。这个适配器不会预先合并数据，也不会回退已经读取的字节，因此两个读取器
+        /// 的边界只通过 EOF 状态衔接。
         ///
-        /// # Examples
+        /// # 示例
         ///
-        /// [`File`][crate::fs::File]s implement `AsyncRead`:
+        /// [`File`][crate::fs::File] 实现了 `AsyncRead`：
         ///
         /// ```no_run
         /// # #[cfg(not(target_family = "wasm"))]
@@ -88,8 +87,7 @@ cfg_io_util! {
         ///     let mut handle = f1.chain(f2);
         ///     let mut buffer = String::new();
         ///
-        ///     // read the value into a String. We could use any AsyncRead
-        ///     // method here, this is just one example.
+        ///     // 把串联后的内容读入 `String`；这里也可以使用其他 `AsyncRead` 方法。
         ///     handle.read_to_string(&mut buffer).await?;
         ///     Ok(())
         /// }
@@ -103,57 +101,44 @@ cfg_io_util! {
             chain(self, next)
         }
 
-        /// Pulls some bytes from this source into the specified buffer,
-        /// returning how many bytes were read.
+        /// 从当前数据源读取一批字节到指定缓冲区，并返回实际读取的字节数。
         ///
-        /// Equivalent to:
+        /// 等价形式如下：
         ///
         /// ```ignore
         /// async fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
         /// ```
         ///
-        /// This method does not provide any guarantees about whether it
-        /// completes immediately or asynchronously.
+        /// 该方法不保证会立即完成，也不保证一定挂起；具体取决于底层对象当前的就绪状态。
         ///
-        /// # Return
+        /// # 返回值
         ///
-        /// If the return value of this method is `Ok(n)`, then it must be
-        /// guaranteed that `0 <= n <= buf.len()`. A nonzero `n` value indicates
-        /// that the buffer `buf` has been filled in with `n` bytes of data from
-        /// this source. If `n` is `0`, then it can indicate one of two
-        /// scenarios:
+        /// 如果返回 `Ok(n)`，则必须满足 `0 <= n <= buf.len()`。非零 `n` 表示 `buf`
+        /// 的前 `n` 个字节已经由当前数据源写入。`n == 0` 通常表示以下两种情况之一：
         ///
-        /// 1. This reader has reached its "end of file" and will likely no longer
-        ///    be able to produce bytes. Note that this does not mean that the
-        ///    reader will *always* no longer be able to produce bytes.
-        /// 2. The buffer specified was 0 bytes in length.
+        /// 1. 读取器已经到达 EOF，之后大概率不会再产生新字节；但某些特殊读取器仍可能在
+        ///    后续状态变化后再次产生数据。
+        /// 2. 调用方传入的缓冲区长度为 0。
         ///
-        /// No guarantees are provided about the contents of `buf` when this
-        /// function is called, implementations cannot rely on any property of the
-        /// contents of `buf` being true. It is recommended that *implementations*
-        /// only write data to `buf` instead of reading its contents.
+        /// 调用时不对 `buf` 的旧内容作任何保证；实现不应依赖其中已有字节的含义。推荐
+        /// *实现方* 只向 `buf` 写入新数据，而不要读取它的旧内容。
         ///
-        /// Correspondingly, however, *callers* of this method may not assume
-        /// any guarantees about how the implementation uses `buf`. It is
-        /// possible that the code that's supposed to write to the buffer might
-        /// also read from it. It is your responsibility to make sure that `buf`
-        /// is initialized before calling `read`.
+        /// 相应地，*调用方* 也不能假设实现只会写入 `buf`。某些实现可能在写入前读取该缓冲区，
+        /// 因此调用 `read` 前必须确保 `buf` 已初始化，不能把未初始化内存交给这个方法。
         ///
-        /// # Errors
+        /// # 错误
         ///
-        /// If this function encounters any form of I/O or other error, an error
-        /// variant will be returned. If an error is returned then it must be
-        /// guaranteed that no bytes were read.
+        /// 如果遇到 I/O 或其他读取错误，会返回错误值。返回错误时必须保证没有新字节被提交
+        /// 到 `buf`，因此调用方可以把错误路径视为“本次没有读取进度”。
         ///
-        /// # Cancel safety
+        /// # 取消安全性
         ///
-        /// This method is cancel safe. If you use it as the event in a
-        /// [`tokio::select!`](crate::select) statement and some other branch
-        /// completes first, then it is guaranteed that no data was read.
+        /// 该方法是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+        /// 而其他分支先完成，则保证没有数据被读取或写入 `buf`。
         ///
-        /// # Examples
+        /// # 示例
         ///
-        /// [`File`][crate::fs::File]s implement `Read`:
+        /// [`File`][crate::fs::File] 实现了 `Read`：
         ///
         /// ```no_run
         /// # #[cfg(not(target_family = "wasm"))]
@@ -166,7 +151,7 @@ cfg_io_util! {
         ///     let mut f = File::open("foo.txt").await?;
         ///     let mut buffer = [0; 10];
         ///
-        ///     // read up to 10 bytes
+        ///     // 最多读取 10 个字节。
         ///     let n = f.read(&mut buffer[..]).await?;
         ///
         ///     println!("The bytes: {:?}", &buffer[..n]);
@@ -181,47 +166,41 @@ cfg_io_util! {
             read(self, buf)
         }
 
-        /// Pulls some bytes from this source into the specified buffer,
-        /// advancing the buffer's internal cursor.
+        /// 从当前数据源读取一批字节到 [`BufMut`]，并推进该缓冲区的内部写入游标。
         ///
-        /// Equivalent to:
+        /// 等价形式如下：
         ///
         /// ```ignore
         /// async fn read_buf<B: BufMut>(&mut self, buf: &mut B) -> io::Result<usize>;
         /// ```
         ///
-        /// Usually, only a single `read` syscall is issued, even if there is
-        /// more space in the supplied buffer.
+        /// 通常即使目标缓冲区仍有更多剩余容量，也只会发起一次底层 `read` 调用。调用方
+        /// 如果需要填满缓冲区，应自行循环或使用更高层的精确读取方法。
         ///
-        /// This method does not provide any guarantees about whether it
-        /// completes immediately or asynchronously.
+        /// 该方法不保证会立即完成，也不保证一定挂起；具体取决于底层对象当前的就绪状态。
         ///
-        /// # Return
+        /// # 返回值
         ///
-        /// A nonzero `n` value indicates that the buffer `buf` has been filled
-        /// in with `n` bytes of data from this source. If `n` is `0`, then it
-        /// can indicate one of two scenarios:
+        /// 非零 `n` 表示 `buf` 已追加了来自当前数据源的 `n` 个字节。`n == 0` 通常表示
+        /// 以下两种情况之一：
         ///
-        /// 1. This reader has reached its "end of file" and will likely no longer
-        ///    be able to produce bytes. Note that this does not mean that the
-        ///    reader will *always* no longer be able to produce bytes.
-        /// 2. The buffer specified had a remaining capacity of zero.
+        /// 1. 读取器已经到达 EOF，之后大概率不会再产生新字节；但某些特殊读取器仍可能在
+        ///    后续状态变化后再次产生数据。
+        /// 2. 调用方传入的 `BufMut` 剩余容量为 0。
         ///
-        /// # Errors
+        /// # 错误
         ///
-        /// If this function encounters any form of I/O or other error, an error
-        /// variant will be returned. If an error is returned then it must be
-        /// guaranteed that no bytes were read.
+        /// 如果遇到 I/O 或其他读取错误，会返回错误值。返回错误时必须保证没有新字节被追加
+        /// 到 `buf`，其内部游标也不会因本次调用推进。
         ///
-        /// # Cancel safety
+        /// # 取消安全性
         ///
-        /// This method is cancel safe. If you use it as the event in a
-        /// [`tokio::select!`](crate::select) statement and some other branch
-        /// completes first, then it is guaranteed that no data was read.
+        /// 该方法是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+        /// 而其他分支先完成，则保证没有数据被读取，也不会推进 `buf` 的内部游标。
         ///
-        /// # Examples
+        /// # 示例
         ///
-        /// [`File`] implements `Read` and [`BytesMut`] implements [`BufMut`]:
+        /// [`File`] 实现了 `Read`，[`BytesMut`] 实现了 [`BufMut`]：
         ///
         /// [`File`]: crate::fs::File
         /// [`BytesMut`]: bytes::BytesMut
@@ -243,11 +222,9 @@ cfg_io_util! {
         ///     assert!(buffer.is_empty());
         ///     assert!(buffer.capacity() >= 10);
         ///
-        ///     // note that the return value is not needed to access the data
-        ///     // that was read as `buffer`'s internal cursor is updated.
+        ///     // 由于 `buffer` 的内部游标会被推进，访问已读数据不需要依赖返回值。
         ///     //
-        ///     // this might read more than 10 bytes if the capacity of `buffer`
-        ///     // is larger than 10.
+        ///     // 如果 `buffer` 的实际容量大于 10，这次调用可能读取超过 10 个字节。
         ///     f.read_buf(&mut buffer).await?;
         ///
         ///     println!("The bytes: {:?}", &buffer[..]);
@@ -263,42 +240,37 @@ cfg_io_util! {
             read_buf(self, buf)
         }
 
-        /// Reads the exact number of bytes required to fill `buf`.
+        /// 持续读取，直到刚好填满 `buf`。
         ///
-        /// Equivalent to:
+        /// 等价形式如下：
         ///
         /// ```ignore
         /// async fn read_exact(&mut self, buf: &mut [u8]) -> io::Result<usize>;
         /// ```
         ///
-        /// This function reads as many bytes as necessary to completely fill
-        /// the specified buffer `buf`.
+        /// 该方法会根据需要多次读取底层对象，直到 `buf` 被完全填满，或者在完成前遇到错误。
+        /// 它适合读取固定长度帧头或定长字段；对于可变长度协议，调用方应先解析长度再决定
+        /// 目标缓冲区大小。
         ///
-        /// # Errors
+        /// # 错误
         ///
-        /// If the operation encounters an "end of file" before completely
-        /// filling the buffer, it returns an error of the kind
-        /// [`ErrorKind::UnexpectedEof`]. The contents of `buf` are unspecified
-        /// in this case.
+        /// 如果在填满缓冲区前遇到 EOF，会返回 [`ErrorKind::UnexpectedEof`]。此时 `buf`
+        /// 的内容不属于稳定契约，调用方不能根据其中的部分字节继续解析。
         ///
-        /// If any other read error is encountered then the operation
-        /// immediately returns. The contents of `buf` are unspecified in this
-        /// case.
+        /// 如果遇到其他读取错误，操作会立即返回。此时 `buf` 的内容同样不作保证。
         ///
-        /// If this operation returns an error, it is unspecified how many bytes
-        /// it has read, but it will never read more than would be necessary to
-        /// completely fill the buffer.
+        /// 只要该操作返回错误，已经读取了多少字节就是未指定的；但它绝不会读取超过填满
+        /// `buf` 所需的字节数。
         ///
-        /// # Cancel safety
+        /// # 取消安全性
         ///
-        /// This method is not cancellation safe. If the method is used as the
-        /// event in a [`tokio::select!`](crate::select) statement and some
-        /// other branch completes first, then some data may already have been
-        /// read into `buf`.
+        /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+        /// 而其他分支先完成，部分数据可能已经写入 `buf`，并且下一次调用会从新的流位置继续，
+        /// 而不是自动补齐上一次的剩余部分。
         ///
-        /// # Examples
+        /// # 示例
         ///
-        /// [`File`][crate::fs::File]s implement `Read`:
+        /// [`File`][crate::fs::File] 实现了 `Read`：
         ///
         /// ```no_run
         /// # #[cfg(not(target_family = "wasm"))]
@@ -312,7 +284,7 @@ cfg_io_util! {
         ///     let len = 10;
         ///     let mut buffer = vec![0; len];
         ///
-        ///     // read exactly 10 bytes
+        ///     // 精确读取 10 个字节。
         ///     f.read_exact(&mut buffer).await?;
         ///     Ok(())
         /// }
@@ -328,32 +300,31 @@ cfg_io_util! {
         }
 
         read_impl! {
-            /// Reads an unsigned 8 bit integer from the underlying reader.
+            /// 从底层读取器读取一个无符号 8 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_u8(&mut self) -> io::Result<u8>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is cancel safe. If this method is used as an event in a
-            /// [`tokio::select!`](crate::select) statement and some other branch
-            /// completes first, it is guaranteed that no data were read.
+            /// 该方法是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，则保证没有读取任何字节，流位置也不会因本次调用推进。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read unsigned 8 bit integers from an `AsyncRead`:
+            /// 从 `AsyncRead` 中读取有符号 8 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -372,32 +343,31 @@ cfg_io_util! {
             /// ```
             fn read_u8(&mut self) -> ReadU8;
 
-            /// Reads a signed 8 bit integer from the underlying reader.
+            /// 从底层读取器读取一个有符号 8 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_i8(&mut self) -> io::Result<i8>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is cancel safe. If this method is used as an event in a
-            /// [`tokio::select!`](crate::select) statement and some other branch
-            /// completes first, it is guaranteed that no data were read.
+            /// 该方法是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，则保证没有读取任何字节，流位置也不会因本次调用推进。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read unsigned 8 bit integers from an `AsyncRead`:
+            /// 从 `AsyncRead` 中读取无符号 8 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -416,33 +386,32 @@ cfg_io_util! {
             /// ```
             fn read_i8(&mut self) -> ReadI8;
 
-            /// Reads an unsigned 16-bit integer in big-endian order from the
-            /// underlying reader.
+            /// 从底层读取器按大端字节序读取一个无符号 16 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_u16(&mut self) -> io::Result<u16>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is not cancellation safe. If the method is used as the
-            /// event in a [`tokio::select!`](crate::select) statement and some
-            /// other branch completes first, then some data may be lost.
+            /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，底层流位置可能已经推进，部分字段字节也可能已经被消耗；
+            /// 重新调用会从新的流位置开始，不能自动恢复被取消的半个字段。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read unsigned 16 bit big-endian integers from a `AsyncRead`:
+            /// 从 `AsyncRead` 中按大端字节序读取无符号 16 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -460,33 +429,32 @@ cfg_io_util! {
             /// ```
             fn read_u16(&mut self) -> ReadU16;
 
-            /// Reads a signed 16-bit integer in big-endian order from the
-            /// underlying reader.
+            /// 从底层读取器按大端字节序读取一个有符号 16 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_i16(&mut self) -> io::Result<i16>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is not cancellation safe. If the method is used as the
-            /// event in a [`tokio::select!`](crate::select) statement and some
-            /// other branch completes first, then some data may be lost.
+            /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，底层流位置可能已经推进，部分字段字节也可能已经被消耗；
+            /// 重新调用会从新的流位置开始，不能自动恢复被取消的半个字段。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read signed 16 bit big-endian integers from a `AsyncRead`:
+            /// 从 `AsyncRead` 中按大端字节序读取有符号 16 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -504,33 +472,32 @@ cfg_io_util! {
             /// ```
             fn read_i16(&mut self) -> ReadI16;
 
-            /// Reads an unsigned 32-bit integer in big-endian order from the
-            /// underlying reader.
+            /// 从底层读取器按大端字节序读取一个无符号 32 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_u32(&mut self) -> io::Result<u32>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is not cancellation safe. If the method is used as the
-            /// event in a [`tokio::select!`](crate::select) statement and some
-            /// other branch completes first, then some data may be lost.
+            /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，底层流位置可能已经推进，部分字段字节也可能已经被消耗；
+            /// 重新调用会从新的流位置开始，不能自动恢复被取消的半个字段。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read unsigned 32-bit big-endian integers from a `AsyncRead`:
+            /// 从 `AsyncRead` 中按大端字节序读取无符号 32 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -547,34 +514,33 @@ cfg_io_util! {
             /// ```
             fn read_u32(&mut self) -> ReadU32;
 
-            /// Reads a signed 32-bit integer in big-endian order from the
-            /// underlying reader.
+            /// 从底层读取器按大端字节序读取一个有符号 32 位整数。
             ///
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_i32(&mut self) -> io::Result<i32>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is not cancellation safe. If the method is used as the
-            /// event in a [`tokio::select!`](crate::select) statement and some
-            /// other branch completes first, then some data may be lost.
+            /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，底层流位置可能已经推进，部分字段字节也可能已经被消耗；
+            /// 重新调用会从新的流位置开始，不能自动恢复被取消的半个字段。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read signed 32-bit big-endian integers from a `AsyncRead`:
+            /// 从 `AsyncRead` 中按大端字节序读取有符号 32 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -591,33 +557,32 @@ cfg_io_util! {
             /// ```
             fn read_i32(&mut self) -> ReadI32;
 
-            /// Reads an unsigned 64-bit integer in big-endian order from the
-            /// underlying reader.
+            /// 从底层读取器按大端字节序读取一个无符号 64 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_u64(&mut self) -> io::Result<u64>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is not cancellation safe. If the method is used as the
-            /// event in a [`tokio::select!`](crate::select) statement and some
-            /// other branch completes first, then some data may be lost.
+            /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，底层流位置可能已经推进，部分字段字节也可能已经被消耗；
+            /// 重新调用会从新的流位置开始，不能自动恢复被取消的半个字段。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read unsigned 64-bit big-endian integers from a `AsyncRead`:
+            /// 从 `AsyncRead` 中按大端字节序读取无符号 64 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -636,33 +601,32 @@ cfg_io_util! {
             /// ```
             fn read_u64(&mut self) -> ReadU64;
 
-            /// Reads an signed 64-bit integer in big-endian order from the
-            /// underlying reader.
+            /// 从底层读取器按大端字节序读取一个有符号 64 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_i64(&mut self) -> io::Result<i64>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is not cancellation safe. If the method is used as the
-            /// event in a [`tokio::select!`](crate::select) statement and some
-            /// other branch completes first, then some data may be lost.
+            /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，底层流位置可能已经推进，部分字段字节也可能已经被消耗；
+            /// 重新调用会从新的流位置开始，不能自动恢复被取消的半个字段。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read signed 64-bit big-endian integers from a `AsyncRead`:
+            /// 从 `AsyncRead` 中按大端字节序读取有符号 64 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -679,33 +643,32 @@ cfg_io_util! {
             /// ```
             fn read_i64(&mut self) -> ReadI64;
 
-            /// Reads an unsigned 128-bit integer in big-endian order from the
-            /// underlying reader.
+            /// 从底层读取器按大端字节序读取一个无符号 128 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_u128(&mut self) -> io::Result<u128>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is not cancellation safe. If the method is used as the
-            /// event in a [`tokio::select!`](crate::select) statement and some
-            /// other branch completes first, then some data may be lost.
+            /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，底层流位置可能已经推进，部分字段字节也可能已经被消耗；
+            /// 重新调用会从新的流位置开始，不能自动恢复被取消的半个字段。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read unsigned 128-bit big-endian integers from a `AsyncRead`:
+            /// 从 `AsyncRead` 中按大端字节序读取无符号 128 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -725,33 +688,32 @@ cfg_io_util! {
             /// ```
             fn read_u128(&mut self) -> ReadU128;
 
-            /// Reads an signed 128-bit integer in big-endian order from the
-            /// underlying reader.
+            /// 从底层读取器按大端字节序读取一个有符号 128 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_i128(&mut self) -> io::Result<i128>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is not cancellation safe. If the method is used as the
-            /// event in a [`tokio::select!`](crate::select) statement and some
-            /// other branch completes first, then some data may be lost.
+            /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，底层流位置可能已经推进，部分字段字节也可能已经被消耗；
+            /// 重新调用会从新的流位置开始，不能自动恢复被取消的半个字段。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read signed 128-bit big-endian integers from a `AsyncRead`:
+            /// 从 `AsyncRead` 中按大端字节序读取有符号 128 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -771,33 +733,32 @@ cfg_io_util! {
             /// ```
             fn read_i128(&mut self) -> ReadI128;
 
-            /// Reads an 32-bit floating point type in big-endian order from the
-            /// underlying reader.
+            /// 从底层读取器按大端字节序读取一个 32 位浮点数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_f32(&mut self) -> io::Result<f32>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is not cancellation safe. If the method is used as the
-            /// event in a [`tokio::select!`](crate::select) statement and some
-            /// other branch completes first, then some data may be lost.
+            /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，底层流位置可能已经推进，部分字段字节也可能已经被消耗；
+            /// 重新调用会从新的流位置开始，不能自动恢复被取消的半个字段。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read 32-bit floating point type from a `AsyncRead`:
+            /// 从 `AsyncRead` 中读取 32 位浮点数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -814,33 +775,32 @@ cfg_io_util! {
             /// ```
             fn read_f32(&mut self) -> ReadF32;
 
-            /// Reads an 64-bit floating point type in big-endian order from the
-            /// underlying reader.
+            /// 从底层读取器按大端字节序读取一个 64 位浮点数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_f64(&mut self) -> io::Result<f64>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is not cancellation safe. If the method is used as the
-            /// event in a [`tokio::select!`](crate::select) statement and some
-            /// other branch completes first, then some data may be lost.
+            /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，底层流位置可能已经推进，部分字段字节也可能已经被消耗；
+            /// 重新调用会从新的流位置开始，不能自动恢复被取消的半个字段。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read 64-bit floating point type from a `AsyncRead`:
+            /// 从 `AsyncRead` 中读取 64 位浮点数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -859,33 +819,32 @@ cfg_io_util! {
             /// ```
             fn read_f64(&mut self) -> ReadF64;
 
-            /// Reads an unsigned 16-bit integer in little-endian order from the
-            /// underlying reader.
+            /// 从底层读取器按小端字节序读取一个无符号 16 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_u16_le(&mut self) -> io::Result<u16>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is not cancellation safe. If the method is used as the
-            /// event in a [`tokio::select!`](crate::select) statement and some
-            /// other branch completes first, then some data may be lost.
+            /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，底层流位置可能已经推进，部分字段字节也可能已经被消耗；
+            /// 重新调用会从新的流位置开始，不能自动恢复被取消的半个字段。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read unsigned 16 bit little-endian integers from a `AsyncRead`:
+            /// 从 `AsyncRead` 中按小端字节序读取无符号 16 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -903,33 +862,32 @@ cfg_io_util! {
             /// ```
             fn read_u16_le(&mut self) -> ReadU16Le;
 
-            /// Reads a signed 16-bit integer in little-endian order from the
-            /// underlying reader.
+            /// 从底层读取器按小端字节序读取一个有符号 16 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_i16_le(&mut self) -> io::Result<i16>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is not cancellation safe. If the method is used as the
-            /// event in a [`tokio::select!`](crate::select) statement and some
-            /// other branch completes first, then some data may be lost.
+            /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，底层流位置可能已经推进，部分字段字节也可能已经被消耗；
+            /// 重新调用会从新的流位置开始，不能自动恢复被取消的半个字段。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read signed 16 bit little-endian integers from a `AsyncRead`:
+            /// 从 `AsyncRead` 中按小端字节序读取有符号 16 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -947,33 +905,32 @@ cfg_io_util! {
             /// ```
             fn read_i16_le(&mut self) -> ReadI16Le;
 
-            /// Reads an unsigned 32-bit integer in little-endian order from the
-            /// underlying reader.
+            /// 从底层读取器按小端字节序读取一个无符号 32 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_u32_le(&mut self) -> io::Result<u32>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is not cancellation safe. If the method is used as the
-            /// event in a [`tokio::select!`](crate::select) statement and some
-            /// other branch completes first, then some data may be lost.
+            /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，底层流位置可能已经推进，部分字段字节也可能已经被消耗；
+            /// 重新调用会从新的流位置开始，不能自动恢复被取消的半个字段。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read unsigned 32-bit little-endian integers from a `AsyncRead`:
+            /// 从 `AsyncRead` 中按小端字节序读取无符号 32 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -990,34 +947,33 @@ cfg_io_util! {
             /// ```
             fn read_u32_le(&mut self) -> ReadU32Le;
 
-            /// Reads a signed 32-bit integer in little-endian order from the
-            /// underlying reader.
+            /// 从底层读取器按小端字节序读取一个有符号 32 位整数。
             ///
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_i32_le(&mut self) -> io::Result<i32>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is not cancellation safe. If the method is used as the
-            /// event in a [`tokio::select!`](crate::select) statement and some
-            /// other branch completes first, then some data may be lost.
+            /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，底层流位置可能已经推进，部分字段字节也可能已经被消耗；
+            /// 重新调用会从新的流位置开始，不能自动恢复被取消的半个字段。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read signed 32-bit little-endian integers from a `AsyncRead`:
+            /// 从 `AsyncRead` 中按小端字节序读取有符号 32 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -1034,33 +990,32 @@ cfg_io_util! {
             /// ```
             fn read_i32_le(&mut self) -> ReadI32Le;
 
-            /// Reads an unsigned 64-bit integer in little-endian order from the
-            /// underlying reader.
+            /// 从底层读取器按小端字节序读取一个无符号 64 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_u64_le(&mut self) -> io::Result<u64>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is not cancellation safe. If the method is used as the
-            /// event in a [`tokio::select!`](crate::select) statement and some
-            /// other branch completes first, then some data may be lost.
+            /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，底层流位置可能已经推进，部分字段字节也可能已经被消耗；
+            /// 重新调用会从新的流位置开始，不能自动恢复被取消的半个字段。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read unsigned 64-bit little-endian integers from a `AsyncRead`:
+            /// 从 `AsyncRead` 中按小端字节序读取无符号 64 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -1079,33 +1034,32 @@ cfg_io_util! {
             /// ```
             fn read_u64_le(&mut self) -> ReadU64Le;
 
-            /// Reads an signed 64-bit integer in little-endian order from the
-            /// underlying reader.
+            /// 从底层读取器按小端字节序读取一个有符号 64 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_i64_le(&mut self) -> io::Result<i64>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is not cancellation safe. If the method is used as the
-            /// event in a [`tokio::select!`](crate::select) statement and some
-            /// other branch completes first, then some data may be lost.
+            /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，底层流位置可能已经推进，部分字段字节也可能已经被消耗；
+            /// 重新调用会从新的流位置开始，不能自动恢复被取消的半个字段。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read signed 64-bit little-endian integers from a `AsyncRead`:
+            /// 从 `AsyncRead` 中按小端字节序读取有符号 64 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -1122,33 +1076,32 @@ cfg_io_util! {
             /// ```
             fn read_i64_le(&mut self) -> ReadI64Le;
 
-            /// Reads an unsigned 128-bit integer in little-endian order from the
-            /// underlying reader.
+            /// 从底层读取器按小端字节序读取一个无符号 128 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_u128_le(&mut self) -> io::Result<u128>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is not cancellation safe. If the method is used as the
-            /// event in a [`tokio::select!`](crate::select) statement and some
-            /// other branch completes first, then some data may be lost.
+            /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，底层流位置可能已经推进，部分字段字节也可能已经被消耗；
+            /// 重新调用会从新的流位置开始，不能自动恢复被取消的半个字段。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read unsigned 128-bit little-endian integers from a `AsyncRead`:
+            /// 从 `AsyncRead` 中按小端字节序读取无符号 128 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -1168,33 +1121,32 @@ cfg_io_util! {
             /// ```
             fn read_u128_le(&mut self) -> ReadU128Le;
 
-            /// Reads an signed 128-bit integer in little-endian order from the
-            /// underlying reader.
+            /// 从底层读取器按小端字节序读取一个有符号 128 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_i128_le(&mut self) -> io::Result<i128>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is not cancellation safe. If the method is used as the
-            /// event in a [`tokio::select!`](crate::select) statement and some
-            /// other branch completes first, then some data may be lost.
+            /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，底层流位置可能已经推进，部分字段字节也可能已经被消耗；
+            /// 重新调用会从新的流位置开始，不能自动恢复被取消的半个字段。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read signed 128-bit little-endian integers from a `AsyncRead`:
+            /// 从 `AsyncRead` 中按小端字节序读取有符号 128 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -1214,33 +1166,32 @@ cfg_io_util! {
             /// ```
             fn read_i128_le(&mut self) -> ReadI128Le;
 
-            /// Reads an 32-bit floating point type in little-endian order from the
-            /// underlying reader.
+            /// 从底层读取器按小端字节序读取一个 32 位浮点数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_f32_le(&mut self) -> io::Result<f32>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is not cancellation safe. If the method is used as the
-            /// event in a [`tokio::select!`](crate::select) statement and some
-            /// other branch completes first, then some data may be lost.
+            /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，底层流位置可能已经推进，部分字段字节也可能已经被消耗；
+            /// 重新调用会从新的流位置开始，不能自动恢复被取消的半个字段。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read 32-bit floating point type from a `AsyncRead`:
+            /// 从 `AsyncRead` 中读取 32 位浮点数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -1257,33 +1208,32 @@ cfg_io_util! {
             /// ```
             fn read_f32_le(&mut self) -> ReadF32Le;
 
-            /// Reads an 64-bit floating point type in little-endian order from the
-            /// underlying reader.
+            /// 从底层读取器按小端字节序读取一个 64 位浮点数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn read_f64_le(&mut self) -> io::Result<f64>;
             /// ```
             ///
-            /// It is recommended to use a buffered reader to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲读取器，以减少固定宽度字段连续读取时产生的底层
+            /// 系统调用次数；该方法本身只负责按协议读取所需字节。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncReadExt::read_exact`].
+            /// 该方法的错误语义与 [`AsyncReadExt::read_exact`] 相同，包括提前 EOF 和底层 I/O 错误。
             ///
             /// [`AsyncReadExt::read_exact`]: AsyncReadExt::read_exact
             ///
-            /// # Cancel safety
+            /// # 取消安全性
             ///
-            /// This method is not cancellation safe. If the method is used as the
-            /// event in a [`tokio::select!`](crate::select) statement and some
-            /// other branch completes first, then some data may be lost.
+            /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+            /// 而其他分支先完成，底层流位置可能已经推进，部分字段字节也可能已经被消耗；
+            /// 重新调用会从新的流位置开始，不能自动恢复被取消的半个字段。
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Read 64-bit floating point type from a `AsyncRead`:
+            /// 从 `AsyncRead` 中读取 64 位浮点数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncReadExt};
@@ -1303,31 +1253,30 @@ cfg_io_util! {
             fn read_f64_le(&mut self) -> ReadF64Le;
         }
 
-        /// Reads all bytes until EOF in this source, placing them into `buf`.
+        /// 从当前数据源持续读取到 EOF，并把所有字节追加到 `buf`。
         ///
-        /// Equivalent to:
+        /// 等价形式如下：
         ///
         /// ```ignore
         /// async fn read_to_end(&mut self, buf: &mut Vec<u8>) -> io::Result<usize>;
         /// ```
         ///
-        /// All bytes read from this source will be appended to the specified
-        /// buffer `buf`. This function will continuously call [`read()`] to
-        /// append more data to `buf` until [`read()`] returns `Ok(0)`.
+        /// 从该数据源读出的所有字节都会追加到调用方提供的 `buf` 后面。该方法会持续调用
+        /// [`read()`]，直到底层返回 `Ok(0)` 表示 EOF。它不会清空 `buf`，因此适合在已有
+        /// 前缀后继续累积数据。
         ///
-        /// If successful, the total number of bytes read is returned.
+        /// 成功时，返回本次调用新读取并追加的字节总数。
         ///
         /// [`read()`]: AsyncReadExt::read
         ///
-        /// # Errors
+        /// # 错误
         ///
-        /// If a read error is encountered then the `read_to_end` operation
-        /// immediately completes. Any bytes which have already been read will
-        /// be appended to `buf`.
+        /// 如果读取过程中遇到错误，`read_to_end` 会立即完成并返回该错误。错误前已经成功
+        /// 读取的字节会保留在 `buf` 中，调用方可以根据协议选择继续读取或丢弃这批数据。
         ///
-        /// # Examples
+        /// # 示例
         ///
-        /// [`File`][crate::fs::File]s implement `Read`:
+        /// [`File`][crate::fs::File] 实现了 `Read`：
         ///
         /// ```no_run
         /// # #[cfg(not(target_family = "wasm"))]
@@ -1340,15 +1289,14 @@ cfg_io_util! {
         ///     let mut f = File::open("foo.txt").await?;
         ///     let mut buffer = Vec::new();
         ///
-        ///     // read the whole file
+        ///     // 读取整个文件。
         ///     f.read_to_end(&mut buffer).await?;
         ///     Ok(())
         /// }
         /// # }
         /// ```
         ///
-        /// (See also the [`tokio::fs::read`] convenience function for reading from a
-        /// file.)
+        /// 读取文件时也可以使用便捷函数 [`tokio::fs::read`]。
         ///
         /// [`tokio::fs::read`]: fn@crate::fs::read
         fn read_to_end<'a>(&'a mut self, buf: &'a mut Vec<u8>) -> ReadToEnd<'a, Self>
@@ -1358,27 +1306,27 @@ cfg_io_util! {
             read_to_end(self, buf)
         }
 
-        /// Reads all bytes until EOF in this source, appending them to `buf`.
+        /// 从当前数据源持续读取到 EOF，并把内容作为 `UTF-8` 字符串追加到 `buf`。
         ///
-        /// Equivalent to:
+        /// 等价形式如下：
         ///
         /// ```ignore
         /// async fn read_to_string(&mut self, buf: &mut String) -> io::Result<usize>;
         /// ```
         ///
-        /// If successful, the number of bytes which were read and appended to
-        /// `buf` is returned.
+        /// 成功时，返回本次调用读取并追加到 `buf` 的字节数。该计数是字节数，而不是
+        /// Unicode 标量值或字符数。
         ///
-        /// # Errors
+        /// # 错误
         ///
-        /// If the data in this stream is *not* valid UTF-8 then an error is
-        /// returned and `buf` is unchanged.
+        /// 如果流中的数据不是有效 `UTF-8`，会返回错误且 `buf` 保持不变。该方法会先验证
+        /// 新读取的数据，再一次性提交到目标字符串，避免留下半个无效字符串状态。
         ///
-        /// See [`read_to_end`][AsyncReadExt::read_to_end] for other error semantics.
+        /// 其他 I/O 错误语义参见 [`read_to_end`][AsyncReadExt::read_to_end]。
         ///
-        /// # Examples
+        /// # 示例
         ///
-        /// [`File`][crate::fs::File]s implement `Read`:
+        /// [`File`][crate::fs::File] 实现了 `Read`：
         ///
         /// ```no_run
         /// # #[cfg(not(target_family = "wasm"))]
@@ -1397,8 +1345,7 @@ cfg_io_util! {
         /// # }
         /// ```
         ///
-        /// (See also the [`crate::fs::read_to_string`] convenience function for
-        /// reading from a file.)
+        /// 读取文件为字符串时也可以使用便捷函数 [`crate::fs::read_to_string`]。
         ///
         /// [`crate::fs::read_to_string`]: fn@crate::fs::read_to_string
         fn read_to_string<'a>(&'a mut self, dst: &'a mut String) -> ReadToString<'a, Self>
@@ -1408,20 +1355,19 @@ cfg_io_util! {
             read_to_string(self, dst)
         }
 
-        /// Creates an adaptor which reads at most `limit` bytes from it.
+        /// 创建一个适配器，最多从当前读取器读取 `limit` 个字节。
         ///
-        /// This function returns a new instance of `AsyncRead` which will read
-        /// at most `limit` bytes, after which it will always return EOF
-        /// (`Ok(0)`). Any read errors will not count towards the number of
-        /// bytes read and future calls to [`read()`] may succeed.
+        /// 返回的 `AsyncRead` 实例会把可读取总量限制在 `limit` 字节以内；达到限制后，
+        /// 后续读取始终返回 EOF（`Ok(0)`）。读取错误不会计入已读取字节数，因此错误后的
+        /// 后续 [`read()`] 调用仍可能成功，直到累计读取量达到限制。
         ///
         /// [`read()`]: fn@crate::io::AsyncReadExt::read
         ///
         /// [read]: AsyncReadExt::read
         ///
-        /// # Examples
+        /// # 示例
         ///
-        /// [`File`][crate::fs::File]s implement `Read`:
+        /// [`File`][crate::fs::File] 实现了 `Read`：
         ///
         /// ```no_run
         /// # #[cfg(not(target_family = "wasm"))]
@@ -1434,7 +1380,7 @@ cfg_io_util! {
         ///     let f = File::open("foo.txt").await?;
         ///     let mut buffer = [0; 5];
         ///
-        ///     // read at most five bytes
+        ///     // 最多读取五个字节。
         ///     let mut handle = f.take(5);
         ///
         ///     handle.read(&mut buffer).await?;

@@ -20,7 +20,7 @@ use std::io::IoSlice;
 use bytes::Buf;
 
 cfg_io_util! {
-    /// Defines numeric writer.
+    /// 定义按固定宽度写入数值的扩展方法。
     macro_rules! write_impl {
         (
             $(
@@ -37,11 +37,11 @@ cfg_io_util! {
         }
     }
 
-    /// Writes bytes to a sink.
+    /// 向异步输出目标写入字节的扩展 trait。
     ///
-    /// Implemented as an extension trait, adding utility methods to all
-    /// [`AsyncWrite`] types. Callers will tend to import this trait instead of
-    /// [`AsyncWrite`].
+    /// 该 trait 为所有 [`AsyncWrite`] 类型提供面向 `async/await` 的便捷方法。调用方通常
+    /// 导入 `AsyncWriteExt` 来获得 `write`、`write_all`、缓冲写入、数值写入、刷新和
+    /// 关闭写端等能力，而底层对象仍通过 [`AsyncWrite`] 的轮询式协议提交真实 I/O。
     ///
     /// ```no_run
     /// # #[cfg(not(target_family = "wasm"))]
@@ -66,49 +66,40 @@ cfg_io_util! {
     /// # }
     /// ```
     ///
-    /// See [module][crate::io] documentation for more details.
+    /// 更多异步 I/O 约定请参阅 [`crate::io`] 模块文档。
     ///
     /// [`AsyncWrite`]: AsyncWrite
     pub trait AsyncWriteExt: AsyncWrite {
-        /// Writes a buffer into this writer, returning how many bytes were
-        /// written.
+        /// 尝试把 `src` 中的一批字节写入当前写入器，并返回实际写入的字节数。
         ///
-        /// Equivalent to:
+        /// 等价形式如下：
         ///
         /// ```ignore
         /// async fn write(&mut self, buf: &[u8]) -> io::Result<usize>;
         /// ```
         ///
-        /// This function will attempt to write the entire contents of `buf`, but
-        /// the entire write may not succeed, or the write may also generate an
-        /// error. A call to `write` represents *at most one* attempt to write to
-        /// any wrapped object.
+        /// 该方法会尝试写入 `src` 的全部内容，但一次调用允许只写入前缀，也可能返回错误。
+        /// 对任何被包装的底层对象，一次 `write` 至多代表一次写入尝试；如果需要保证全部
+        /// 数据写完，应使用 [`write_all`](Self::write_all) 或自行循环。
         ///
-        /// # Return
+        /// # 返回值
         ///
-        /// If the return value is `Ok(n)` then it must be guaranteed that `n <=
-        /// buf.len()`. A return value of `0` typically means that the
-        /// underlying object is no longer able to accept bytes and will likely
-        /// not be able to in the future as well, or that the buffer provided is
-        /// empty.
+        /// 如果返回 `Ok(n)`，则必须保证 `n <= src.len()`。返回 `0` 通常表示底层对象无法
+        /// 继续接收字节且之后大概率也无法恢复，或者调用方传入的缓冲区本身为空。
         ///
-        /// # Errors
+        /// # 错误
         ///
-        /// Each call to `write` may generate an I/O error indicating that the
-        /// operation could not be completed. If an error is returned then no bytes
-        /// in the buffer were written to this writer.
+        /// 每次 `write` 都可能返回 I/O 错误，表示本次写入尝试无法完成。返回错误时必须保证
+        /// `src` 中没有任何字节被写入当前写入器。
         ///
-        /// It is **not** considered an error if the entire buffer could not be
-        /// written to this writer.
+        /// 没能一次写完整个缓冲区**不是**错误；这是异步写入接口的正常短写语义。
         ///
-        /// # Cancel safety
+        /// # 取消安全性
         ///
-        /// This method is cancellation safe in the sense that if it is used as
-        /// the event in a [`tokio::select!`](crate::select) statement and some
-        /// other branch completes first, then it is guaranteed that no data was
-        /// written to this `AsyncWrite`.
+        /// 该方法是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+        /// 而其他分支先完成，则保证没有数据被写入该 `AsyncWrite`。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// # #[cfg(not(target_family = "wasm"))]
@@ -120,7 +111,7 @@ cfg_io_util! {
         /// async fn main() -> io::Result<()> {
         ///     let mut file = File::create("foo.txt").await?;
         ///
-        ///     // Writes some prefix of the byte string, not necessarily all of it.
+        ///     // 写入字节串的某个前缀，不保证一次写完整个切片。
         ///     file.write(b"some bytes").await?;
         ///     file.flush().await?;
         ///     Ok(())
@@ -134,24 +125,23 @@ cfg_io_util! {
             write(self, src)
         }
 
-        /// Like [`write`], except that it writes from a slice of buffers.
+        /// 类似 [`write`]，但从多个缓冲切片中发起一次向量写入。
         ///
-        /// Equivalent to:
+        /// 等价形式如下：
         ///
         /// ```ignore
         /// async fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize>;
         /// ```
         ///
-        /// See [`AsyncWrite::poll_write_vectored`] for more details.
+        /// 更底层的向量写入约定参见 [`AsyncWrite::poll_write_vectored`]。返回值表示所有
+        /// `IoSlice` 按顺序拼接后的前缀中，实际写入了多少字节。
         ///
-        /// # Cancel safety
+        /// # 取消安全性
         ///
-        /// This method is cancellation safe in the sense that if it is used as
-        /// the event in a [`tokio::select!`](crate::select) statement and some
-        /// other branch completes first, then it is guaranteed that no data was
-        /// written to this `AsyncWrite`.
+        /// 该方法是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+        /// 而其他分支先完成，则保证没有数据被写入该 `AsyncWrite`。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// # #[cfg(not(target_family = "wasm"))]
@@ -186,51 +176,39 @@ cfg_io_util! {
             write_vectored(self, bufs)
         }
 
-        /// Writes a buffer into this writer, advancing the buffer's internal
-        /// cursor.
+        /// 从 [`Buf`] 中写入一批字节，并推进该缓冲区的内部读取游标。
         ///
-        /// Equivalent to:
+        /// 等价形式如下：
         ///
         /// ```ignore
         /// async fn write_buf<B: Buf>(&mut self, buf: &mut B) -> io::Result<usize>;
         /// ```
         ///
-        /// This function will attempt to write the entire contents of `buf`, but
-        /// the entire write may not succeed, or the write may also generate an
-        /// error. After the operation completes, the buffer's
-        /// internal cursor is advanced by the number of bytes written. A
-        /// subsequent call to `write_buf` using the **same** `buf` value will
-        /// resume from the point that the first call to `write_buf` completed.
-        /// A call to `write_buf` represents *at most one* attempt to write to any
-        /// wrapped object.
+        /// 该方法会尝试写入 `buf` 当前可见的全部内容，但一次调用允许只写入前缀，也可能
+        /// 返回错误。成功写入后，`buf` 的内部游标会按实际写入字节数推进；后续使用同一个
+        /// `buf` 调用 `write_buf` 时，会从上一次完成的位置继续。一次 `write_buf` 至多代表
+        /// 对底层对象的一次写入尝试。
         ///
-        /// # Return
+        /// # 返回值
         ///
-        /// If the return value is `Ok(n)` then it must be guaranteed that `n <=
-        /// buf.len()`. A return value of `0` typically means that the
-        /// underlying object is no longer able to accept bytes and will likely
-        /// not be able to in the future as well, or that the buffer provided is
-        /// empty.
+        /// 如果返回 `Ok(n)`，则必须保证 `n <= buf.len()`。返回 `0` 通常表示底层对象无法
+        /// 继续接收字节且之后大概率也无法恢复，或者 `buf` 当前没有剩余数据。
         ///
-        /// # Errors
+        /// # 错误
         ///
-        /// Each call to `write` may generate an I/O error indicating that the
-        /// operation could not be completed. If an error is returned then no bytes
-        /// in the buffer were written to this writer.
+        /// 每次写入尝试都可能返回 I/O 错误。返回错误时必须保证没有字节从 `buf` 写入当前
+        /// 写入器，`buf` 的内部游标也不会因本次调用推进。
         ///
-        /// It is **not** considered an error if the entire buffer could not be
-        /// written to this writer.
+        /// 没能一次写完整个缓冲区**不是**错误；这是异步写入接口的正常短写语义。
         ///
-        /// # Cancel safety
+        /// # 取消安全性
         ///
-        /// This method is cancellation safe in the sense that if it is used as
-        /// the event in a [`tokio::select!`](crate::select) statement and some
-        /// other branch completes first, then it is guaranteed that no data was
-        /// written to this `AsyncWrite`.
+        /// 该方法是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+        /// 而其他分支先完成，则保证没有数据被写入该 `AsyncWrite`，`buf` 也不会被推进。
         ///
-        /// # Examples
+        /// # 示例
         ///
-        /// [`File`] implements [`AsyncWrite`] and [`Cursor`]`<&[u8]>` implements [`Buf`]:
+        /// [`File`] 实现了 [`AsyncWrite`]，[`Cursor`]`<&[u8]>` 实现了 [`Buf`]：
         ///
         /// [`File`]: crate::fs::File
         /// [`Buf`]: bytes::Buf
@@ -250,11 +228,9 @@ cfg_io_util! {
         ///     let mut file = File::create("foo.txt").await?;
         ///     let mut buffer = Cursor::new(b"data to write");
         ///
-        ///     // Loop until the entire contents of the buffer are written to
-        ///     // the file.
+        ///     // 循环，直到缓冲区中的全部内容都写入文件。
         ///     while buffer.has_remaining() {
-        ///         // Writes some prefix of the byte string, not necessarily
-        ///         // all of it.
+        ///         // 写入字节串的某个前缀，不保证一次写完整个缓冲区。
         ///         file.write_buf(&mut buffer).await?;
         ///     }
         ///     file.flush().await?;
@@ -271,9 +247,9 @@ cfg_io_util! {
             write_buf(self, src)
         }
 
-        /// Attempts to write an entire buffer into this writer.
+        /// 尝试把 [`Buf`] 中剩余的全部字节写入当前写入器。
         ///
-        /// Equivalent to:
+        /// 等价形式如下：
         ///
         /// ```ignore
         /// async fn write_all_buf(&mut self, buf: impl Buf) -> Result<(), io::Error> {
@@ -284,26 +260,22 @@ cfg_io_util! {
         /// }
         /// ```
         ///
-        /// This method will continuously call [`write`] until
-        /// [`buf.has_remaining()`](bytes::Buf::has_remaining) returns false. This method will not
-        /// return until the entire buffer has been successfully written or an error occurs. The
-        /// first error generated will be returned.
+        /// 该方法会持续调用 [`write`]，直到 [`buf.has_remaining()`](bytes::Buf::has_remaining)
+        /// 返回 `false`。只有全部剩余字节都成功写入，或者某次写入返回错误时，它才会完成；
+        /// 若出现多个潜在错误，最先产生的错误会被返回。
         ///
-        /// The buffer is advanced after each chunk is successfully written. After failure,
-        /// `src.chunk()` will return the chunk that failed to write.
+        /// 每成功写入一段数据，`src` 都会推进相同的字节数。失败后，`src.chunk()` 会返回
+        /// 未能写出的当前分片，调用方可以据此重试或记录剩余数据。
         ///
-        /// # Cancel safety
+        /// # 取消安全性
         ///
-        /// If `write_all_buf` is used as the event in a
-        /// [`tokio::select!`](crate::select) statement and some other branch
-        /// completes first, then the data in the provided buffer may have been
-        /// partially written. However, it is guaranteed that the provided
-        /// buffer has been [advanced] by the amount of bytes that have been
-        /// partially written.
+        /// 如果 `write_all_buf` 作为 [`tokio::select!`](crate::select) 的分支使用，而其他
+        /// 分支先完成，传入缓冲区中的数据可能已经被部分写出。但方法保证 `src` 已按实际
+        /// 写出的字节数调用过 [advance]，因此取消后再次使用同一个 `src` 会从剩余部分继续。
         ///
-        /// # Examples
+        /// # 示例
         ///
-        /// [`File`] implements [`AsyncWrite`] and [`Cursor`]`<&[u8]>` implements [`Buf`]:
+        /// [`File`] 实现了 [`AsyncWrite`]，[`Cursor`]`<&[u8]>` 实现了 [`Buf`]：
         ///
         /// [`File`]: crate::fs::File
         /// [`Buf`]: bytes::Buf
@@ -339,32 +311,29 @@ cfg_io_util! {
             write_all_buf(self, src)
         }
 
-        /// Attempts to write an entire buffer into this writer.
+        /// 尝试把字节切片中的全部内容写入当前写入器。
         ///
-        /// Equivalent to:
+        /// 等价形式如下：
         ///
         /// ```ignore
         /// async fn write_all(&mut self, buf: &[u8]) -> io::Result<()>;
         /// ```
         ///
-        /// This method will continuously call [`write`] until there is no more data
-        /// to be written. This method will not return until the entire buffer
-        /// has been successfully written or such an error occurs. The first
-        /// error generated from this method will be returned.
+        /// 该方法会持续调用 [`write`]，直到没有剩余数据需要写入。只有整个切片都成功写出，
+        /// 或某次写入返回错误时，它才会完成；最先产生的错误会被返回。
         ///
-        /// # Cancel safety
+        /// # 取消安全性
         ///
-        /// This method is not cancellation safe. If it is used as the event
-        /// in a [`tokio::select!`](crate::select) statement and some other
-        /// branch completes first, then the provided buffer may have been
-        /// partially written, but future calls to `write_all` will start over
-        /// from the beginning of the buffer.
+        /// 该方法不是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的分支使用，
+        /// 而其他分支先完成，传入切片中的前缀可能已经被写出；但由于切片本身没有游标，
+        /// 未来再次调用 `write_all` 会从切片开头重新尝试，可能造成重复写入。
         ///
-        /// # Errors
+        /// # 错误
         ///
-        /// This function will return the first error that [`write`] returns.
+        /// 该方法会返回 [`write`] 首次产生的错误。短写本身不会作为错误返回；只有底层
+        /// 报错或无法继续写入时才会中止。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// # #[cfg(not(target_family = "wasm"))]
@@ -392,26 +361,26 @@ cfg_io_util! {
         }
 
         write_impl! {
-            /// Writes an unsigned 8-bit integer to the underlying writer.
+            /// 向底层写入器写入一个无符号 8 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_u8(&mut self, n: u8) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write unsigned 8 bit integers to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入无符号 8 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -429,26 +398,26 @@ cfg_io_util! {
             /// ```
             fn write_u8(&mut self, n: u8) -> WriteU8;
 
-            /// Writes a signed 8-bit integer to the underlying writer.
+            /// 向底层写入器写入一个有符号 8 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_i8(&mut self, n: i8) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write signed 8 bit integers to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入有符号 8 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -466,27 +435,26 @@ cfg_io_util! {
             /// ```
             fn write_i8(&mut self, n: i8) -> WriteI8;
 
-            /// Writes an unsigned 16-bit integer in big-endian order to the
-            /// underlying writer.
+            /// 按大端字节序向底层写入器写入一个无符号 16 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_u16(&mut self, n: u16) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write unsigned 16-bit integers to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入无符号 16 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -504,27 +472,26 @@ cfg_io_util! {
             /// ```
             fn write_u16(&mut self, n: u16) -> WriteU16;
 
-            /// Writes a signed 16-bit integer in big-endian order to the
-            /// underlying writer.
+            /// 按大端字节序向底层写入器写入一个有符号 16 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_i16(&mut self, n: i16) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write signed 16-bit integers to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入有符号 16 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -542,27 +509,26 @@ cfg_io_util! {
             /// ```
             fn write_i16(&mut self, n: i16) -> WriteI16;
 
-            /// Writes an unsigned 32-bit integer in big-endian order to the
-            /// underlying writer.
+            /// 按大端字节序向底层写入器写入一个无符号 32 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_u32(&mut self, n: u32) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write unsigned 32-bit integers to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入无符号 32 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -580,27 +546,26 @@ cfg_io_util! {
             /// ```
             fn write_u32(&mut self, n: u32) -> WriteU32;
 
-            /// Writes a signed 32-bit integer in big-endian order to the
-            /// underlying writer.
+            /// 按大端字节序向底层写入器写入一个有符号 32 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_i32(&mut self, n: i32) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write signed 32-bit integers to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入有符号 32 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -618,27 +583,26 @@ cfg_io_util! {
             /// ```
             fn write_i32(&mut self, n: i32) -> WriteI32;
 
-            /// Writes an unsigned 64-bit integer in big-endian order to the
-            /// underlying writer.
+            /// 按大端字节序向底层写入器写入一个无符号 64 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_u64(&mut self, n: u64) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write unsigned 64-bit integers to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入无符号 64 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -656,27 +620,26 @@ cfg_io_util! {
             /// ```
             fn write_u64(&mut self, n: u64) -> WriteU64;
 
-            /// Writes an signed 64-bit integer in big-endian order to the
-            /// underlying writer.
+            /// 按大端字节序向底层写入器写入一个有符号 64 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_i64(&mut self, n: i64) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write signed 64-bit integers to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入有符号 64 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -694,27 +657,26 @@ cfg_io_util! {
             /// ```
             fn write_i64(&mut self, n: i64) -> WriteI64;
 
-            /// Writes an unsigned 128-bit integer in big-endian order to the
-            /// underlying writer.
+            /// 按大端字节序向底层写入器写入一个无符号 128 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_u128(&mut self, n: u128) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write unsigned 128-bit integers to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入无符号 128 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -734,27 +696,26 @@ cfg_io_util! {
             /// ```
             fn write_u128(&mut self, n: u128) -> WriteU128;
 
-            /// Writes an signed 128-bit integer in big-endian order to the
-            /// underlying writer.
+            /// 按大端字节序向底层写入器写入一个有符号 128 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_i128(&mut self, n: i128) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write signed 128-bit integers to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入有符号 128 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -774,27 +735,26 @@ cfg_io_util! {
             /// ```
             fn write_i128(&mut self, n: i128) -> WriteI128;
 
-            /// Writes an 32-bit floating point type in big-endian order to the
-            /// underlying writer.
+            /// 按大端字节序向底层写入器写入一个 32 位浮点数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_f32(&mut self, n: f32) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write 32-bit floating point type to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入 32 位浮点数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -811,27 +771,26 @@ cfg_io_util! {
             /// ```
             fn write_f32(&mut self, n: f32) -> WriteF32;
 
-            /// Writes an 64-bit floating point type in big-endian order to the
-            /// underlying writer.
+            /// 按大端字节序向底层写入器写入一个 64 位浮点数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_f64(&mut self, n: f64) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write 64-bit floating point type to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入 64 位浮点数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -850,27 +809,26 @@ cfg_io_util! {
             /// ```
             fn write_f64(&mut self, n: f64) -> WriteF64;
 
-            /// Writes an unsigned 16-bit integer in little-endian order to the
-            /// underlying writer.
+            /// 按小端字节序向底层写入器写入一个无符号 16 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_u16_le(&mut self, n: u16) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write unsigned 16-bit integers to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入无符号 16 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -888,27 +846,26 @@ cfg_io_util! {
             /// ```
             fn write_u16_le(&mut self, n: u16) -> WriteU16Le;
 
-            /// Writes a signed 16-bit integer in little-endian order to the
-            /// underlying writer.
+            /// 按小端字节序向底层写入器写入一个有符号 16 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_i16_le(&mut self, n: i16) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write signed 16-bit integers to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入有符号 16 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -926,27 +883,26 @@ cfg_io_util! {
             /// ```
             fn write_i16_le(&mut self, n: i16) -> WriteI16Le;
 
-            /// Writes an unsigned 32-bit integer in little-endian order to the
-            /// underlying writer.
+            /// 按小端字节序向底层写入器写入一个无符号 32 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_u32_le(&mut self, n: u32) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write unsigned 32-bit integers to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入无符号 32 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -964,27 +920,26 @@ cfg_io_util! {
             /// ```
             fn write_u32_le(&mut self, n: u32) -> WriteU32Le;
 
-            /// Writes a signed 32-bit integer in little-endian order to the
-            /// underlying writer.
+            /// 按小端字节序向底层写入器写入一个有符号 32 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_i32_le(&mut self, n: i32) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write signed 32-bit integers to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入有符号 32 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -1002,27 +957,26 @@ cfg_io_util! {
             /// ```
             fn write_i32_le(&mut self, n: i32) -> WriteI32Le;
 
-            /// Writes an unsigned 64-bit integer in little-endian order to the
-            /// underlying writer.
+            /// 按小端字节序向底层写入器写入一个无符号 64 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_u64_le(&mut self, n: u64) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write unsigned 64-bit integers to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入无符号 64 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -1040,27 +994,26 @@ cfg_io_util! {
             /// ```
             fn write_u64_le(&mut self, n: u64) -> WriteU64Le;
 
-            /// Writes an signed 64-bit integer in little-endian order to the
-            /// underlying writer.
+            /// 按小端字节序向底层写入器写入一个有符号 64 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_i64_le(&mut self, n: i64) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write signed 64-bit integers to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入有符号 64 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -1078,27 +1031,26 @@ cfg_io_util! {
             /// ```
             fn write_i64_le(&mut self, n: i64) -> WriteI64Le;
 
-            /// Writes an unsigned 128-bit integer in little-endian order to the
-            /// underlying writer.
+            /// 按小端字节序向底层写入器写入一个无符号 128 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_u128_le(&mut self, n: u128) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write unsigned 128-bit integers to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入无符号 128 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -1118,27 +1070,26 @@ cfg_io_util! {
             /// ```
             fn write_u128_le(&mut self, n: u128) -> WriteU128Le;
 
-            /// Writes an signed 128-bit integer in little-endian order to the
-            /// underlying writer.
+            /// 按小端字节序向底层写入器写入一个有符号 128 位整数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_i128_le(&mut self, n: i128) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write signed 128-bit integers to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入有符号 128 位整数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -1158,27 +1109,26 @@ cfg_io_util! {
             /// ```
             fn write_i128_le(&mut self, n: i128) -> WriteI128Le;
 
-            /// Writes an 32-bit floating point type in little-endian order to the
-            /// underlying writer.
+            /// 按小端字节序向底层写入器写入一个 32 位浮点数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_f32_le(&mut self, n: f32) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write 32-bit floating point type to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入 32 位浮点数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -1195,27 +1145,26 @@ cfg_io_util! {
             /// ```
             fn write_f32_le(&mut self, n: f32) -> WriteF32Le;
 
-            /// Writes an 64-bit floating point type in little-endian order to the
-            /// underlying writer.
+            /// 按小端字节序向底层写入器写入一个 64 位浮点数。
             ///
-            /// Equivalent to:
+            /// 等价形式如下：
             ///
             /// ```ignore
             /// async fn write_f64_le(&mut self, n: f64) -> io::Result<()>;
             /// ```
             ///
-            /// It is recommended to use a buffered writer to avoid excessive
-            /// syscalls.
+            /// 建议在外层使用缓冲写入器，以减少固定宽度字段连续写入时产生的底层
+            /// 系统调用次数；该方法本身只负责把数值编码成字节并写完整个字段。
             ///
-            /// # Errors
+            /// # 错误
             ///
-            /// This method returns the same errors as [`AsyncWriteExt::write_all`].
+            /// 该方法的错误语义与 [`AsyncWriteExt::write_all`] 相同，包括底层 I/O 错误和无法完整写出字段的情况。
             ///
             /// [`AsyncWriteExt::write_all`]: AsyncWriteExt::write_all
             ///
-            /// # Examples
+            /// # 示例
             ///
-            /// Write 64-bit floating point type to a `AsyncWrite`:
+            /// 向 `AsyncWrite` 写入 64 位浮点数：
             ///
             /// ```rust
             /// use tokio::io::{self, AsyncWriteExt};
@@ -1235,31 +1184,28 @@ cfg_io_util! {
             fn write_f64_le(&mut self, n: f64) -> WriteF64Le;
         }
 
-        /// Flushes this output stream, ensuring that all intermediately buffered
-        /// contents reach their destination.
+        /// 刷新当前输出流，确保中间缓冲的数据被推进到底层目标。
         ///
-        /// Equivalent to:
+        /// 等价形式如下：
         ///
         /// ```ignore
         /// async fn flush(&mut self) -> io::Result<()>;
         /// ```
         ///
-        /// # Errors
+        /// # 错误
         ///
-        /// It is considered an error if not all bytes could be written due to
-        /// I/O errors or EOF being reached.
+        /// 如果由于 I/O 错误、写端关闭或到达 EOF 等原因无法写出全部已缓冲数据，会返回错误。
+        /// 具体哪些数据已经到达底层目标由写入器实现决定。
         ///
-        /// # Cancel safety
+        /// # 取消安全性
         ///
-        /// This method is cancel safe.
+        /// 该方法是取消安全的。
         ///
-        /// If `flush` is used as the event in a [`tokio::select!`](crate::select)
-        /// statement and some other branch completes first, then the data in the
-        /// buffered data in this `AsyncWrite` may have been partially flushed.
-        /// However, it is guaranteed that the buffer is advanced by the amount of
-        /// bytes that have been partially flushed.
+        /// 如果 `flush` 作为 [`tokio::select!`](crate::select) 的分支使用，而其他分支先完成，
+        /// 当前 `AsyncWrite` 中的缓冲数据可能已经被部分刷新。但实现必须保证内部缓冲区会按
+        /// 已经成功刷新的字节数推进，因此再次调用 `flush` 会继续处理剩余数据。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// # #[cfg(not(target_family = "wasm"))]
@@ -1285,23 +1231,21 @@ cfg_io_util! {
             flush(self)
         }
 
-        /// Shuts down the output stream, ensuring that the value can be dropped
-        /// cleanly.
+        /// 关闭输出流的写端，确保该值可以干净地丢弃。
         ///
-        /// Equivalent to:
+        /// 等价形式如下：
         ///
         /// ```ignore
         /// async fn shutdown(&mut self) -> io::Result<()>;
         /// ```
         ///
-        /// Similar to [`flush`], all intermediately buffered content is written to
-        /// the underlying stream. Once the operation completes, the caller should
-        /// no longer attempt to write to the stream. For example, the
-        /// `TcpStream` implementation will issue a `shutdown(Write)` sys call.
+        /// 与 [`flush`] 类似，该方法会先把中间缓冲的内容写入底层流。操作完成后，调用方
+        /// 不应再尝试向该流写入数据；例如 `TcpStream` 的实现会发起 `shutdown(Write)`
+        /// 系统调用，通知对端本地写半边已经结束。
         ///
         /// [`flush`]: fn@crate::io::AsyncWriteExt::flush
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// # #[cfg(not(target_family = "wasm"))]

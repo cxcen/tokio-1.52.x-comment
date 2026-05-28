@@ -21,12 +21,12 @@ use crate::blocking::JoinHandle;
 
 const CHUNK_SIZE: usize = 32;
 
-/// Returns a stream over the entries within a directory.
+/// 返回一个遍历目录项的异步流。
 ///
-/// This is an async version of [`std::fs::read_dir`].
+/// 这是 [`std::fs::read_dir`] 的异步版本。
 ///
-/// This operation is implemented by running the equivalent blocking
-/// operation on a separate thread pool using [`spawn_blocking`].
+/// 该操作通过 [`spawn_blocking`] 在线程池中分批运行等价的阻塞目录读取。内部一次最多缓存
+/// `CHUNK_SIZE` 个目录项，避免每个条目都单独提交阻塞任务。
 ///
 /// [`spawn_blocking`]: crate::task::spawn_blocking
 pub async fn read_dir(path: impl AsRef<Path>) -> io::Result<ReadDir> {
@@ -41,20 +41,18 @@ pub async fn read_dir(path: impl AsRef<Path>) -> io::Result<ReadDir> {
     .await
 }
 
-/// Reads the entries in a directory.
+/// 按批次读取目录中的条目。
 ///
-/// This struct is returned from the [`read_dir`] function of this module and
-/// will yield instances of [`DirEntry`]. Through a [`DirEntry`] information
-/// like the entry's path and possibly other metadata can be learned.
+/// 该结构体由本模块的 [`read_dir`] 函数返回，并逐个产出 [`DirEntry`]。通过 [`DirEntry`]
+/// 可以获取条目的路径、文件名、文件类型和平台相关元数据。
 ///
-/// A `ReadDir` can be turned into a `Stream` with [`ReadDirStream`].
+/// `ReadDir` 可以通过 [`ReadDirStream`] 转换为实现 `Stream` 的包装器。
 ///
 /// [`ReadDirStream`]: https://docs.rs/tokio-stream/0.1/tokio_stream/wrappers/struct.ReadDirStream.html
 ///
-/// # Errors
+/// # 错误
 ///
-/// This stream will return an [`Err`] if there's some sort of intermittent
-/// IO error during iteration.
+/// 如果遍历过程中底层目录迭代器返回间歇性 I/O 错误，该流会把对应条目返回为 [`Err`]。
 ///
 /// [`read_dir`]: read_dir
 /// [`DirEntry`]: DirEntry
@@ -70,34 +68,31 @@ enum State {
 }
 
 impl ReadDir {
-    /// Returns the next entry in the directory stream.
+    /// 返回目录流中的下一个条目。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancellation safe.
+    /// 该方法是取消安全的。取消等待不会丢失已经缓存的目录项；下一次调用会继续从当前
+    /// `ReadDir` 状态产出。
     pub async fn next_entry(&mut self) -> io::Result<Option<DirEntry>> {
         use std::future::poll_fn;
         poll_fn(|cx| self.poll_next_entry(cx)).await
     }
 
-    /// Polls for the next directory entry in the stream.
+    /// 轮询目录流中的下一个条目。
     ///
-    /// This method returns:
+    /// 该方法可能返回：
     ///
-    ///  * `Poll::Pending` if the next directory entry is not yet available.
-    ///  * `Poll::Ready(Ok(Some(entry)))` if the next directory entry is available.
-    ///  * `Poll::Ready(Ok(None))` if there are no more directory entries in this
-    ///    stream.
-    ///  * `Poll::Ready(Err(err))` if an IO error occurred while reading the next
-    ///    directory entry.
+    /// * `Poll::Pending`：下一批目录项尚未从阻塞线程返回。
+    /// * `Poll::Ready(Ok(Some(entry)))`：已经取得下一个目录项。
+    /// * `Poll::Ready(Ok(None))`：目录流已经耗尽。
+    /// * `Poll::Ready(Err(err))`：读取下一个目录项时发生 I/O 错误。
     ///
-    /// When the method returns `Poll::Pending`, the `Waker` in the provided
-    /// `Context` is scheduled to receive a wakeup when the next directory entry
-    /// becomes available on the underlying IO resource.
+    /// 返回 `Poll::Pending` 时，传入 `Context` 中的 `Waker` 会在阻塞任务完成、下一批目录项
+    /// 可用后被唤醒。
     ///
-    /// Note that on multiple calls to `poll_next_entry`, only the `Waker` from
-    /// the `Context` passed to the most recent call is scheduled to receive a
-    /// wakeup.
+    /// 如果多次调用 `poll_next_entry`，只有最近一次调用传入的 `Context` 中的 `Waker` 会被
+    /// 保留用于后续唤醒。
     pub fn poll_next_entry(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Option<DirEntry>>> {
         loop {
             match self.0 {
@@ -162,10 +157,9 @@ feature! {
     use std::os::unix::fs::DirEntryExt;
 
     impl DirEntry {
-        /// Returns the underlying `d_ino` field in the contained `dirent`
-        /// structure.
+        /// 返回底层 `dirent` 结构中的 `d_ino` 字段。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::fs;
@@ -174,7 +168,7 @@ feature! {
         /// # async fn main() -> std::io::Result<()> {
         /// let mut entries = fs::read_dir(".").await?;
         /// while let Some(entry) = entries.next_entry().await? {
-        ///     // Here, `entry` is a `DirEntry`.
+        ///     // 此处的 `entry` 是一个 `DirEntry`。
         ///     println!("{:?}: {}", entry.file_name(), entry.ino());
         /// }
         /// # Ok(())
@@ -186,16 +180,14 @@ feature! {
     }
 }
 
-/// Entries returned by the [`ReadDir`] stream.
+/// [`ReadDir`] 流返回的目录项。
 ///
 /// [`ReadDir`]: struct@ReadDir
 ///
-/// This is a specialized version of [`std::fs::DirEntry`] for usage from the
-/// Tokio runtime.
+/// 这是 [`std::fs::DirEntry`] 面向 Tokio 运行时的异步封装。
 ///
-/// An instance of `DirEntry` represents an entry inside of a directory on the
-/// filesystem. Each entry can be inspected via methods to learn about the full
-/// path or possibly other metadata through per-platform extension traits.
+/// 一个 `DirEntry` 表示文件系统目录中的一个条目。调用方可以通过方法查询完整路径、文件名、
+/// 文件类型，或通过平台扩展 trait 获取更多元数据。
 #[derive(Debug)]
 pub struct DirEntry {
     #[cfg(not(any(
@@ -212,12 +204,12 @@ pub struct DirEntry {
 }
 
 impl DirEntry {
-    /// Returns the full path to the file that this entry represents.
+    /// 返回该目录项代表文件的完整路径。
     ///
-    /// The full path is created by joining the original path to `read_dir`
-    /// with the filename of this entry.
+    /// 完整路径由传给 `read_dir` 的原始目录路径与该条目的文件名拼接而成；它不保证是规范化
+    /// 绝对路径。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::fs;
@@ -232,7 +224,7 @@ impl DirEntry {
     /// # }
     /// ```
     ///
-    /// This prints output like:
+    /// 输出类似：
     ///
     /// ```text
     /// "./whatever.txt"
@@ -240,15 +232,14 @@ impl DirEntry {
     /// "./hello_world.rs"
     /// ```
     ///
-    /// The exact text, of course, depends on what files you have in `.`.
+    /// 实际文本取决于当前目录 `.` 中的文件。
     pub fn path(&self) -> PathBuf {
         self.std.path()
     }
 
-    /// Returns the bare file name of this directory entry without any other
-    /// leading path component.
+    /// 返回该目录项的裸文件名，不包含任何前置路径组件。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::fs;
@@ -266,18 +257,16 @@ impl DirEntry {
         self.std.file_name()
     }
 
-    /// Returns the metadata for the file that this entry points at.
+    /// 返回该目录项指向文件的元数据。
     ///
-    /// This function will not traverse symlinks if this entry points at a
-    /// symlink.
+    /// 如果该目录项本身是符号链接，该函数不会继续跟随链接目标。
     ///
-    /// # Platform-specific behavior
+    /// # 平台特定行为
     ///
-    /// On Windows this function is cheap to call (no extra system calls
-    /// needed), but on Unix platforms this function is the equivalent of
-    /// calling `symlink_metadata` on the path.
+    /// 在 Windows 上，该函数通常很便宜，不需要额外系统调用；在 Unix 平台上，它等价于对
+    /// 路径调用 `symlink_metadata`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::fs;
@@ -287,10 +276,10 @@ impl DirEntry {
     ///
     /// while let Some(entry) = entries.next_entry().await? {
     ///     if let Ok(metadata) = entry.metadata().await {
-    ///         // Now let's show our entry's permissions!
+    ///         // 展示该目录项的权限。
     ///         println!("{:?}: {:?}", entry.path(), metadata.permissions());
     ///     } else {
-    ///         println!("Couldn't get file type for {:?}", entry.path());
+    ///         println!("无法获取文件类型：{:?}", entry.path());
     ///     }
     /// }
     /// # Ok(())
@@ -301,18 +290,16 @@ impl DirEntry {
         asyncify(move || std.metadata()).await
     }
 
-    /// Returns the file type for the file that this entry points at.
+    /// 返回该目录项指向文件的文件类型。
     ///
-    /// This function will not traverse symlinks if this entry points at a
-    /// symlink.
+    /// 如果该目录项本身是符号链接，该函数不会继续跟随链接目标。
     ///
-    /// # Platform-specific behavior
+    /// # 平台特定行为
     ///
-    /// On Windows and most Unix platforms this function is free (no extra
-    /// system calls needed), but some Unix platforms may require the equivalent
-    /// call to `symlink_metadata` to learn about the target file type.
+    /// 在 Windows 和多数 Unix 平台上，该函数不需要额外系统调用；某些 Unix 平台可能需要
+    /// 等价调用 `symlink_metadata` 才能得知目标文件类型。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::fs;
@@ -322,10 +309,10 @@ impl DirEntry {
     ///
     /// while let Some(entry) = entries.next_entry().await? {
     ///     if let Ok(file_type) = entry.file_type().await {
-    ///         // Now let's show our entry's file type!
+    ///         // 展示该目录项的文件类型。
     ///         println!("{:?}: {:?}", entry.path(), file_type);
     ///     } else {
-    ///         println!("Couldn't get file type for {:?}", entry.path());
+    ///         println!("无法获取文件类型：{:?}", entry.path());
     ///     }
     /// }
     /// # Ok(())
@@ -349,7 +336,7 @@ impl DirEntry {
         asyncify(move || std.file_type()).await
     }
 
-    /// Returns a reference to the underlying `std::fs::DirEntry`.
+    /// 返回底层 `std::fs::DirEntry` 的引用，供 Unix 扩展方法读取平台字段。
     #[cfg(unix)]
     pub(super) fn as_inner(&self) -> &std::fs::DirEntry {
         &self.std

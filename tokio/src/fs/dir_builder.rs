@@ -3,27 +3,26 @@ use crate::fs::asyncify;
 use std::io;
 use std::path::Path;
 
-/// A builder for creating directories in various manners.
+/// 用于按不同选项创建目录的构造器。
 ///
-/// This is a specialized version of [`std::fs::DirBuilder`] for usage on
-/// the Tokio runtime.
+/// 这是 [`std::fs::DirBuilder`] 面向 Tokio 运行时的异步封装。配置阶段只记录选项，
+/// 真正的目录创建会在 [`create`](Self::create) 中交给阻塞线程池执行。
 #[derive(Debug, Default)]
 pub struct DirBuilder {
-    /// Indicates whether to create parent directories if they are missing.
+    /// 是否在父目录缺失时递归创建父级组件。
     recursive: bool,
 
-    /// Sets the Unix mode for newly created directories.
+    /// Unix 平台中新建目录使用的权限位；未设置时使用标准库默认值。
     #[cfg(unix)]
     pub(super) mode: Option<u32>,
 }
 
 impl DirBuilder {
-    /// Creates a new set of options with default mode/security settings for all
-    /// platforms and also non-recursive.
+    /// 创建一组新的目录创建选项，使用平台默认权限/安全设置，并默认不递归创建父目录。
     ///
-    /// This is an async version of [`std::fs::DirBuilder::new`].
+    /// 这是 [`std::fs::DirBuilder::new`] 的异步封装入口；它本身不执行任何 I/O。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::fs::DirBuilder;
@@ -34,14 +33,16 @@ impl DirBuilder {
         DirBuilder::default()
     }
 
-    /// Indicates whether to create directories recursively (including all parent directories).
-    /// Parents that do not exist are created with the same security and permissions settings.
+    /// 设置是否递归创建目录，包括所有缺失的父目录。
     ///
-    /// This option defaults to `false`.
+    /// 缺失的父目录会使用同一组安全和权限设置创建，因此调用方需要在调用 [`create`](Self::create)
+    /// 前完成权限配置。
     ///
-    /// This is an async version of [`std::fs::DirBuilder::recursive`].
+    /// 该选项默认值为 `false`。
     ///
-    /// # Examples
+    /// 这是 [`std::fs::DirBuilder::recursive`] 的异步封装。
+    ///
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::fs::DirBuilder;
@@ -54,25 +55,23 @@ impl DirBuilder {
         self
     }
 
-    /// Creates the specified directory with the configured options.
+    /// 使用当前配置创建指定目录。
     ///
-    /// It is considered an error if the directory already exists unless
-    /// recursive mode is enabled.
+    /// 除非启用了递归模式，否则目标目录已存在会被视为错误。递归模式下，缺失的父目录会
+    /// 与最终目录一起创建。
     ///
-    /// This is an async version of [`std::fs::DirBuilder::create`].
+    /// 这是 [`std::fs::DirBuilder::create`] 的异步版本；实际阻塞文件系统操作会在线程池中执行。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// An error will be returned under the following circumstances:
+    /// 以下情况会返回错误：
     ///
-    /// * Path already points to an existing file.
-    /// * Path already points to an existing directory and the mode is
-    ///   non-recursive.
-    /// * The calling process doesn't have permissions to create the directory
-    ///   or its missing parents.
-    /// * Other I/O error occurred.
+    /// * 路径已经指向一个现有文件。
+    /// * 路径已经指向一个现有目录，且当前不是递归模式。
+    /// * 调用进程没有创建目录或缺失父目录的权限。
+    /// * 底层文件系统返回其他 I/O 错误。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::fs::DirBuilder;
@@ -108,11 +107,11 @@ feature! {
     #![unix]
 
     impl DirBuilder {
-        /// Sets the mode to create new directories with.
+        /// 设置新建目录时使用的 Unix mode。
         ///
-        /// This option defaults to 0o777.
+        /// 该选项默认值为 `0o777`，最终权限仍会受到进程 `umask` 影响。
         ///
-        /// # Examples
+        /// # 示例
         ///
         ///
         /// ```no_run

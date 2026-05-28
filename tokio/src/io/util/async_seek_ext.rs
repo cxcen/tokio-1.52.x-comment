@@ -3,9 +3,13 @@ use crate::io::AsyncSeek;
 use std::io::SeekFrom;
 
 cfg_io_util! {
-    /// An extension trait that adds utility methods to [`AsyncSeek`] types.
+    /// 为 [`AsyncSeek`] 类型补充便捷方法的扩展 trait。
     ///
-    /// # Examples
+    /// 这些方法把底层的轮询式定位操作包装成 `Future`，调用方可以在 `async`
+    /// 上下文中顺序表达文件位置移动，同时仍保留 `AsyncSeek` 原有的状态机语义：
+    /// 定位请求会先提交给对象，完成后再返回新的流位置。
+    ///
+    /// # 示例
     ///
     /// ```
     /// use std::io::{self, Cursor, SeekFrom};
@@ -15,7 +19,7 @@ cfg_io_util! {
     /// # async fn main() -> io::Result<()> {
     /// let mut cursor = Cursor::new(b"abcdefg");
     ///
-    /// // the `seek` method is defined by this trait
+    /// // `seek` 方法由这个扩展 trait 提供。
     /// cursor.seek(SeekFrom::Start(3)).await?;
     ///
     /// let mut buf = [0; 1];
@@ -27,23 +31,23 @@ cfg_io_util! {
     /// # }
     /// ```
     ///
-    /// See [module][crate::io] documentation for more details.
+    /// 更多异步 I/O 约定请参阅 [`crate::io`] 模块文档。
     ///
     /// [`AsyncSeek`]: AsyncSeek
     pub trait AsyncSeekExt: AsyncSeek {
-        /// Creates a future which will seek an IO object, and then yield the
-        /// new position in the object and the object itself.
+        /// 创建一个 `Future`，把 I/O 对象定位到 `pos`，完成后返回新的流位置。
         ///
-        /// Equivalent to:
+        /// 等价形式如下：
         ///
         /// ```ignore
         /// async fn seek(&mut self, pos: SeekFrom) -> io::Result<u64>;
         /// ```
         ///
-        /// In the case of an error the buffer and the object will be discarded, with
-        /// the error yielded.
+        /// 如果底层定位失败，返回值只携带错误；已经提交到对象内部的定位状态由该对象
+        /// 自己维护，调用方不能假设当前位置仍停留在调用前。对需要恢复位置的协议，
+        /// 应在错误路径显式重新定位或丢弃该对象。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// # #[cfg(not(target_family = "wasm"))]
@@ -70,9 +74,11 @@ cfg_io_util! {
             seek(self, pos)
         }
 
-        /// Creates a future which will rewind to the beginning of the stream.
+        /// 创建一个 `Future`，把流位置重新移动到起点。
         ///
-        /// This is convenience method, equivalent to `self.seek(SeekFrom::Start(0))`.
+        /// 这是 `self.seek(SeekFrom::Start(0))` 的便捷封装。语义上它会经过
+        /// 与 [`seek`](Self::seek) 相同的异步定位状态机，因此错误处理和取消后的
+        /// 对象状态也与普通定位调用保持一致。
         fn rewind(&mut self) -> Seek<'_, Self>
         where
             Self: Unpin,
@@ -80,10 +86,10 @@ cfg_io_util! {
             self.seek(SeekFrom::Start(0))
         }
 
-        /// Creates a future which will return the current seek position from the
-        /// start of the stream.
+        /// 创建一个 `Future`，返回当前流位置相对于起点的偏移量。
         ///
-        /// This is equivalent to `self.seek(SeekFrom::Current(0))`.
+        /// 这等价于 `self.seek(SeekFrom::Current(0))`。底层对象仍可能需要一次真实
+        /// 的定位查询，因此调用方应把它视为异步 I/O 操作，而不是纯内存字段读取。
         fn stream_position(&mut self) -> Seek<'_, Self>
         where
             Self: Unpin,

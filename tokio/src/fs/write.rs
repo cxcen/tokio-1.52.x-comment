@@ -2,18 +2,19 @@ use crate::{fs::asyncify, util::as_ref::OwnedBuf};
 
 use std::{io, path::Path};
 
-/// Creates a future that will open a file for writing and write the entire
-/// contents of `contents` to it.
+/// 创建一个 `Future`，打开 `path` 指向的文件并写入 `contents` 的全部内容。
 ///
-/// This is the async equivalent of [`std::fs::write`][std].
+/// 这是 [`std::fs::write`][std] 的异步等价接口：如果目标文件不存在会创建它，如果已经
+/// 存在则会截断后重写。传入的 `contents` 会在提交任务前提升为拥有型缓冲区，确保后台
+/// 写入期间数据生命周期不依赖调用栈。
 ///
-/// This operation is implemented by running the equivalent blocking operation
-/// on a separate thread pool using [`spawn_blocking`].
+/// 默认实现会通过 [`spawn_blocking`] 在线程池中运行等价的阻塞操作；在 Linux 且启用
+/// `io-uring` 相关配置时，会优先尝试 io-uring 路径。
 ///
 /// [`spawn_blocking`]: crate::task::spawn_blocking
 /// [std]: fn@std::fs::write
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```no_run
 /// use tokio::fs;

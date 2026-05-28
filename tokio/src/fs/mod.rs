@@ -1,50 +1,45 @@
 #![cfg(not(loom))]
 
-//! Asynchronous file utilities.
+//! 异步文件系统工具。
 //!
-//! This module contains utility methods for working with the file system
-//! asynchronously. This includes reading/writing to files, and working with
-//! directories.
+//! 本模块提供以异步接口使用文件系统的工具，包括读写普通文件、遍历目录、创建/删除目录、
+//! 查询元数据和处理链接。
 //!
-//! Be aware that most operating systems do not provide asynchronous file system
-//! APIs. Because of that, Tokio will use ordinary blocking file operations
-//! behind the scenes. This is done using the [`spawn_blocking`] threadpool to
-//! run them in the background.
+//! 需要注意的是，大多数操作系统并不提供真正异步的通用文件系统 API。因此 Tokio 通常会在
+//! 内部使用普通阻塞文件操作，并通过 [`spawn_blocking`] 线程池把这些操作放到后台执行。
+//! 这意味着文件 I/O 的取消语义和 socket I/O 不同：一旦阻塞任务已经开始运行，取消等待
+//! 并不一定能停止底层文件系统操作。
 //!
-//! The `tokio::fs` module should only be used for ordinary files. Trying to use
-//! it with e.g., a named pipe on Linux can result in surprising behavior,
-//! such as hangs during runtime shutdown. For special files, you should use a
-//! dedicated type such as [`tokio::net::unix::pipe`] or [`AsyncFd`] instead.
+//! `tokio::fs` 应只用于普通文件。把它用于特殊文件（例如 Linux 命名管道）可能导致意外行为，
+//! 例如运行时关闭时挂起。处理特殊文件时，应改用专用类型，例如
+//! [`tokio::net::unix::pipe`] 或 [`AsyncFd`]。
 //!
-//! Currently, Tokio will always use [`spawn_blocking`] on all platforms, but it
-//! may be changed to use asynchronous file system APIs such as io_uring in the
-//! future.
+//! 当前稳定路径会在各平台使用 [`spawn_blocking`]；在部分不稳定配置中，Tokio 也可能尝试
+//! io_uring 等异步文件系统 API。未来实现细节仍可能变化。
 //!
-//! # Usage
+//! # 用法
 //!
-//! The easiest way to use this module is to use the utility functions that
-//! operate on entire files:
+//! 最简单的用法是调用面向整个文件的便捷函数：
 //!
 //!  * [`tokio::fs::read`](fn@crate::fs::read)
 //!  * [`tokio::fs::read_to_string`](fn@crate::fs::read_to_string)
 //!  * [`tokio::fs::write`](fn@crate::fs::write)
 //!
-//! The two `read` functions reads the entire file and returns its contents.
-//! The `write` function takes the contents of the file and writes those
-//! contents to the file. It overwrites the existing file, if any.
+//! 两个 `read` 函数会读取整个文件并返回内容；`write` 函数会把给定内容写入文件，并在目标
+//! 文件已存在时覆盖它。
 //!
-//! For example, to read the file:
+//! 例如，读取文件：
 //!
 //! ```
 //! # async fn dox() -> std::io::Result<()> {
 //! let contents = tokio::fs::read_to_string("my_file.txt").await?;
 //!
-//! println!("File has {} lines.", contents.lines().count());
+//! println!("文件共有 {} 行。", contents.lines().count());
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! To overwrite the file:
+//! 覆盖文件：
 //!
 //! ```
 //! # async fn dox() -> std::io::Result<()> {
@@ -55,23 +50,18 @@
 //! # }
 //! ```
 //!
-//! ## Using `File`
+//! ## 使用 `File`
 //!
-//! The main type for interacting with files is [`File`]. It can be used to read
-//! from and write to a given file. This is done using the [`AsyncRead`] and
-//! [`AsyncWrite`] traits. This type is generally used when you want to do
-//! something more complex than just reading or writing the entire contents in
-//! one go.
+//! 与文件交互的主要类型是 [`File`]。它通过 [`AsyncRead`] 和 [`AsyncWrite`] trait 进行读取
+//! 和写入。相比一次性读写整个文件，`File` 更适合分块处理、seek、与缓冲适配器组合等
+//! 更复杂的场景。
 //!
-//! **Note:** It is important to use [`flush`] when writing to a Tokio
-//! [`File`]. This is because calls to `write` will return before the write has
-//! finished, and [`flush`] will wait for the write to finish. (The write will
-//! happen even if you don't flush; it will just happen later.) This is
-//! different from [`std::fs::File`], and is due to the fact that `File` uses
-//! `spawn_blocking` behind the scenes.
+//! **注意：** 向 Tokio [`File`] 写入后，调用 [`flush`] 很重要。`write` 可能在后台写入完成前
+//! 就返回，而 [`flush`] 会等待这些写入完成。即使不调用 `flush`，写入仍会发生，只是可能
+//! 延后到后台任务完成。这一点与 [`std::fs::File`] 不同，原因是 Tokio 的 `File` 在内部使用
+//! `spawn_blocking`。
 //!
-//! For example, to count the number of lines in a file without loading the
-//! entire file into memory:
+//! 例如，在不把整个文件加载到内存的情况下统计行数：
 //!
 //! ```no_run
 //! use tokio::fs::File;
@@ -85,7 +75,7 @@
 //! loop {
 //!     let len = file.read(&mut chunk).await?;
 //!     if len == 0 {
-//!         // Length of zero means end of file.
+//!         // 长度为 0 表示到达文件末尾。
 //!         break;
 //!     }
 //!     for &b in &chunk[..len] {
@@ -95,12 +85,12 @@
 //!     }
 //! }
 //!
-//! println!("File has {} lines.", number_of_lines);
+//! println!("文件共有 {} 行。", number_of_lines);
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! For example, to write a file line-by-line:
+//! 例如，逐行写入文件：
 //!
 //! ```no_run
 //! use tokio::fs::File;
@@ -113,32 +103,26 @@
 //! file.write_all(b"Second line.\n").await?;
 //! file.write_all(b"Third line.\n").await?;
 //!
-//! // Remember to call `flush` after writing!
+//! // 写入后记得调用 `flush`。
 //! file.flush().await?;
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! ## Tuning your file IO
+//! ## 调整文件 I/O 性能
 //!
-//! Tokio's file uses [`spawn_blocking`] behind the scenes, and this has serious
-//! performance consequences. To get good performance with file IO on Tokio, it
-//! is recommended to batch your operations into as few `spawn_blocking` calls
-//! as possible.
+//! Tokio 文件 I/O 背后使用 [`spawn_blocking`]，这会带来明显的性能影响。为了获得更好的
+//! 文件 I/O 性能，建议尽量把操作批处理成更少的 `spawn_blocking` 调用。
 //!
-//! One example of this difference can be seen by comparing the two reading
-//! examples above. The first example uses [`tokio::fs::read`], which reads the
-//! entire file in a single `spawn_blocking` call, and then returns it. The
-//! second example will read the file in chunks using many `spawn_blocking`
-//! calls. This means that the second example will most likely be more expensive
-//! for large files. (Of course, using chunks may be necessary for very large
-//! files that don't fit in memory.)
+//! 对比上面的两个读取示例可以看到这种差异：第一个示例使用 [`tokio::fs::read`]，会在一次
+//! `spawn_blocking` 调用中读取整个文件并返回；第二个示例分块读取文件，可能产生多次
+//! `spawn_blocking` 调用。因此面对大文件时，第二种方式通常更昂贵。当然，对于无法放入
+//! 内存的超大文件，分块读取仍然是必要的。
 //!
-//! The following examples will show some strategies for this:
+//! 下面是几种常见策略：
 //!
-//! When creating a file, write the data to a `String` or `Vec<u8>` and then
-//! write the entire file in a single `spawn_blocking` call with
-//! `tokio::fs::write`.
+//! 创建文件时，可以先把数据写入 `String` 或 `Vec<u8>`，再用 `tokio::fs::write` 在单次
+//! `spawn_blocking` 调用中写完整个文件。
 //!
 //! ```no_run
 //! # async fn dox() -> std::io::Result<()> {
@@ -153,9 +137,8 @@
 //! # }
 //! ```
 //!
-//! Use [`BufReader`] and [`BufWriter`] to buffer many small reads or writes
-//! into a few large ones. This example will most likely only perform one
-//! `spawn_blocking` call.
+//! 使用 [`BufReader`] 和 [`BufWriter`] 将大量小读写合并为少量大读写。下面示例大概率只会
+//! 执行一次 `spawn_blocking` 调用。
 //!
 //! ```no_run
 //! use tokio::fs::File;
@@ -168,14 +151,13 @@
 //! file.write_all(b"Second line.\n").await?;
 //! file.write_all(b"Third line.\n").await?;
 //!
-//! // Due to the BufWriter, the actual write and spawn_blocking
-//! // call happens when you flush.
+//! // 因为使用了 `BufWriter`，实际写入和 `spawn_blocking` 调用会在 flush 时发生。
 //! file.flush().await?;
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! Manually use [`std::fs`] inside [`spawn_blocking`].
+//! 也可以在 [`spawn_blocking`] 中手动使用 [`std::fs`]。
 //!
 //! ```no_run
 //! use std::fs::File;
@@ -190,8 +172,7 @@
 //!     file.write_all(b"Second line.\n")?;
 //!     file.write_all(b"Third line.\n")?;
 //!
-//!     // Unlike Tokio's file, the std::fs file does
-//!     // not need flush.
+//!     // 与 Tokio 的文件不同，std::fs 文件不需要额外 flush。
 //!
 //!     io::Result::Ok(())
 //! }).await.unwrap()?;
@@ -199,10 +180,8 @@
 //! # }
 //! ```
 //!
-//! It's also good to be aware of [`File::set_max_buf_size`], which controls the
-//! maximum amount of bytes that Tokio's [`File`] will read or write in a single
-//! [`spawn_blocking`] call. The default is two megabytes, but this is subject
-//! to change.
+//! 还需要了解 [`File::set_max_buf_size`]：它控制 Tokio [`File`] 在单次 [`spawn_blocking`]
+//! 调用中最多读取或写入的字节数。默认值是 2 MiB，但未来可能调整。
 //!
 //! [`spawn_blocking`]: fn@crate::task::spawn_blocking
 //! [`AsyncRead`]: trait@crate::io::AsyncRead

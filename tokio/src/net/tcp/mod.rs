@@ -1,4 +1,4 @@
-//! TCP utility types.
+//! TCP 相关的监听、连接与拆分类型。
 
 pub(crate) mod listener;
 

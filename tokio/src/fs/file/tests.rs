@@ -85,7 +85,7 @@ fn read_with_smaller_buf() {
         assert_eq!(&buf[..], &HELLO[..n]);
     }
 
-    // Calling again immediately succeeds with the rest of the buffer
+    // 立即再次调用会从内部缓冲区返回剩余数据。
     let mut buf = [0; 32];
     let mut t = task::spawn(file.read(&mut buf));
     let n = assert_ready_ok!(t.poll());
@@ -132,7 +132,7 @@ fn read_with_bigger_buf() {
         assert_eq!(&buf[..n], &HELLO[..n]);
     }
 
-    // Calling again immediately succeeds with the rest of the buffer
+    // 立即再次调用会从内部缓冲区返回剩余数据。
     let mut buf = [0; 32];
     let mut t = task::spawn(file.read(&mut buf));
 
@@ -230,7 +230,7 @@ fn flush_while_idle() {
 #[test]
 #[cfg_attr(miri, ignore)] // takes a really long time with miri
 fn read_with_buffer_larger_than_max() {
-    // Chunks
+    // 分块读取。
     let chunk_a = crate::io::blocking::DEFAULT_MAX_BUF_SIZE;
     let chunk_b = chunk_a * 2;
     let chunk_c = chunk_a * 3;
@@ -302,7 +302,7 @@ fn read_with_buffer_larger_than_max() {
 #[test]
 #[cfg_attr(miri, ignore)] // takes a really long time with miri
 fn write_with_buffer_larger_than_max() {
-    // Chunks
+    // 分块写入。
     let chunk_a = crate::io::blocking::DEFAULT_MAX_BUF_SIZE;
     let chunk_b = chunk_a * 2;
     let chunk_c = chunk_a * 3;
@@ -556,7 +556,7 @@ fn incomplete_flush_followed_by_write() {
     let mut t = task::spawn(file.flush());
     assert_pending!(t.poll());
 
-    // TODO: Move under write
+    // TODO：移动到写入相关测试分组下。
     pool::run_one();
 
     let mut t = task::spawn(file.write(FOO));

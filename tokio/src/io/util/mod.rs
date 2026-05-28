@@ -82,9 +82,8 @@ cfg_io_util! {
     mod write_all_buf;
     mod write_int;
 
-
-    // used by `BufReader` and `BufWriter`
-    // https://github.com/rust-lang/rust/blob/master/library/std/src/sys_common/io.rs#L1
+    // 供 `BufReader` 和 `BufWriter` 共享的默认缓冲区大小，保持与标准库约定一致。
+    // 参考：https://github.com/rust-lang/rust/blob/master/library/std/src/sys_common/io.rs#L1
     const DEFAULT_BUF_SIZE: usize = 8 * 1024;
 
     cfg_coop! {
@@ -106,7 +105,7 @@ cfg_not_io_util! {
     cfg_process! {
         mod vec_with_initialized;
         mod read_to_end;
-        // Used by process
+        // 供进程模块在未启用完整 I/O 工具集时复用读取到末尾的公共实现。
         pub(crate) use read_to_end::read_to_end;
     }
 }

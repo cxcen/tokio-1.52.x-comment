@@ -21,7 +21,7 @@ macro_rules! writer {
                 dst: W,
                 buf: [u8; $bytes],
                 written: u8,
-                // Make this future `!Unpin` for compatibility with async trait methods.
+                // 让该异步值保持 `!Unpin`，与异步特征方法生成的 `Future` 行为兼容。
                 #[pin]
                 _pin: PhantomPinned,
             }
@@ -82,7 +82,7 @@ macro_rules! writer8 {
                 #[pin]
                 dst: W,
                 byte: $ty,
-                // Make this future `!Unpin` for compatibility with async trait methods.
+                // 让该异步值保持 `!Unpin`，与异步特征方法生成的 `Future` 行为兼容。
                 #[pin]
                 _pin: PhantomPinned,
             }

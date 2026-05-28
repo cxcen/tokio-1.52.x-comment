@@ -3,36 +3,34 @@ use crate::fs::asyncify;
 use std::io;
 use std::path::Path;
 
-/// Creates a new hard link on the filesystem.
+/// 在文件系统中创建一个新的硬链接。
 ///
-/// This is an async version of [`std::fs::hard_link`].
+/// 这是 [`std::fs::hard_link`] 的异步版本。
 ///
-/// The `link` path will be a link pointing to the `original` path. Note that systems
-/// often require these two paths to both be located on the same filesystem.
+/// `link` 路径会成为指向 `original` 同一底层文件的目录项。许多系统要求这两个路径位于
+/// 同一个文件系统内，并且通常只能对普通文件创建硬链接。
 ///
-/// # Platform-specific behavior
+/// # 平台特定行为
 ///
-/// This function currently corresponds to the `link` function on Unix
-/// and the `CreateHardLink` function on Windows.
-/// Note that, this [may change in the future][changes].
+/// 当前该函数在 Unix 上对应 `link`，在 Windows 上对应 `CreateHardLink`。这些底层调用
+/// 关系是实现细节，[未来可能调整][changes]。
 ///
 /// [changes]: https://doc.rust-lang.org/std/io/index.html#platform-specific-behavior
 ///
-/// # Errors
+/// # 错误
 ///
-/// This function will return an error in the following situations, but is not
-/// limited to just these cases:
+/// 该函数可能在以下情况返回错误，但错误来源不限于这些情况：
 ///
-/// * The `original` path is not a file or doesn't exist.
+/// * `original` 不是文件，或该路径不存在。
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```no_run
 /// use tokio::fs;
 ///
 /// #[tokio::main]
 /// async fn main() -> std::io::Result<()> {
-///     fs::hard_link("a.txt", "b.txt").await?; // Hard link a.txt to b.txt
+///     fs::hard_link("a.txt", "b.txt").await?; // 让 b.txt 成为 a.txt 的硬链接。
 ///     Ok(())
 /// }
 /// ```

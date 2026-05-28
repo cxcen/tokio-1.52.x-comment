@@ -397,14 +397,14 @@ struct Task(UnsafeCell<MaybeUninit<Waker>>);
 impl Task {
     /// # Safety
     ///
-    /// 调用方必须完成必要同步，确保调用期间 [`Self::0`] 中包含有效的 [`Waker`]。
+    /// 调用方必须完成必要同步，确保调用期间 [`Self.0`] 中包含有效的 [`Waker`]。
     unsafe fn will_wake(&self, cx: &mut Context<'_>) -> bool {
         unsafe { self.with_task(|w| w.will_wake(cx.waker())) }
     }
 
     /// # Safety
     ///
-    /// 调用方必须完成必要同步，确保调用期间 [`Self::0`] 中包含有效的 [`Waker`]。
+    /// 调用方必须完成必要同步，确保调用期间 [`Self.0`] 中包含有效的 [`Waker`]。
     unsafe fn with_task<F, R>(&self, f: F) -> R
     where
         F: FnOnce(&Waker) -> R,
@@ -417,7 +417,7 @@ impl Task {
 
     /// # Safety
     ///
-    /// 调用方必须完成必要同步，确保调用期间 [`Self::0`] 中包含有效的 [`Waker`]。
+    /// 调用方必须完成必要同步，确保调用期间 [`Self.0`] 中包含有效的 [`Waker`]。
     unsafe fn drop_task(&self) {
         self.0.with_mut(|ptr| {
             let ptr: *mut Waker = unsafe { (*ptr).as_mut_ptr() };
@@ -429,7 +429,7 @@ impl Task {
 
     /// # Safety
     ///
-    /// 调用方必须完成必要同步，确保调用期间 [`Self::0`] 中包含有效的 [`Waker`]。
+    /// 调用方必须完成必要同步，确保调用期间 [`Self.0`] 中包含有效的 [`Waker`]。
     unsafe fn set_task(&self, cx: &mut Context<'_>) {
         self.0.with_mut(|ptr| {
             let ptr: *mut Waker = unsafe { (*ptr).as_mut_ptr() };

@@ -1,5 +1,5 @@
 #![allow(unreachable_pub)]
-//! Mock version of `std::fs::OpenOptions`;
+//! `std::fs::OpenOptions` 的模拟实现。
 use mockall::mock;
 
 use crate::fs::mocks::MockFile;

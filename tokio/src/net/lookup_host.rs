@@ -4,17 +4,25 @@ cfg_net! {
     use std::io;
     use std::net::SocketAddr;
 
-    /// Performs a DNS resolution.
+    /// 执行一次主机名到 socket 地址的解析。
     ///
-    /// The returned iterator may not actually yield any values depending on the
-    /// outcome of any resolution performed.
+    /// 这个函数接受所有实现了 [`ToSocketAddrs`] 的输入。已经是具体 socket 地址的
+    /// 输入会同步完成；字符串主机名会在需要时进入 blocking pool 调用系统解析器，
+    /// 因而不会把可能阻塞的 DNS 查询压到异步 I/O 驱动线程上。
     ///
-    /// This API is not intended to cover all DNS use cases. Anything beyond the
-    /// basic use case should be done with a specialized library.
+    /// 返回值是一个迭代器，而不是单个地址；一次解析可能得到 IPv4、IPv6 或多个
+    /// 轮询地址，也可能因为系统解析结果为空而不产生任何元素。调用方通常应按顺序尝试
+    /// 这些地址，并把连接失败、绑定失败或空迭代器作为上层协议决策的一部分处理。
+    ///
+    /// # 适用范围
+    ///
+    /// 这个 API 只覆盖 Tokio 网络类型所需的基础地址解析，不暴露缓存、查询类型、
+    /// 自定义 resolver、超时或 DNSSEC 等策略。需要完整 DNS 控制面时，应使用专门的
+    /// DNS 库，并把得到的 `SocketAddr` 传给 Tokio。
     ///
     /// # Examples
     ///
-    /// To resolve a DNS entry:
+    /// 解析一个 DNS 条目：
     ///
     /// ```no_run
     /// use tokio::net;

@@ -21,24 +21,20 @@ use std::os::unix::fs::OpenOptionsExt;
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 
-/// Options and flags which can be used to configure how a file is opened.
+/// 配置文件打开方式的选项和平台标志。
 ///
-/// This builder exposes the ability to configure how a [`File`] is opened and
-/// what operations are permitted on the open file. The [`File::open`] and
-/// [`File::create`] methods are aliases for commonly used options using this
-/// builder.
+/// 该构造器用于配置 [`File`] 如何打开，以及打开后的文件允许哪些操作。[`File::open`] 和
+/// [`File::create`] 是基于该构造器的常用选项组合别名。
 ///
-/// Generally speaking, when using `OpenOptions`, you'll first call [`new`],
-/// then chain calls to methods to set each option, then call [`open`], passing
-/// the path of the file you're trying to open. This will give you a
-/// [`io::Result`] with a [`File`] inside that you can further operate
-/// on.
+/// 通常使用 `OpenOptions` 时，先调用 [`new`] 创建空配置，再链式调用方法设置各项选项，
+/// 最后把目标路径传给 [`open`]。成功后会得到包含 [`File`] 的 [`io::Result`]，后续读写
+/// 都在该文件句柄上进行。
 ///
-/// This is a specialized version of [`std::fs::OpenOptions`] for usage from
-/// the Tokio runtime.
+/// 这是 [`std::fs::OpenOptions`] 面向 Tokio 运行时的封装。默认路径会把打开操作提交到
+/// 阻塞线程池；在满足 Linux io-uring 配置时，打开操作可以尝试走 io-uring。
 ///
-/// `From<std::fs::OpenOptions>` is implemented for more advanced configuration
-/// than the methods provided here.
+/// 如果需要这里未直接暴露的高级配置，可以通过 `From<std::fs::OpenOptions>` 注入标准库的
+/// `OpenOptions`。
 ///
 /// [`new`]: OpenOptions::new
 /// [`open`]: OpenOptions::open
@@ -46,9 +42,9 @@ use std::os::windows::fs::OpenOptionsExt;
 /// [`File::open`]: File::open
 /// [`File::create`]: File::create
 ///
-/// # Examples
+/// # 示例
 ///
-/// Opening a file to read:
+/// 以只读方式打开文件：
 ///
 /// ```no_run
 /// use tokio::fs::OpenOptions;
@@ -65,8 +61,7 @@ use std::os::windows::fs::OpenOptionsExt;
 /// }
 /// ```
 ///
-/// Opening a file for both reading and writing, as well as creating it if it
-/// doesn't exist:
+/// 以读写方式打开文件，并在文件不存在时创建：
 ///
 /// ```no_run
 /// use tokio::fs::OpenOptions;
@@ -103,15 +98,15 @@ enum Kind {
 }
 
 impl OpenOptions {
-    /// Creates a blank new set of options ready for configuration.
+    /// 创建一组空白的打开选项，等待后续配置。
     ///
-    /// All options are initially set to `false`.
+    /// 所有布尔选项初始值均为 `false`，因此直接调用 [`open`](Self::open) 通常会得到无效输入错误。
     ///
-    /// This is an async version of [`std::fs::OpenOptions::new`][std]
+    /// 这是 [`std::fs::OpenOptions::new`][std] 的异步封装入口。
     ///
     /// [std]: std::fs::OpenOptions::new
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::fs::OpenOptions;
@@ -140,16 +135,16 @@ impl OpenOptions {
         OpenOptions { inner }
     }
 
-    /// Sets the option for read access.
+    /// 设置是否请求读权限。
     ///
-    /// This option, when true, will indicate that the file should be
-    /// `read`-able if opened.
+    /// 当该选项为 `true` 时，成功打开的文件应允许读取。是否能实际获得权限仍取决于文件系统、
+    /// 路径权限和平台规则。
     ///
-    /// This is an async version of [`std::fs::OpenOptions::read`][std]
+    /// 这是 [`std::fs::OpenOptions::read`][std] 的异步封装。
     ///
     /// [std]: std::fs::OpenOptions::read
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::fs::OpenOptions;
@@ -184,16 +179,16 @@ impl OpenOptions {
         self
     }
 
-    /// Sets the option for write access.
+    /// 设置是否请求写权限。
     ///
-    /// This option, when true, will indicate that the file should be
-    /// `write`-able if opened.
+    /// 当该选项为 `true` 时，成功打开的文件应允许写入。写权限也会影响 `truncate`、`create`
+    /// 和 `create_new` 等选项是否有效。
     ///
-    /// This is an async version of [`std::fs::OpenOptions::write`][std]
+    /// 这是 [`std::fs::OpenOptions::write`][std] 的异步封装。
     ///
     /// [std]: std::fs::OpenOptions::write
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::fs::OpenOptions;
@@ -228,36 +223,28 @@ impl OpenOptions {
         self
     }
 
-    /// Sets the option for the append mode.
+    /// 设置是否使用追加写入模式。
     ///
-    /// This option, when true, means that writes will append to a file instead
-    /// of overwriting previous contents.  Note that setting
-    /// `.write(true).append(true)` has the same effect as setting only
-    /// `.append(true)`.
+    /// 当该选项为 `true` 时，写入会追加到文件末尾，而不是覆盖当前位置的内容。设置
+    /// `.write(true).append(true)` 与只设置 `.append(true)` 效果相同。
     ///
-    /// For most filesystems, the operating system guarantees that all writes are
-    /// atomic: no writes get mangled because another process writes at the same
-    /// time.
+    /// 对大多数文件系统，操作系统会保证每次写入以追加方式原子提交：不会因为其他进程同时
+    /// 追加写入而把单次写入的字节交错在一起。
     ///
-    /// One maybe obvious note when using append-mode: make sure that all data
-    /// that belongs together is written to the file in one operation. This
-    /// can be done by concatenating strings before passing them to [`write()`],
-    /// or using a buffered writer (with a buffer of adequate size),
-    /// and calling [`flush()`] when the message is complete.
+    /// 使用追加模式时，应确保属于同一条记录的数据在一次操作中写出。可以先拼接字符串再传给
+    /// [`write()`]，或使用足够大的缓冲写入器，并在消息完整后调用 [`flush()`]。
     ///
-    /// If a file is opened with both read and append access, beware that after
-    /// opening, and after every write, the position for reading may be set at the
-    /// end of the file. So, before writing, save the current position (using
-    /// [`seek`]`(`[`SeekFrom`]`::`[`Current`]`(0))`), and restore it before the next read.
+    /// 如果文件同时以读和追加方式打开，需要注意：打开后以及每次写入后，读取位置可能位于
+    /// 文件末尾。因此在写入前如果还要继续从原位置读取，应先用
+    /// [`seek`]`(`[`SeekFrom`]`::`[`Current`]`(0))` 保存当前位置，并在下一次读取前恢复。
     ///
-    /// This is an async version of [`std::fs::OpenOptions::append`][std]
+    /// 这是 [`std::fs::OpenOptions::append`][std] 的异步封装。
     ///
     /// [std]: std::fs::OpenOptions::append
     ///
-    /// ## Note
+    /// ## 注意
     ///
-    /// This function doesn't create the file if it doesn't exist. Use the [`create`]
-    /// method to do so.
+    /// 如果文件不存在，该选项本身不会创建文件；需要创建时请同时使用 [`create`]。
     ///
     /// [`write()`]: crate::io::AsyncWriteExt::write
     /// [`flush()`]: crate::io::AsyncWriteExt::flush
@@ -266,7 +253,7 @@ impl OpenOptions {
     /// [`Current`]: std::io::SeekFrom::Current
     /// [`create`]: OpenOptions::create
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::fs::OpenOptions;
@@ -301,18 +288,17 @@ impl OpenOptions {
         self
     }
 
-    /// Sets the option for truncating a previous file.
+    /// 设置是否在成功打开既有文件后截断文件内容。
     ///
-    /// If a file is successfully opened with this option set it will truncate
-    /// the file to 0 length if it already exists.
+    /// 如果文件成功打开且该选项为 `true`，既有文件会被截断为 0 长度。
     ///
-    /// The file must be opened with write access for truncate to work.
+    /// 截断需要写权限；未启用写权限时组合通常会被视为无效输入。
     ///
-    /// This is an async version of [`std::fs::OpenOptions::truncate`][std]
+    /// 这是 [`std::fs::OpenOptions::truncate`][std] 的异步封装。
     ///
     /// [std]: std::fs::OpenOptions::truncate
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::fs::OpenOptions;
@@ -348,21 +334,20 @@ impl OpenOptions {
         self
     }
 
-    /// Sets the option for creating a new file.
+    /// 设置是否在文件不存在时创建新文件。
     ///
-    /// This option indicates whether a new file will be created if the file
-    /// does not yet already exist.
+    /// 当该选项为 `true` 且目标文件不存在时，打开操作会创建新文件；如果文件已经存在，则
+    /// 按其他选项继续打开。
     ///
-    /// In order for the file to be created, [`write`] or [`append`] access must
-    /// be used.
+    /// 创建文件需要同时启用 [`write`] 或 [`append`] 权限。
     ///
-    /// This is an async version of [`std::fs::OpenOptions::create`][std]
+    /// 这是 [`std::fs::OpenOptions::create`][std] 的异步封装。
     ///
     /// [std]: std::fs::OpenOptions::create
     /// [`write`]: OpenOptions::write
     /// [`append`]: OpenOptions::append
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::fs::OpenOptions;
@@ -398,28 +383,25 @@ impl OpenOptions {
         self
     }
 
-    /// Sets the option to always create a new file.
+    /// 设置是否必须创建全新的文件。
     ///
-    /// This option indicates whether a new file will be created.  No file is
-    /// allowed to exist at the target location, also no (dangling) symlink.
+    /// 当该选项为 `true` 时，目标位置必须不存在任何文件，也不能存在悬空符号链接。只有目标
+    /// 完全不存在时才会创建新文件。
     ///
-    /// This option is useful because it is atomic. Otherwise between checking
-    /// whether a file exists and creating a new one, the file may have been
-    /// created by another process (a TOCTOU race condition / attack).
+    /// 该选项的价值在于原子性：如果先检查文件是否存在再创建，另一个进程可能在检查和创建
+    /// 之间抢先创建目标文件，形成 TOCTOU 竞态或攻击面。
     ///
-    /// If `.create_new(true)` is set, [`.create()`] and [`.truncate()`] are
-    /// ignored.
+    /// 如果设置 `.create_new(true)`，[`.create()`] 和 [`.truncate()`] 会被忽略。
     ///
-    /// The file must be opened with write or append access in order to create a
-    /// new file.
+    /// 创建新文件需要同时启用写入或追加权限。
     ///
-    /// This is an async version of [`std::fs::OpenOptions::create_new`][std]
+    /// 这是 [`std::fs::OpenOptions::create_new`][std] 的异步封装。
     ///
     /// [std]: std::fs::OpenOptions::create_new
     /// [`.create()`]: OpenOptions::create
     /// [`.truncate()`]: OpenOptions::truncate
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::fs::OpenOptions;
@@ -455,50 +437,37 @@ impl OpenOptions {
         self
     }
 
-    /// Opens a file at `path` with the options specified by `self`.
+    /// 使用当前选项打开 `path` 指向的文件。
     ///
-    /// This is an async version of [`std::fs::OpenOptions::open`][std]
+    /// 这是 [`std::fs::OpenOptions::open`][std] 的异步版本。默认路径会在线程池中执行阻塞
+    /// 打开操作；满足 io-uring 条件时，会先尝试 io-uring `OpenAt`。
     ///
     /// [std]: std::fs::OpenOptions::open
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This function will return an error under a number of different
-    /// circumstances. Some of these error conditions are listed here, together
-    /// with their [`ErrorKind`]. The mapping to [`ErrorKind`]s is not part of
-    /// the compatibility contract of the function, especially the `Other` kind
-    /// might change to more specific kinds in the future.
+    /// 该函数可能在多种情况下返回错误。下面列出部分错误及其 [`ErrorKind`]；错误到
+    /// `ErrorKind` 的映射不属于稳定兼容性契约，尤其是 `Other` 未来可能细分为更具体的错误。
     ///
-    /// * [`NotFound`]: The specified file does not exist and neither `create`
-    ///   or `create_new` is set.
-    /// * [`NotFound`]: One of the directory components of the file path does
-    ///   not exist.
-    /// * [`PermissionDenied`]: The user lacks permission to get the specified
-    ///   access rights for the file.
-    /// * [`PermissionDenied`]: The user lacks permission to open one of the
-    ///   directory components of the specified path.
-    /// * [`AlreadyExists`]: `create_new` was specified and the file already
-    ///   exists.
-    /// * [`InvalidInput`]: Invalid combinations of open options (truncate
-    ///   without write access, no access mode set, etc.).
-    /// * [`Other`]: One of the directory components of the specified file path
-    ///   was not, in fact, a directory.
-    /// * [`Other`]: Filesystem-level errors: full disk, write permission
-    ///   requested on a read-only file system, exceeded disk quota, too many
-    ///   open files, too long filename, too many symbolic links in the
-    ///   specified path (Unix-like systems only), etc.
+    /// * [`NotFound`]：指定文件不存在，且没有设置 `create` 或 `create_new`。
+    /// * [`NotFound`]：文件路径中的某个目录组件不存在。
+    /// * [`PermissionDenied`]：用户没有取得指定文件访问权限的权限。
+    /// * [`PermissionDenied`]：用户没有打开指定路径中某个目录组件的权限。
+    /// * [`AlreadyExists`]：指定了 `create_new`，但文件已经存在。
+    /// * [`InvalidInput`]：打开选项组合无效，例如没有写权限却要求截断，或没有设置任何访问模式。
+    /// * [`Other`]：指定文件路径中的某个目录组件实际上不是目录。
+    /// * [`Other`]：文件系统层面的错误，例如磁盘已满、只读文件系统上请求写权限、超出磁盘配额、
+    ///   打开文件过多、文件名过长，或路径中符号链接过多（类 Unix 系统）等。
     ///
-    /// # io_uring support
+    /// # io_uring 支持
     ///
-    /// On Linux, you can also use `io_uring` for executing system calls.
-    /// To enable `io_uring`, you need to specify the `--cfg tokio_unstable`
-    /// flag at compile time, enable the `io-uring` cargo feature, and set the
-    /// `Builder::enable_io_uring` runtime option.
+    /// 在 Linux 上，也可以使用 `io_uring` 执行打开文件系统调用。启用该路径需要在编译时指定
+    /// `--cfg tokio_unstable`，启用 `io-uring` cargo feature，并设置运行时选项
+    /// `Builder::enable_io_uring`。
     ///
-    /// Support for `io_uring` is currently experimental, so its behavior may
-    /// change or it may be removed in future versions.
+    /// `io_uring` 支持当前仍是实验性质，行为未来可能调整，甚至可能在后续版本中移除。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::fs::OpenOptions;
@@ -564,15 +533,13 @@ feature! {
     #![unix]
 
     impl OpenOptions {
-        /// Sets the mode bits that a new file will be created with.
+        /// 设置新建文件时使用的 Unix mode bits。
         ///
-        /// If a new file is created as part of an `OpenOptions::open` call then this
-        /// specified `mode` will be used as the permission bits for the new file.
-        /// If no `mode` is set, the default of `0o666` will be used.
-        /// The operating system masks out bits with the system's `umask`, to produce
-        /// the final permissions.
+        /// 如果 `OpenOptions::open` 调用期间创建了新文件，这里指定的 `mode` 会作为新文件的
+        /// 权限位。未设置时默认使用 `0o666`。操作系统还会用进程的 `umask` 屏蔽部分位，
+        /// 最终权限以屏蔽后的结果为准。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// use tokio::fs::OpenOptions;
@@ -581,7 +548,7 @@ feature! {
         /// #[tokio::main]
         /// async fn main() -> io::Result<()> {
         ///     let mut options = OpenOptions::new();
-        ///     options.mode(0o644); // Give read/write for owner and read for others.
+        ///     options.mode(0o644); // 所有者可读写，其他用户只读。
         ///     let file = options.open("foo.txt").await?;
         ///
         ///     Ok(())
@@ -606,15 +573,15 @@ feature! {
             self
         }
 
-        /// Passes custom flags to the `flags` argument of `open`.
+        /// 把自定义标志传给 `open` 的 `flags` 参数。
         ///
-        /// The bits that define the access mode are masked out with `O_ACCMODE`, to
-        /// ensure they do not interfere with the access mode set by Rusts options.
+        /// 表示访问模式的位会用 `O_ACCMODE` 屏蔽掉，避免它们干扰 Rust 打开选项已经设置的
+        /// 读写/追加访问模式。
         ///
-        /// Custom flags can only set flags, not remove flags set by Rusts options.
-        /// This options overwrites any previously set custom flags.
+        /// 自定义标志只能增加标志，不能移除 Rust 选项已经设置的标志。再次调用会覆盖先前设置的
+        /// 自定义标志。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// use tokio::fs::OpenOptions;
@@ -655,23 +622,19 @@ feature! {
 
 cfg_windows! {
     impl OpenOptions {
-        /// Overrides the `dwDesiredAccess` argument to the call to [`CreateFile`]
-        /// with the specified value.
+        /// 用指定值覆盖 [`CreateFile`] 调用中的 `dwDesiredAccess` 参数。
         ///
-        /// This will override the `read`, `write`, and `append` flags on the
-        /// `OpenOptions` structure. This method provides fine-grained control over
-        /// the permissions to read, write and append data, attributes (like hidden
-        /// and system), and extended attributes.
+        /// 该方法会覆盖 `OpenOptions` 结构上的 `read`、`write` 和 `append` 标志。它用于精细
+        /// 控制读取、写入、追加、访问属性（如隐藏/系统属性）以及扩展属性的权限。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// use tokio::fs::OpenOptions;
         ///
         /// # #[tokio::main]
         /// # async fn main() -> std::io::Result<()> {
-        /// // Open without read and write permission, for example if you only need
-        /// // to call `stat` on the file
+        /// // 不请求读写权限打开文件，例如只需要对文件调用 `stat`。
         /// let file = OpenOptions::new().access_mode(0).open("foo.txt").await?;
         /// # Ok(())
         /// # }
@@ -683,25 +646,20 @@ cfg_windows! {
             self
         }
 
-        /// Overrides the `dwShareMode` argument to the call to [`CreateFile`] with
-        /// the specified value.
+        /// 用指定值覆盖 [`CreateFile`] 调用中的 `dwShareMode` 参数。
         ///
-        /// By default `share_mode` is set to
-        /// `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`. This allows
-        /// other processes to read, write, and delete/rename the same file
-        /// while it is open. Removing any of the flags will prevent other
-        /// processes from performing the corresponding operation until the file
-        /// handle is closed.
+        /// 默认 `share_mode` 设置为 `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`，
+        /// 允许其他进程在本句柄保持打开时读取、写入、删除或重命名同一个文件。移除其中任意
+        /// 标志，会阻止其他进程在本文件句柄关闭前执行对应操作。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// use tokio::fs::OpenOptions;
         ///
         /// # #[tokio::main]
         /// # async fn main() -> std::io::Result<()> {
-        /// // Do not allow others to read or modify this file while we have it open
-        /// // for writing.
+        /// // 本进程以写方式持有文件期间，不允许其他进程读取或修改它。
         /// let file = OpenOptions::new()
         ///     .write(true)
         ///     .share_mode(0)
@@ -716,15 +674,13 @@ cfg_windows! {
             self
         }
 
-        /// Sets extra flags for the `dwFileFlags` argument to the call to
-        /// [`CreateFile2`] to the specified value (or combines it with
-        /// `attributes` and `security_qos_flags` to set the `dwFlagsAndAttributes`
-        /// for [`CreateFile`]).
+        /// 设置传给 [`CreateFile2`] 的 `dwFileFlags` 额外标志；在使用 [`CreateFile`] 时，
+        /// 这些标志会与 `attributes` 和 `security_qos_flags` 合并为 `dwFlagsAndAttributes`。
         ///
-        /// Custom flags can only set flags, not remove flags set by Rust's options.
-        /// This option overwrites any previously set custom flags.
+        /// 自定义标志只能增加标志，不能移除 Rust 选项已经设置的标志。再次调用会覆盖先前设置的
+        /// 自定义标志。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
@@ -748,22 +704,18 @@ cfg_windows! {
             self
         }
 
-        /// Sets the `dwFileAttributes` argument to the call to [`CreateFile2`] to
-        /// the specified value (or combines it with `custom_flags` and
-        /// `security_qos_flags` to set the `dwFlagsAndAttributes` for
-        /// [`CreateFile`]).
+        /// 设置传给 [`CreateFile2`] 的 `dwFileAttributes`；在使用 [`CreateFile`] 时，它会与
+        /// `custom_flags` 和 `security_qos_flags` 合并为 `dwFlagsAndAttributes`。
         ///
-        /// If a _new_ file is created because it does not yet exist and
-        /// `.create(true)` or `.create_new(true)` are specified, the new file is
-        /// given the attributes declared with `.attributes()`.
+        /// 如果由于文件不存在且指定了 `.create(true)` 或 `.create_new(true)` 而创建新文件，
+        /// 新文件会带上 `.attributes()` 声明的属性。
         ///
-        /// If an _existing_ file is opened with `.create(true).truncate(true)`, its
-        /// existing attributes are preserved and combined with the ones declared
-        /// with `.attributes()`.
+        /// 如果以 `.create(true).truncate(true)` 打开既有文件，既有属性会被保留，并与
+        /// `.attributes()` 声明的属性合并。
         ///
-        /// In all other cases the attributes get ignored.
+        /// 其他情况下，传入的属性会被忽略。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
@@ -787,26 +739,21 @@ cfg_windows! {
             self
         }
 
-        /// Sets the `dwSecurityQosFlags` argument to the call to [`CreateFile2`] to
-        /// the specified value (or combines it with `custom_flags` and `attributes`
-        /// to set the `dwFlagsAndAttributes` for [`CreateFile`]).
+        /// 设置传给 [`CreateFile2`] 的 `dwSecurityQosFlags`；在使用 [`CreateFile`] 时，它会与
+        /// `custom_flags` 和 `attributes` 合并为 `dwFlagsAndAttributes`。
         ///
-        /// By default `security_qos_flags` is not set. It should be specified when
-        /// opening a named pipe, to control to which degree a server process can
-        /// act on behalf of a client process (security impersonation level).
+        /// 默认不会设置 `security_qos_flags`。打开命名管道时应显式指定它，用于控制服务端
+        /// 进程能够在多大程度上代表客户端进程操作（安全模拟级别）。
         ///
-        /// When `security_qos_flags` is not set, a malicious program can gain the
-        /// elevated privileges of a privileged Rust process when it allows opening
-        /// user-specified paths, by tricking it into opening a named pipe. So
-        /// arguably `security_qos_flags` should also be set when opening arbitrary
-        /// paths. However the bits can then conflict with other flags, specifically
-        /// `FILE_FLAG_OPEN_NO_RECALL`.
+        /// 如果没有设置 `security_qos_flags`，特权 Rust 进程在允许打开用户指定路径时，可能被
+        /// 恶意程序诱导去打开命名管道，从而让对方获得该进程的提升权限。因此，在打开任意路径
+        /// 时也可以考虑设置该标志；但这些位可能与其他标志冲突，特别是
+        /// `FILE_FLAG_OPEN_NO_RECALL`。
         ///
-        /// For information about possible values, see [Impersonation Levels] on the
-        /// Windows Dev Center site. The `SECURITY_SQOS_PRESENT` flag is set
-        /// automatically when using this method.
+        /// 可用取值参见 Windows Dev Center 上的 [Impersonation Levels]。使用该方法时会自动
+        /// 设置 `SECURITY_SQOS_PRESENT` 标志。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
@@ -818,7 +765,7 @@ cfg_windows! {
         ///     .write(true)
         ///     .create(true)
         ///
-        ///     // Sets the flag value to `SecurityIdentification`.
+        ///     // 将标志值设置为 `SecurityIdentification`。
         ///     .security_qos_flags(SECURITY_IDENTIFICATION)
         ///
         ///     .open(r"\\.\pipe\MyPipe").await?;
@@ -841,8 +788,8 @@ impl From<StdOpenOptions> for OpenOptions {
     fn from(options: StdOpenOptions) -> OpenOptions {
         OpenOptions {
             inner: Kind::Std(options),
-            // TODO: Add support for converting `StdOpenOptions` to `UringOpenOptions`
-            // if user enables `io-uring` cargo feature. It is blocked by:
+            // TODO：用户启用 `io-uring` cargo feature 时，支持从 `StdOpenOptions` 转换为
+            // `UringOpenOptions`。目前受以下问题阻塞：
             // * https://github.com/rust-lang/rust/issues/74943
             // * https://github.com/rust-lang/rust/issues/76801
         }

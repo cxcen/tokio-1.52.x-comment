@@ -22,7 +22,7 @@ macro_rules! reader {
                 src: R,
                 buf: [u8; $bytes],
                 read: u8,
-                // Make this future `!Unpin` for compatibility with async trait methods.
+                // 让该异步值保持 `!Unpin`，与异步特征方法生成的 `Future` 行为兼容。
                 #[pin]
                 _pin: PhantomPinned,
             }
@@ -80,13 +80,13 @@ macro_rules! reader {
 macro_rules! reader8 {
     ($name:ident, $ty:ty) => {
         pin_project! {
-            /// Future returned from `read_u8`
+            /// `read_u8` 返回的异步值。
             #[doc(hidden)]
             #[must_use = "futures do nothing unless you `.await` or poll them"]
             pub struct $name<R> {
                 #[pin]
                 reader: R,
-                // Make this future `!Unpin` for compatibility with async trait methods.
+                // 让该异步值保持 `!Unpin`，与异步特征方法生成的 `Future` 行为兼容。
                 #[pin]
                 _pin: PhantomPinned,
             }

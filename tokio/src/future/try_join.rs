@@ -41,13 +41,10 @@ pin_project! {
         F2: Future,
         F3: Future,
     {
-        /// 第一个分支；完成后输出保存在 `MaybeDone::Done` 中。
         #[pin]
         future1: MaybeDone<F1>,
-        /// 第二个分支；错误会让整个组合器提前返回。
         #[pin]
         future2: MaybeDone<F2>,
-        /// 第三个分支；只有三个分支都成功时才会取走输出。
         #[pin]
         future3: MaybeDone<F3>,
     }

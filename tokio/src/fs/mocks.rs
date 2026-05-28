@@ -1,4 +1,4 @@
-//! Mock version of std::fs::File;
+//! `std::fs::File` 的模拟实现。
 use mockall::mock;
 
 use crate::sync::oneshot;
@@ -19,11 +19,9 @@ mock! {
     #[derive(Debug)]
     pub File {
         pub fn create(pb: PathBuf) -> io::Result<Self>;
-        // These inner_ methods exist because std::fs::File has two
-        // implementations for each of these methods: one on "&mut self" and
-        // one on "&&self".  Defining both of those in terms of an inner_ method
-        // allows us to specify the expectation the same way, regardless of
-        // which method is used.
+        // 这些 `inner_` 方法用于统一模拟标准库文件的两套实现：一套接收 `&mut self`，
+        // 另一套接收 `&&self`。把两者都转发到 `inner_` 方法后，测试可以用同一种方式
+        // 设置期望值，而不必关心实际走到哪个 receiver 形式。
         pub fn inner_flush(&self) -> io::Result<()>;
         pub fn inner_read(&self, dst: &mut [u8]) -> io::Result<usize>;
         pub fn inner_seek(&self, pos: SeekFrom) -> io::Result<u64>;
@@ -58,12 +56,10 @@ mock! {
 
 impl Read for MockFile {
     fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
-        // Placate Miri.  Tokio will call this method with an uninitialized
-        // buffer, which is ok because std::io::Read::read implementations don't usually read
-        // from their input buffers.  But Mockall 0.12-0.13 will try to Debug::fmt the
-        // buffer, even if there is no failure, triggering an uninitialized data access alert from
-        // Miri.  Initialize the data here just to prevent those Miri alerts.
-        // This can be removed after upgrading to Mockall 0.14.
+        // 安抚 Miri：Tokio 会用未初始化缓冲区调用该方法，这对标准 `std::io::Read::read`
+        // 实现通常是安全的，因为它们不会读取输入缓冲区旧内容。但 Mockall 0.12-0.13 即使
+        // 没有失败也会尝试对缓冲区执行 `Debug::fmt`，从而触发 Miri 的未初始化数据访问告警。
+        // 这里先填零，等升级到 Mockall 0.14 后可以移除。
         dst.fill(0);
         self.inner_read(dst)
     }
@@ -71,12 +67,10 @@ impl Read for MockFile {
 
 impl Read for &'_ MockFile {
     fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
-        // Placate Miri.  Tokio will call this method with an uninitialized
-        // buffer, which is ok because std::io::Read::read implementations don't usually read
-        // from their input buffers.  But Mockall 0.12-0.13 will try to Debug::fmt the
-        // buffer, even if there is no failure, triggering an uninitialized data access alert from
-        // Miri.  Initialize the data here just to prevent those Miri alerts.
-        // This can be removed after upgrading to Mockall 0.14.
+        // 安抚 Miri：Tokio 会用未初始化缓冲区调用该方法，这对标准 `std::io::Read::read`
+        // 实现通常是安全的，因为它们不会读取输入缓冲区旧内容。但 Mockall 0.12-0.13 即使
+        // 没有失败也会尝试对缓冲区执行 `Debug::fmt`，从而触发 Miri 的未初始化数据访问告警。
+        // 这里先填零，等升级到 Mockall 0.14 后可以移除。
         dst.fill(0);
         self.inner_read(dst)
     }

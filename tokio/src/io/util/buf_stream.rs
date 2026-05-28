@@ -7,13 +7,11 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 pin_project! {
-    /// Wraps a type that is [`AsyncWrite`] and [`AsyncRead`], and buffers its input and output.
+    /// 包装同时实现 [`AsyncWrite`] 和 [`AsyncRead`] 的类型，并同时缓冲输入与输出。
     ///
-    /// It can be excessively inefficient to work directly with something that implements [`AsyncWrite`]
-    /// and [`AsyncRead`]. For example, every `write`, however small, has to traverse the syscall
-    /// interface, and similarly, every read has to do the same. The [`BufWriter`] and [`BufReader`]
-    /// types aid with these problems respectively, but do so in only one direction. `BufStream` wraps
-    /// one in the other so that both directions are buffered. See their documentation for details.
+    /// 直接对双向 I/O 对象执行小块读写可能效率很低：每次 `write` 和每次 `read`
+    /// 都可能进入系统调用路径。[`BufWriter`] 和 [`BufReader`] 分别缓解写方向和读方向
+    /// 的问题，而 `BufStream` 将两者组合起来，使两个方向都拥有缓冲。
     #[derive(Debug)]
     #[cfg_attr(docsrs, doc(cfg(feature = "io-util")))]
     pub struct BufStream<RW> {
@@ -23,19 +21,20 @@ pin_project! {
 }
 
 impl<RW: AsyncRead + AsyncWrite> BufStream<RW> {
-    /// Wraps a type in both [`BufWriter`] and [`BufReader`].
+    /// 同时用 [`BufWriter`] 和 [`BufReader`] 包装一个双向 I/O 对象。
     ///
-    /// See the documentation for those types and [`BufStream`] for details.
+    /// 默认使用两个包装器各自的默认缓冲区容量。具体缓冲语义见 [`BufReader`]、
+    /// [`BufWriter`] 和 [`BufStream`] 的文档。
     pub fn new(stream: RW) -> BufStream<RW> {
         BufStream {
             inner: BufReader::new(BufWriter::new(stream)),
         }
     }
 
-    /// Creates a `BufStream` with the specified [`BufReader`] capacity and [`BufWriter`]
-    /// capacity.
+    /// 使用指定的 [`BufReader`] 容量和 [`BufWriter`] 容量创建 `BufStream`。
     ///
-    /// See the documentation for those types and [`BufStream`] for details.
+    /// 读缓冲区和写缓冲区互不共享容量；读方向预读的数据和写方向尚未刷新的数据
+    /// 分别由内部两个包装器维护。
     pub fn with_capacity(
         reader_capacity: usize,
         writer_capacity: usize,
@@ -49,30 +48,30 @@ impl<RW: AsyncRead + AsyncWrite> BufStream<RW> {
         }
     }
 
-    /// Gets a reference to the underlying I/O object.
+    /// 获取底层 I/O 对象的共享引用。
     ///
-    /// It is inadvisable to directly read from the underlying I/O object.
+    /// 不建议直接读写底层对象，因为这会绕过 `BufStream` 已经预读或尚未刷新的缓冲区。
     pub fn get_ref(&self) -> &RW {
         self.inner.get_ref().get_ref()
     }
 
-    /// Gets a mutable reference to the underlying I/O object.
+    /// 获取底层 I/O 对象的可变引用。
     ///
-    /// It is inadvisable to directly read from the underlying I/O object.
+    /// 不建议直接读写底层对象，因为这会绕过 `BufStream` 已经预读或尚未刷新的缓冲区。
     pub fn get_mut(&mut self) -> &mut RW {
         self.inner.get_mut().get_mut()
     }
 
-    /// Gets a pinned mutable reference to the underlying I/O object.
+    /// 获取底层 I/O 对象的固定可变引用。
     ///
-    /// It is inadvisable to directly read from the underlying I/O object.
+    /// 不建议直接读写底层对象，因为这会绕过 `BufStream` 已经预读或尚未刷新的缓冲区。
     pub fn get_pin_mut(self: Pin<&mut Self>) -> Pin<&mut RW> {
         self.project().inner.get_pin_mut().get_pin_mut()
     }
 
-    /// Consumes this `BufStream`, returning the underlying I/O object.
+    /// 消费该 `BufStream`，返回底层 I/O 对象。
     ///
-    /// Note that any leftover data in the internal buffer is lost.
+    /// 注意：读缓冲区中尚未消费的数据和写缓冲区中尚未刷新的数据都会丢失。
     pub fn into_inner(self) -> RW {
         self.inner.into_inner().into_inner()
     }
@@ -86,7 +85,8 @@ impl<RW> From<BufReader<BufWriter<RW>>> for BufStream<RW> {
 
 impl<RW> From<BufWriter<BufReader<RW>>> for BufStream<RW> {
     fn from(b: BufWriter<BufReader<RW>>) -> Self {
-        // we need to "invert" the reader and writer
+        // 将 `BufWriter<BufReader<RW>>` 拆开并重组成内部统一使用的
+        // `BufReader<BufWriter<RW>>` 形状，同时保留两个方向各自的缓冲状态。
         let BufWriter {
             inner:
                 BufReader {
@@ -158,24 +158,19 @@ impl<RW: AsyncRead + AsyncWrite> AsyncRead for BufStream<RW> {
     }
 }
 
-/// Seek to an offset, in bytes, in the underlying stream.
+/// 在底层流中按字节偏移执行 seek。
 ///
-/// The position used for seeking with `SeekFrom::Current(_)` is the
-/// position the underlying stream would be at if the `BufStream` had no
-/// internal buffer.
+/// 使用 `SeekFrom::Current(_)` 时，当前位置按“没有 `BufStream` 内部读缓冲区时底层流
+/// 应处于的位置”计算。尚未刷新的写缓冲区会在 seek 前先写出。
 ///
-/// Seeking always discards the internal buffer, even if the seek position
-/// would otherwise fall within it. This guarantees that calling
-/// `.into_inner()` immediately after a seek yields the underlying reader
-/// at the same position.
+/// seek 总会丢弃读缓冲区，即使目标位置本来落在缓冲区内部。这样可以保证紧接着
+/// 调用 `.into_inner()` 时，返回的底层流位于与 `BufStream` 观察到的一致位置。
 ///
-/// See [`AsyncSeek`] for more details.
+/// 更多语义见 [`AsyncSeek`]。
 ///
-/// Note: In the edge case where you're seeking with `SeekFrom::Current(n)`
-/// where `n` minus the internal buffer length overflows an `i64`, two
-/// seeks will be performed instead of one. If the second seek returns
-/// `Err`, the underlying reader will be left at the same position it would
-/// have if you called `seek` with `SeekFrom::Current(0)`.
+/// 注意：当 `SeekFrom::Current(n)` 中的 `n` 减去内部读缓冲区剩余长度会让 `i64`
+/// 下溢时，实现会拆成两次 seek。若第二次 seek 返回错误，底层流会停留在
+/// 相当于调用 `SeekFrom::Current(0)` 后的位置。
 impl<RW: AsyncRead + AsyncWrite + AsyncSeek> AsyncSeek for BufStream<RW> {
     fn start_seek(self: Pin<&mut Self>, position: SeekFrom) -> io::Result<()> {
         self.project().inner.start_seek(position)
