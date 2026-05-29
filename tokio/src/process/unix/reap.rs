@@ -10,8 +10,11 @@ use std::process::ExitStatus;
 use std::task::Context;
 use std::task::Poll;
 
-/// Orchestrates between registering interest for receiving signals when a
-/// child process has exited, and attempting to poll for process completion.
+/// 协调 SIGCHLD readiness 注册与子进程退出状态轮询。
+///
+/// Unix 上无法把子进程本身直接注册到 epoll，因此普通 reaper 先订阅下一次 SIGCHLD，再调用
+/// `try_wait` 检查目标子进程是否退出。这个顺序避免“子进程在最后一次检查之后、下一次信号订阅之前退出”
+/// 导致 future 永久睡眠。
 #[derive(Debug)]
 pub(crate) struct Reaper<W, Q, S>
 where
@@ -67,37 +70,24 @@ where
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         loop {
-            // If the child hasn't exited yet, then it's our responsibility to
-            // ensure the current task gets notified when it might be able to
-            // make progress. We can use the delivery of a SIGCHLD signal as a
-            // sign that we can potentially make progress.
+            // 如果子进程尚未退出，本 future 必须保证当前任务在可能取得进展时被唤醒。SIGCHLD 的投递
+            // 表示“某个子进程可能已经变化”，因此可作为再次 `try_wait` 的触发信号。
             //
-            // However, we will register for a notification on the next signal
-            // BEFORE we poll the child. Otherwise it is possible that the child
-            // can exit and the signal can arrive after we last polled the child,
-            // but before we've registered for a notification on the next signal
-            // (this can cause a deadlock if there are no more spawned children
-            // which can generate a different signal for us). A side effect of
-            // pre-registering for signal notifications is that when the child
-            // exits, we will have already registered for an additional
-            // notification we don't need to consume. If another signal arrives,
-            // this future's task will be notified/woken up again. Since the
-            // futures model allows for spurious wake ups this extra wakeup
-            // should not cause significant issues with parent futures.
+            // 这里必须先订阅下一次信号，再轮询子进程。否则子进程可能在上一次轮询之后、下一次订阅之前
+            // 退出并投递 SIGCHLD；如果之后没有其它子进程再产生信号，当前 future 就可能永久睡眠。
+            // 预先订阅的副作用是，子进程退出时我们可能已经注册了一个不再需要消费的额外通知；若后续又有
+            // 信号到达，本任务可能被多唤醒一次。future 模型允许虚假唤醒，因此这不会破坏父 future 语义。
             let registered_interest = self.signal.poll_recv(cx).is_pending();
 
             if let Some(status) = self.inner_mut().try_wait()? {
                 return Poll::Ready(Ok(status));
             }
 
-            // If our attempt to poll for the next signal was not ready, then
-            // we've arranged for our task to get notified and we can bail out.
+            // 如果下一次信号尚未就绪，说明已经为当前任务安排了唤醒，可以返回 Pending。
             if registered_interest {
                 return Poll::Pending;
             } else {
-                // Otherwise, if the signal stream delivered a signal to us, we
-                // won't get notified at the next signal, so we'll loop and try
-                // again.
+                // 否则说明信号流刚刚交付了一个信号，这次不会再为下一次信号保留唤醒，需要循环后重新订阅。
                 continue;
             }
         }
@@ -220,20 +210,19 @@ mod test {
         let waker = futures::task::noop_waker();
         let mut context = Context::from_waker(&waker);
 
-        // Not yet exited, interest registered
+        // 尚未退出，已注册信号关注。
         assert!(grim.poll_unpin(&mut context).is_pending());
         assert_eq!(1, grim.signal.total_polls);
         assert_eq!(1, grim.total_waits);
         assert!(grim.orphan_queue.all_enqueued.borrow().is_empty());
 
-        // Not yet exited, couldn't register interest the first time
-        // but managed to register interest the second time around
+        // 尚未退出，第一次没能注册关注，但第二轮成功注册。
         assert!(grim.poll_unpin(&mut context).is_pending());
         assert_eq!(3, grim.signal.total_polls);
         assert_eq!(3, grim.total_waits);
         assert!(grim.orphan_queue.all_enqueued.borrow().is_empty());
 
-        // Exited
+        // 已退出。
         if let Poll::Ready(r) = grim.poll_unpin(&mut context) {
             assert!(r.is_ok());
             let exit_code = r.unwrap();

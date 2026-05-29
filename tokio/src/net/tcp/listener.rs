@@ -231,7 +231,7 @@ impl TcpListener {
     /// }
     /// ```
     ///
-    /// # Panics
+    /// # Panic
     ///
     /// 如果当前线程没有进入启用了 I/O 的 Tokio runtime，本函数会 panic。
     ///

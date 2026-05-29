@@ -28,15 +28,15 @@ struct Pidfd {
 
 impl Pidfd {
     fn open(pid: u32) -> Option<Pidfd> {
-        // Store false (0) to reduce executable size
+        // 使用 false (0) 作为“支持 pidfd”的默认值，避免额外初始化路径增加代码体积。
         static NO_PIDFD_SUPPORT: AtomicBool = AtomicBool::new(false);
 
         if NO_PIDFD_SUPPORT.load(Relaxed) {
             return None;
         }
 
-        // Safety: The following function calls invovkes syscall pidfd_open,
-        // which takes two parameter: pidfd_open(fd: c_int, flag: c_int)
+        // 安全性：这里直接调用 Linux `pidfd_open` syscall。传入的是子进程 pid 和
+        // `PIDFD_NONBLOCK` 标志；系统调用不会保存 Rust 引用，失败时返回 -1。
         let fd = unsafe { syscall(SYS_pidfd_open, pid, PIDFD_NONBLOCK) };
         if fd == -1 {
             let errno = io::Error::last_os_error().raw_os_error().unwrap();
@@ -47,7 +47,7 @@ impl Pidfd {
 
             None
         } else {
-            // Safety: pidfd_open returns -1 on error or a valid fd with ownership.
+            // 安全性：`pidfd_open` 失败时返回 -1；走到这里说明返回的是一个由调用方拥有的有效 fd。
             Some(Pidfd {
                 fd: unsafe { File::from_raw_fd(fd as i32) },
             })

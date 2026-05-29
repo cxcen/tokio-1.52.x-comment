@@ -1,7 +1,6 @@
-//! Unix specific network types.
-// This module does not currently provide any public API, but it was
-// unintentionally defined as a public module. Hide it from the documentation
-// instead of changing it to a private module to avoid breakage.
+//! Unix 平台专属网络类型。
+// 该模块目前没有需要直接展示的公共 API，但历史上曾被意外定义为 public 模块。
+// 为避免破坏兼容性，这里只从文档中隐藏它，而不是把模块改回私有。
 #[doc(hidden)]
 pub mod datagram;
 
@@ -26,14 +25,14 @@ pub use ucred::UCred;
 
 pub mod pipe;
 
-/// A type representing user ID.
+/// 表示用户 ID 的平台类型别名。
 #[allow(non_camel_case_types)]
 pub type uid_t = u32;
 
-/// A type representing group ID.
+/// 表示组 ID 的平台类型别名。
 #[allow(non_camel_case_types)]
 pub type gid_t = u32;
 
-/// A type representing process and process group IDs.
+/// 表示进程 ID 和进程组 ID 的平台类型别名。
 #[allow(non_camel_case_types)]
 pub type pid_t = i32;

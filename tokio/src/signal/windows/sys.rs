@@ -36,11 +36,10 @@ fn new(event_info: &EventInfo) -> io::Result<RxFuture> {
 }
 
 fn event_requires_infinite_sleep_in_handler(signum: u32) -> bool {
-    // Returning from the handler function of those events immediately terminates the process.
-    // So for async systems, the easiest solution is to simply never return from
-    // the handler function.
+    // 对这些事件从 handler 返回会立即终止进程。异步系统需要把清理机会交给已唤醒的任务，因此最简单的
+    // 策略是在成功通知监听器后让 handler 永不返回。
     //
-    // For more information, see:
+    // 详见：
     // https://learn.microsoft.com/en-us/windows/console/handlerroutine#remarks
     matches!(
         signum,
@@ -80,6 +79,8 @@ fn global_init() -> io::Result<()> {
     static INIT: OnceLock<Result<(), Option<i32>>> = OnceLock::new();
 
     INIT.get_or_init(|| {
+        // 安全性：传入的 `handler` 使用 Windows 要求的 `extern "system"` ABI，函数指针为静态函数，
+        // 不捕获 Rust 引用；第二个参数非零表示向当前进程注册该 handler。
         let rc = unsafe { console::SetConsoleCtrlHandler(Some(handler), 1) };
         if rc == 0 {
             Err(io::Error::last_os_error().raw_os_error())
@@ -96,22 +97,19 @@ fn global_init() -> io::Result<()> {
 }
 
 unsafe extern "system" fn handler(ty: u32) -> BOOL {
-    // Ignore unknown control signal types.
+    // 未知控制信号类型不是 Tokio 管理的事件，返回 0 让系统继续调用后续 handler。
     let Some(event_info) = registry().event_info(ty) else {
         return 0;
     };
 
-    // According to https://learn.microsoft.com/en-us/windows/console/handlerroutine
-    // the handler routine is always invoked in a new thread, thus we don't
-    // have the same restrictions as in Unix signal handlers, meaning we can
-    // go ahead and perform the broadcast here.
+    // Windows 文档说明控制台 handler 总是在新线程中调用，因此这里没有 Unix signal handler 那类
+    // async-signal-safety 限制，可以直接通过 watch channel 广播。
     match event_info.send(()) {
         Ok(_) if event_requires_infinite_sleep_in_handler(ty) => loop {
             std::thread::park();
         },
         Ok(_) => 1,
-        // No one is listening for this notification any more
-        // let the OS fire the next (possibly the default) handler.
+        // 没有监听器继续接收该通知时，返回 0 让 OS 继续调用下一个 handler，可能最终触发默认行为。
         Err(_) => 0,
     }
 }
@@ -125,10 +123,11 @@ mod tests {
 
     unsafe fn raise_event(signum: u32) {
         if event_requires_infinite_sleep_in_handler(signum) {
-            // Those events will enter an infinite loop in `handler`, so
-            // we need to run them on a separate thread
+            // 这些事件会让 `handler` 进入无限循环，因此测试中必须放到单独线程运行。
+            // 安全性：测试只传入 Windows 控制台事件常量，`handler` 的全局状态已通过监听器初始化。
             std::thread::spawn(move || unsafe { super::handler(signum) });
         } else {
+            // 安全性：测试只传入 Windows 控制台事件常量，`handler` 的全局状态已通过监听器初始化。
             unsafe { super::handler(signum) };
         }
     }
@@ -142,9 +141,9 @@ mod tests {
 
         assert_pending!(ctrl_c.poll());
 
-        // Windows doesn't have a good programmatic way of sending events
-        // like sending signals on Unix, so we'll stub out the actual OS
-        // integration and test that our handling works.
+        // Windows 没有像 Unix 发送信号那样方便的程序化事件发送方式，因此这里绕过真实 OS 集成，
+        // 直接测试 Tokio 事件处理逻辑。
+        // 安全性：`raise_event` 只在测试中模拟受支持的控制台事件。
         unsafe {
             raise_event(console::CTRL_C_EVENT);
         }
@@ -159,9 +158,9 @@ mod tests {
         rt.block_on(async {
             let mut ctrl_break = assert_ok!(crate::signal::windows::ctrl_break());
 
-            // Windows doesn't have a good programmatic way of sending events
-            // like sending signals on Unix, so we'll stub out the actual OS
-            // integration and test that our handling works.
+            // Windows 没有像 Unix 发送信号那样方便的程序化事件发送方式，因此这里绕过真实 OS 集成，
+            // 直接测试 Tokio 事件处理逻辑。
+            // 安全性：`raise_event` 只在测试中模拟受支持的控制台事件。
             unsafe {
                 raise_event(console::CTRL_BREAK_EVENT);
             }
@@ -177,9 +176,9 @@ mod tests {
         rt.block_on(async {
             let mut ctrl_close = assert_ok!(crate::signal::windows::ctrl_close());
 
-            // Windows doesn't have a good programmatic way of sending events
-            // like sending signals on Unix, so we'll stub out the actual OS
-            // integration and test that our handling works.
+            // Windows 没有像 Unix 发送信号那样方便的程序化事件发送方式，因此这里绕过真实 OS 集成，
+            // 直接测试 Tokio 事件处理逻辑。
+            // 安全性：`raise_event` 只在测试中模拟受支持的控制台事件。
             unsafe {
                 raise_event(console::CTRL_CLOSE_EVENT);
             }
@@ -195,9 +194,9 @@ mod tests {
         rt.block_on(async {
             let mut ctrl_shutdown = assert_ok!(crate::signal::windows::ctrl_shutdown());
 
-            // Windows doesn't have a good programmatic way of sending events
-            // like sending signals on Unix, so we'll stub out the actual OS
-            // integration and test that our handling works.
+            // Windows 没有像 Unix 发送信号那样方便的程序化事件发送方式，因此这里绕过真实 OS 集成，
+            // 直接测试 Tokio 事件处理逻辑。
+            // 安全性：`raise_event` 只在测试中模拟受支持的控制台事件。
             unsafe {
                 raise_event(console::CTRL_SHUTDOWN_EVENT);
             }
@@ -213,9 +212,9 @@ mod tests {
         rt.block_on(async {
             let mut ctrl_logoff = assert_ok!(crate::signal::windows::ctrl_logoff());
 
-            // Windows doesn't have a good programmatic way of sending events
-            // like sending signals on Unix, so we'll stub out the actual OS
-            // integration and test that our handling works.
+            // Windows 没有像 Unix 发送信号那样方便的程序化事件发送方式，因此这里绕过真实 OS 集成，
+            // 直接测试 Tokio 事件处理逻辑。
+            // 安全性：`raise_event` 只在测试中模拟受支持的控制台事件。
             unsafe {
                 raise_event(console::CTRL_LOGOFF_EVENT);
             }

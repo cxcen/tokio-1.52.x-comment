@@ -6,16 +6,16 @@ use std::ptr::{self, NonNull};
 use std::task::{Context, Poll};
 use std::{fmt, panic};
 
-/// A reusable `Pin<Box<dyn Future<Output = T> + Send>>`.
+/// 可复用的 `Pin<Box<dyn Future<Output = T> + Send>>`。
 ///
-/// This type lets you replace the future stored in the box without
-/// reallocating when the size and alignment permits this.
+/// `RxFuture` 会在每次信号通知后用新的 `Receiver::changed` future 替换旧 future。该类型在新旧
+/// future 的大小和对齐一致时复用原有分配，只重写对象内容和 vtable，从而减少信号流热路径上的分配。
 pub(crate) struct ReusableBoxFuture<T> {
     boxed: NonNull<dyn Future<Output = T> + Send>,
 }
 
 impl<T> ReusableBoxFuture<T> {
-    /// Create a new `ReusableBoxFuture<T>` containing the provided future.
+    /// 创建一个保存指定 future 的 `ReusableBoxFuture<T>`。
     pub(crate) fn new<F>(future: F) -> Self
     where
         F: Future<Output = T> + Send + 'static,
@@ -24,16 +24,15 @@ impl<T> ReusableBoxFuture<T> {
 
         let boxed = Box::into_raw(boxed);
 
-        // SAFETY: Box::into_raw does not return null pointers.
+        // 安全性：`Box::into_raw` 不会返回空指针，且分配的所有权转移给 `ReusableBoxFuture`。
         let boxed = unsafe { NonNull::new_unchecked(boxed) };
 
         Self { boxed }
     }
 
-    /// Replaces the future currently stored in this box.
+    /// 替换当前保存在 box 中的 future。
     ///
-    /// This reallocates if and only if the layout of the provided future is
-    /// different from the layout of the currently stored future.
+    /// 只有当新 future 的布局与当前 future 不同时才重新分配；布局一致时走 `try_set` 的原地替换路径。
     pub(crate) fn set<F>(&mut self, future: F)
     where
         F: Future<Output = T> + Send + 'static,
@@ -43,23 +42,22 @@ impl<T> ReusableBoxFuture<T> {
         }
     }
 
-    /// Replaces the future currently stored in this box.
+    /// 尝试替换当前保存在 box 中的 future。
     ///
-    /// This function never reallocates, but returns an error if the provided
-    /// future has a different size or alignment from the currently stored
-    /// future.
+    /// 该函数绝不重新分配。如果新 future 与当前 future 的大小或对齐不同，则把原 future 返回给调用者，
+    /// 由调用者决定是否走重新分配路径。
     pub(crate) fn try_set<F>(&mut self, future: F) -> Result<(), F>
     where
         F: Future<Output = T> + Send + 'static,
     {
-        // SAFETY: The pointer is not dangling.
+        // 安全性：`boxed` 始终来自 `Box::into_raw` 或后续同分配内的 vtable 更新，尚未释放。
         let self_layout = {
             let dyn_future: &(dyn Future<Output = T> + Send) = unsafe { self.boxed.as_ref() };
             Layout::for_value(dyn_future)
         };
 
         if Layout::new::<F>() == self_layout {
-            // SAFETY: We just checked that the layout of F is correct.
+            // 安全性：上面的布局比较保证 `F` 与当前 dyn future 的大小和对齐完全一致。
             unsafe {
                 self.set_same_layout(future);
             }
@@ -70,34 +68,34 @@ impl<T> ReusableBoxFuture<T> {
         }
     }
 
-    /// Sets the current future.
+    /// 在不重新分配的前提下替换当前 future。
     ///
-    /// # Safety
+    /// # 安全性
     ///
-    /// This function requires that the layout of the provided future is the
-    /// same as `self.layout`.
+    /// 调用者必须保证 `F` 的布局与当前 `boxed` 指向的动态 future 布局完全一致。否则下面的
+    /// `ptr::write` 会用错误类型覆盖同一分配，破坏分配布局和 vtable 的一致性。
     unsafe fn set_same_layout<F>(&mut self, future: F)
     where
         F: Future<Output = T> + Send + 'static,
     {
-        // Drop the existing future, catching any panics.
+        // 安全性：前置条件保证 `boxed` 指向一个有效的当前 future；这里先 drop 旧值并捕获析构 panic，
+        // 确保后续可以恢复 unwind。
         let result = panic::catch_unwind(AssertUnwindSafe(|| unsafe {
             ptr::drop_in_place(self.boxed.as_ptr());
         }));
 
-        // Overwrite the future behind the pointer. This is safe because the
-        // allocation was allocated with the same size and alignment as the type F.
+        // 使用新 future 覆盖原指针后的存储。由于布局一致，原分配仍适合存放 `F`。
         let self_ptr: *mut F = self.boxed.as_ptr() as *mut F;
-        // SAFETY: The pointer is valid and the layout is exactly same.
+        // 安全性：`self_ptr` 指向仍然有效的同一分配，并且上面的前置条件保证布局与 `F` 完全一致。
         unsafe {
             ptr::write(self_ptr, future);
         }
 
-        // Update the vtable of self.boxed. The pointer is not null because we
-        // just got it from self.boxed, which is not null.
+        // 安全性：更新 `self.boxed` 的 vtable，使 trait object 指向新 future 类型。数据指针来自非空的
+        // `self.boxed`，因此仍然非空。
         self.boxed = unsafe { NonNull::new_unchecked(self_ptr) };
 
-        // If the old future's destructor panicked, resume unwinding.
+        // 如果旧 future 析构时 panic，在对象已经恢复为可析构状态后继续 unwind。
         match result {
             Ok(()) => {}
             Err(payload) => {
@@ -106,14 +104,14 @@ impl<T> ReusableBoxFuture<T> {
         }
     }
 
-    /// Gets a pinned reference to the underlying future.
+    /// 获取底层 future 的 pinned 可变引用。
     pub(crate) fn get_pin(&mut self) -> Pin<&mut (dyn Future<Output = T> + Send)> {
-        // SAFETY: The user of this box cannot move the box, and we do not move it
-        // either.
+        // 安全性：调用者无法直接移动 `boxed` 中的 future；本类型只会在布局一致时原地覆盖，且不会在
+        // 返回的 pinned 引用存活期间移动该分配。
         unsafe { Pin::new_unchecked(self.boxed.as_mut()) }
     }
 
-    /// Polls the future stored inside this box.
+    /// 轮询当前保存在 box 内的 future。
     pub(crate) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<T> {
         self.get_pin().poll(cx)
     }
@@ -122,25 +120,26 @@ impl<T> ReusableBoxFuture<T> {
 impl<T> Future for ReusableBoxFuture<T> {
     type Output = T;
 
-    /// Polls the future stored inside this box.
+    /// 轮询当前保存在 box 内的 future。
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
         Pin::into_inner(self).get_pin().poll(cx)
     }
 }
 
-// The future stored inside ReusableBoxFuture<T> must be Send.
+// `ReusableBoxFuture<T>` 只允许存放 `Send` future，因此移动到其他线程不会降低底层 future 的安全性。
 unsafe impl<T> Send for ReusableBoxFuture<T> {}
 
-// The only method called on self.boxed is poll, which takes &mut self, so this
-// struct being Sync does not permit any invalid access to the Future, even if
-// the future is not Sync.
+// 对 `boxed` 的实际访问都需要 `&mut self` 并通过 `poll` 进行；即使结构体本身是 `Sync`，也不会允许
+// 多线程同时拿到同一个非 `Sync` future 的可变访问。
 unsafe impl<T> Sync for ReusableBoxFuture<T> {}
 
-// Just like a Pin<Box<dyn Future>> is always Unpin, so is this type.
+// 与 `Pin<Box<dyn Future>>` 类似，移动该包装器不会移动堆上保存的 future 本体。
 impl<T> Unpin for ReusableBoxFuture<T> {}
 
 impl<T> Drop for ReusableBoxFuture<T> {
     fn drop(&mut self) {
+        // 安全性：`boxed` 的所有权最初由 `Box::into_raw` 交给本类型；原地替换只更新同一分配中的
+        // 值和 vtable，因此 drop 时可以重新构造 `Box` 释放当前 future 及其分配。
         unsafe {
             drop(Box::from_raw(self.boxed.as_ptr()));
         }
@@ -165,7 +164,7 @@ mod test {
     #[test]
     fn test_different_futures() {
         let fut = async move { 10 };
-        // Not zero sized!
+        // 该 async block 不是零大小，便于测试同布局原地替换。
         assert_eq!(Layout::for_value(&fut).size(), 1);
 
         let mut b = ReusableBoxFuture::new(fut);
@@ -213,7 +212,7 @@ mod test {
     #[test]
     fn test_zero_sized() {
         let fut = ZeroSizedFuture {};
-        // Zero sized!
+        // 零大小 future 也要支持原地替换和重复 poll。
         assert_eq!(Layout::for_value(&fut).size(), 0);
 
         let mut b = ReusableBoxFuture::new(fut);

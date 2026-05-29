@@ -1,25 +1,15 @@
-//! Unix handling of child processes.
+//! Unix 子进程处理。
 //!
-//! Right now the only "fancy" thing about this is how we implement the
-//! `Future` implementation on `Child` to get the exit status. Unix offers
-//! no way to register a child with epoll, and the only real way to get a
-//! notification when a process exits is the SIGCHLD signal.
+//! 这里最特殊的是 `Child` 的 `Future` 实现如何获得退出状态。Unix 无法把子进程直接注册到 epoll，
+//! 获取进程退出通知的通用机制是 SIGCHLD。
 //!
-//! Signal handling in general is *super* hairy and complicated, and it's even
-//! more complicated here with the fact that signals are coalesced, so we may
-//! not get a SIGCHLD-per-child.
+//! signal 处理本身很复杂，SIGCHLD 还会被合并，因此不能假设每个子进程都会对应一个独立 SIGCHLD。
+//! 本模块的近似策略是：每次收到 SIGCHLD 后检查所有已由 Tokio 管理的子进程。普通路径通过
+//! `SignalKind::child()` 创建信号流；Linux + rt feature 下优先使用 pidfd reaper，避免全局
+//! SIGCHLD 扫描。
 //!
-//! Our best approximation here is to check *all spawned processes* for all
-//! SIGCHLD signals received. To do that we create a `Signal`, implemented in
-//! the `tokio-net` crate, which is a stream over signals being received.
-//!
-//! Later when we poll the process's exit status we simply check to see if a
-//! SIGCHLD has happened since we last checked, and while that returns "yes" we
-//! keep trying.
-//!
-//! Note that this means that this isn't really scalable, but then again
-//! processes in general aren't scalable (e.g. millions) so it shouldn't be that
-//! bad in theory...
+//! 轮询子进程退出状态时，会检查上次检查后是否发生过 SIGCHLD；只要有信号到达，就继续尝试
+//! `try_wait`。这不是面向海量进程的可扩展设计，但进程本身通常也不会扩展到百万量级，实际影响有限。
 
 pub(crate) mod orphan;
 use orphan::{OrphanQueue, OrphanQueueImpl, Wait};
@@ -186,13 +176,14 @@ impl Future for Child {
 
 #[derive(Debug)]
 pub(crate) struct Pipe {
-    // Actually a pipe is not a File. However, we are reusing `File` to get
-    // close on drop. This is a similar trick as `mio`.
+    // pipe 并不是普通 File，但这里复用 `File` 来获得 drop 时关闭 fd 的所有权语义；这与 mio 的做法类似。
     fd: File,
 }
 
 impl<T: IntoRawFd> From<T> for Pipe {
     fn from(fd: T) -> Self {
+        // 安全性：`into_raw_fd` 将 fd 的所有权转移给这里；`File::from_raw_fd` 接管该 fd，
+        // 并在 `Pipe` drop 时负责关闭它。
         let fd = unsafe { File::from_raw_fd(fd.into_raw_fd()) };
         Self { fd }
     }
@@ -226,6 +217,7 @@ impl AsRawFd for Pipe {
 
 impl AsFd for Pipe {
     fn as_fd(&self) -> BorrowedFd<'_> {
+        // 安全性：`Pipe` 持有底层 fd，返回的 `BorrowedFd` 生命周期受 `&self` 约束，不会越过所有者。
         unsafe { BorrowedFd::borrow_raw(self.as_raw_fd()) }
     }
 }
@@ -233,10 +225,8 @@ impl AsFd for Pipe {
 fn convert_to_blocking_file(io: ChildStdio) -> io::Result<File> {
     let mut fd = io.inner.into_inner()?.fd;
 
-    // Ensure that the fd to be inherited is set to *blocking* mode, as this
-    // is the default that virtually all programs expect to have. Those
-    // programs that know how to work with nonblocking stdio will know how to
-    // change it to nonblocking mode.
+    // 确保传给子进程继承的 fd 处于阻塞模式；这几乎是所有程序对 stdio 的默认预期。真正支持
+    // 非阻塞 stdio 的程序可以自行切换。
     set_nonblocking(&mut fd, false)?;
 
     Ok(fd)
@@ -294,6 +284,8 @@ impl AsRawFd for ChildStdio {
 
 impl AsFd for ChildStdio {
     fn as_fd(&self) -> BorrowedFd<'_> {
+        // 安全性：`ChildStdio` 持有底层 fd，返回的 `BorrowedFd` 生命周期受 `&self` 约束，
+        // 不会在异步 stdio 包装器释放后继续存活。
         unsafe { BorrowedFd::borrow_raw(self.as_raw_fd()) }
     }
 }
@@ -334,13 +326,14 @@ impl AsyncRead for ChildStdio {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        // Safety: pipes support reading into uninitialized memory
+        // 安全性：pipe 读操作会只写入缓冲区并报告初始化的字节数，支持读入未初始化内存。
         unsafe { self.inner.poll_read(cx, buf) }
     }
 }
 
 fn set_nonblocking<T: AsRawFd>(fd: &mut T, nonblocking: bool) -> io::Result<()> {
     unsafe {
+        // 安全性：`fcntl` 使用有效 fd 读取和设置文件状态标志，不保存 Rust 引用。
         let fd = fd.as_raw_fd();
         let previous = libc::fcntl(fd, libc::F_GETFL);
         if previous == -1 {
@@ -366,7 +359,7 @@ pub(super) fn stdio<T>(io: T) -> io::Result<ChildStdio>
 where
     T: IntoRawFd,
 {
-    // Set the fd to nonblocking before we pass it to the event loop
+    // 交给事件循环前先把 fd 设置为非阻塞模式。
     let mut pipe = Pipe::from(io);
     set_nonblocking(&mut pipe, true)?;
 

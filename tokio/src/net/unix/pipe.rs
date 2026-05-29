@@ -1,4 +1,4 @@
-//! Unix pipe types.
+//! Unix pipe 类型。
 
 use crate::io::interest::Interest;
 use crate::io::{AsyncRead, AsyncWrite, PollEvented, ReadBuf, Ready};
@@ -16,23 +16,21 @@ cfg_io_util! {
     use bytes::BufMut;
 }
 
-/// Creates a new anonymous Unix pipe.
+/// 创建新的匿名 Unix pipe。
 ///
-/// This function will open a new pipe and associate both pipe ends with the default
-/// event loop.
+/// 本函数会打开新的 pipe，并将两个 pipe 端点都关联到默认事件循环。
 ///
-/// If you need to create a pipe for communication with a spawned process, you can
-/// use [`Stdio::piped()`] instead.
+/// 如果需要创建用于和子进程通信的 pipe，可以改用 [`Stdio::piped()`]。
 ///
 /// [`Stdio::piped()`]: std::process::Stdio::piped
 ///
-/// # Errors
+/// # 错误
 ///
-/// If creating a pipe fails, this function will return with the related OS error.
+/// 如果创建 pipe 失败，本函数会返回对应的 OS 错误。
 ///
-/// # Examples
+/// # 示例
 ///
-/// Create a pipe and pass the writing end to a spawned process.
+/// 创建 pipe，并把写入端传给子进程。
 ///
 /// ```no_run
 /// use tokio::net::unix::pipe;
@@ -56,35 +54,30 @@ cfg_io_util! {
 /// # }
 /// ```
 ///
-/// # Panics
+/// # Panic
 ///
-/// This function panics if it is not called from within a runtime with
-/// IO enabled.
+/// 如果未在启用 I/O 的 runtime 中调用本函数，则会 panic。
 ///
-/// The runtime is usually set implicitly when this function is called
-/// from a future driven by a tokio runtime, otherwise runtime can be set
-/// explicitly with [`Runtime::enter`](crate::runtime::Runtime::enter) function.
+/// 从 Tokio runtime 驱动的 future 中调用本函数时，runtime 通常会被隐式设置；否则可以用
+/// [`Runtime::enter`](crate::runtime::Runtime::enter) 显式设置 runtime。
 pub fn pipe() -> io::Result<(Sender, Receiver)> {
     let (tx, rx) = mio_pipe::new()?;
     Ok((Sender::from_mio(tx)?, Receiver::from_mio(rx)?))
 }
 
-/// Options and flags which can be used to configure how a FIFO file is opened.
+/// 可用于配置 FIFO 文件打开方式的选项和标志。
 ///
-/// This builder allows configuring how to create a pipe end from a FIFO file.
-/// Generally speaking, when using `OpenOptions`, you'll first call [`new`],
-/// then chain calls to methods to set each option, then call either
-/// [`open_receiver`] or [`open_sender`], passing the path of the FIFO file you
-/// are trying to open. This will give you a [`io::Result`] with a pipe end
-/// inside that you can further operate on.
+/// 该构造器允许配置如何从 FIFO 文件创建 pipe 端点。通常使用 `OpenOptions` 时，先调用
+/// [`new`]，再链式调用方法设置各个选项，最后调用 [`open_receiver`] 或 [`open_sender`]，
+/// 并传入要打开的 FIFO 文件路径。返回的 [`io::Result`] 中包含可继续操作的 pipe 端点。
 ///
 /// [`new`]: OpenOptions::new
 /// [`open_receiver`]: OpenOptions::open_receiver
 /// [`open_sender`]: OpenOptions::open_sender
 ///
-/// # Examples
+/// # 示例
 ///
-/// Opening a pair of pipe ends from a FIFO file:
+/// 从 FIFO 文件打开一对 pipe 端点：
 ///
 /// ```no_run
 /// use tokio::net::unix::pipe;
@@ -99,14 +92,14 @@ pub fn pipe() -> io::Result<(Sender, Receiver)> {
 /// # }
 /// ```
 ///
-/// Opening a [`Sender`] on Linux when you are sure the file is a FIFO:
+/// 确认文件是 FIFO 时，在 Linux 上打开 [`Sender`]：
 ///
 /// ```ignore
 /// use tokio::net::unix::pipe;
 /// use nix::{unistd::mkfifo, sys::stat::Mode};
 /// # use std::error::Error;
 ///
-/// // Our program has exclusive access to this path.
+/// // 程序独占访问该路径。
 /// const FIFO_NAME: &str = "path/to/a/new/fifo";
 ///
 /// # async fn dox() -> Result<(), Box<dyn Error>> {
@@ -126,9 +119,9 @@ pub struct OpenOptions {
 }
 
 impl OpenOptions {
-    /// Creates a blank new set of options ready for configuration.
+    /// 创建一组空白的新选项，准备继续配置。
     ///
-    /// All options are initially set to `false`.
+    /// 所有选项初始都设置为 `false`。
     pub fn new() -> OpenOptions {
         OpenOptions {
             #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -137,15 +130,14 @@ impl OpenOptions {
         }
     }
 
-    /// Sets the option for read-write access.
+    /// 设置读写访问选项。
     ///
-    /// This option, when true, will indicate that a FIFO file will be opened
-    /// in read-write access mode. This operation is not defined by the POSIX
-    /// standard and is only guaranteed to work on Linux.
+    /// 当该选项为 true 时，表示 FIFO 文件会以读写访问模式打开。该操作未由 POSIX 标准定义，
+    /// 只保证在 Linux 上可用。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Opening a [`Sender`] even if there are no open reading ends:
+    /// 即使没有已打开的读取端，也打开 [`Sender`]：
     ///
     /// ```ignore
     /// use tokio::net::unix::pipe;
@@ -155,9 +147,8 @@ impl OpenOptions {
     ///     .open_sender("path/to/a/fifo");
     /// ```
     ///
-    /// Opening a resilient [`Receiver`] i.e. a reading pipe end which will not
-    /// fail with [`UnexpectedEof`] during reading if all writing ends of the
-    /// pipe close the FIFO file.
+    /// 打开具备韧性的 [`Receiver`]，也就是即使该 pipe 的所有写入端都关闭 FIFO 文件，读取时也不会因
+    /// [`UnexpectedEof`] 失败的读取端。
     ///
     /// [`UnexpectedEof`]: std::io::ErrorKind::UnexpectedEof
     ///
@@ -175,23 +166,22 @@ impl OpenOptions {
         self
     }
 
-    /// Sets the option to skip the check for FIFO file type.
+    /// 设置跳过 FIFO 文件类型检查的选项。
     ///
-    /// By default, [`open_receiver`] and [`open_sender`] functions will check
-    /// if the opened file is a FIFO file. Set this option to `true` if you are
-    /// sure the file is a FIFO file.
+    /// 默认情况下，[`open_receiver`] 和 [`open_sender`] 函数会检查打开的文件是否为 FIFO 文件。
+    /// 如果确定该文件是 FIFO 文件，可以把该选项设置为 `true`。
     ///
     /// [`open_receiver`]: OpenOptions::open_receiver
     /// [`open_sender`]: OpenOptions::open_sender
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::unix::pipe;
     /// use nix::{unistd::mkfifo, sys::stat::Mode};
     /// # use std::error::Error;
     ///
-    /// // Our program has exclusive access to this path.
+    /// // 程序独占访问该路径。
     /// const FIFO_NAME: &str = "path/to/a/new/fifo";
     ///
     /// # async fn dox() -> Result<(), Box<dyn Error>> {
@@ -207,51 +197,41 @@ impl OpenOptions {
         self
     }
 
-    /// Creates a [`Receiver`] from a FIFO file with the options specified by `self`.
+    /// 使用 `self` 指定的选项从 FIFO 文件创建 [`Receiver`]。
     ///
-    /// This function will open the FIFO file at the specified path, possibly
-    /// check if it is a pipe, and associate the pipe with the default event
-    /// loop for reading.
+    /// 本函数会打开指定路径处的 FIFO 文件，可能检查它是否为 pipe，并将该 pipe 关联到默认事件循环以便读取。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// If the file type check fails, this function will fail with `io::ErrorKind::InvalidInput`.
-    /// This function may also fail with other standard OS errors.
+    /// 如果文件类型检查失败，本函数会以 `io::ErrorKind::InvalidInput` 失败。本函数也可能因其它
+    /// 标准 OS 错误失败。
     ///
-    /// # Panics
+    /// # Panic
     ///
-    /// This function panics if it is not called from within a runtime with
-    /// IO enabled.
+    /// 如果未在启用 I/O 的 runtime 中调用本函数，则会 panic。
     ///
-    /// The runtime is usually set implicitly when this function is called
-    /// from a future driven by a tokio runtime, otherwise runtime can be set
-    /// explicitly with [`Runtime::enter`](crate::runtime::Runtime::enter) function.
+    /// 从 Tokio runtime 驱动的 future 中调用本函数时，runtime 通常会被隐式设置；否则可以用
+    /// [`Runtime::enter`](crate::runtime::Runtime::enter) 显式设置 runtime。
     pub fn open_receiver<P: AsRef<Path>>(&self, path: P) -> io::Result<Receiver> {
         let file = self.open(path.as_ref(), PipeEnd::Receiver)?;
         Receiver::from_file_unchecked(file)
     }
 
-    /// Creates a [`Sender`] from a FIFO file with the options specified by `self`.
+    /// 使用 `self` 指定的选项从 FIFO 文件创建 [`Sender`]。
     ///
-    /// This function will open the FIFO file at the specified path, possibly
-    /// check if it is a pipe, and associate the pipe with the default event
-    /// loop for writing.
+    /// 本函数会打开指定路径处的 FIFO 文件，可能检查它是否为 pipe，并将该 pipe 关联到默认事件循环以便写入。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// If the file type check fails, this function will fail with `io::ErrorKind::InvalidInput`.
-    /// If the file is not opened in read-write access mode and the file is not
-    /// currently open for reading, this function will fail with `ENXIO`.
-    /// This function may also fail with other standard OS errors.
+    /// 如果文件类型检查失败，本函数会以 `io::ErrorKind::InvalidInput` 失败。如果文件未以读写访问
+    /// 模式打开，且当前没有打开的读取端，本函数会以 `ENXIO` 失败。本函数也可能因其它标准 OS 错误失败。
     ///
-    /// # Panics
+    /// # Panic
     ///
-    /// This function panics if it is not called from within a runtime with
-    /// IO enabled.
+    /// 如果未在启用 I/O 的 runtime 中调用本函数，则会 panic。
     ///
-    /// The runtime is usually set implicitly when this function is called
-    /// from a future driven by a tokio runtime, otherwise runtime can be set
-    /// explicitly with [`Runtime::enter`](crate::runtime::Runtime::enter) function.
+    /// 从 Tokio runtime 驱动的 future 中调用本函数时，runtime 通常会被隐式设置；否则可以用
+    /// [`Runtime::enter`](crate::runtime::Runtime::enter) 显式设置 runtime。
     pub fn open_sender<P: AsRef<Path>>(&self, path: P) -> io::Result<Sender> {
         let file = self.open(path.as_ref(), PipeEnd::Sender)?;
         Sender::from_file_unchecked(file)
@@ -291,21 +271,19 @@ enum PipeEnd {
     Receiver,
 }
 
-/// Writing end of a Unix pipe.
+/// Unix pipe 的写入端。
 ///
-/// It can be constructed from a FIFO file with [`OpenOptions::open_sender`].
+/// 可以使用 [`OpenOptions::open_sender`] 从 FIFO 文件构造。
 ///
-/// Opening a named pipe for writing involves a few steps.
-/// Call to [`OpenOptions::open_sender`] might fail with an error indicating
-/// different things:
+/// 打开命名 pipe 进行写入涉及几个步骤。调用 [`OpenOptions::open_sender`] 可能失败，不同错误
+/// 表示不同情况：
 ///
-/// * [`io::ErrorKind::NotFound`] - There is no file at the specified path.
-/// * [`io::ErrorKind::InvalidInput`] - The file exists, but it is not a FIFO.
-/// * [`ENXIO`] - The file is a FIFO, but no process has it open for reading.
-///   Sleep for a while and try again.
-/// * Other OS errors not specific to opening FIFO files.
+/// * [`io::ErrorKind::NotFound`] - 指定路径处没有文件。
+/// * [`io::ErrorKind::InvalidInput`] - 文件存在，但不是 FIFO。
+/// * [`ENXIO`] - 文件是 FIFO，但没有进程将其打开用于读取。可以等待一会儿再重试。
+/// * 其它不特定于打开 FIFO 文件的 OS 错误。
 ///
-/// Opening a `Sender` from a FIFO file should look like this:
+/// 从 FIFO 文件打开 `Sender` 通常如下：
 ///
 /// ```no_run
 /// use tokio::net::unix::pipe;
@@ -314,7 +292,7 @@ enum PipeEnd {
 /// const FIFO_NAME: &str = "path/to/a/fifo";
 ///
 /// # async fn dox() -> Result<(), Box<dyn std::error::Error>> {
-/// // Wait for a reader to open the file.
+/// // 等待读取者打开文件。
 /// let tx = loop {
 ///     match pipe::OpenOptions::new().open_sender(FIFO_NAME) {
 ///         Ok(tx) => break tx,
@@ -328,20 +306,15 @@ enum PipeEnd {
 /// # }
 /// ```
 ///
-/// On Linux, it is possible to create a `Sender` without waiting in a sleeping
-/// loop. This is done by opening a named pipe in read-write access mode with
-/// `OpenOptions::read_write`. This way, a `Sender` can at the same time hold
-/// both a writing end and a reading end, and the latter allows to open a FIFO
-/// without [`ENXIO`] error since the pipe is open for reading as well.
+/// 在 Linux 上，可以不用休眠循环等待就创建 `Sender`。做法是使用 `OpenOptions::read_write`
+/// 以读写访问模式打开命名 pipe。这样，`Sender` 可以同时持有写入端和读取端；由于该 pipe
+/// 同时也处于读取打开状态，后者允许在没有 [`ENXIO`] 错误的情况下打开 FIFO。
 ///
-/// `Sender` cannot be used to read from a pipe, so in practice the read access
-/// is only used when a FIFO is opened. However, using a `Sender` in read-write
-/// mode **may lead to lost data**, because written data will be dropped by the
-/// system as soon as all pipe ends are closed. To avoid lost data you have to
-/// make sure that a reading end has been opened before dropping a `Sender`.
+/// `Sender` 不能用于从 pipe 读取，因此实践中读访问只在打开 FIFO 时使用。不过，以读写模式使用
+/// `Sender` **可能导致数据丢失**，因为所有 pipe 端点关闭后，系统会丢弃已写入的数据。为避免
+/// 数据丢失，必须确保在丢弃 `Sender` 之前已经打开读取端。
 ///
-/// Note that using read-write access mode with FIFO files is not defined by
-/// the POSIX standard and it is only guaranteed to work on Linux.
+/// 注意，对 FIFO 文件使用读写访问模式并未由 POSIX 标准定义，只保证在 Linux 上可用。
 ///
 /// ```ignore
 /// use tokio::io::AsyncWriteExt;
@@ -354,7 +327,7 @@ enum PipeEnd {
 ///     .read_write(true)
 ///     .open_sender(FIFO_NAME)?;
 ///
-/// // Asynchronously write to the pipe before a reader.
+/// // 在读取者出现之前异步写入 pipe。
 /// tx.write_all(b"hello world").await?;
 /// # Ok(())
 /// # }
@@ -372,50 +345,42 @@ impl Sender {
         Ok(Sender { io })
     }
 
-    /// Creates a new `Sender` from a [`File`].
+    /// 从 [`File`] 创建新的 `Sender`。
     ///
-    /// This function is intended to construct a pipe from a [`File`] representing
-    /// a special FIFO file. It will check if the file is a pipe and has write access,
-    /// set it in non-blocking mode and perform the conversion.
+    /// 本函数用于从表示特殊 FIFO 文件的 [`File`] 构造 pipe。它会检查文件是否为 pipe、是否拥有写访问权限，
+    /// 将其设置为非阻塞模式，并执行转换。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// Fails with `io::ErrorKind::InvalidInput` if the file is not a pipe or it
-    /// does not have write access. Also fails with any standard OS error if it occurs.
+    /// 如果文件不是 pipe 或没有写访问权限，则以 `io::ErrorKind::InvalidInput` 失败。也可能因任何
+    /// 标准 OS 错误失败。
     ///
-    /// # Panics
+    /// # Panic
     ///
-    /// This function panics if it is not called from within a runtime with
-    /// IO enabled.
+    /// 如果未在启用 I/O 的 runtime 中调用本函数，则会 panic。
     ///
-    /// The runtime is usually set implicitly when this function is called
-    /// from a future driven by a tokio runtime, otherwise runtime can be set
-    /// explicitly with [`Runtime::enter`](crate::runtime::Runtime::enter) function.
+    /// 从 Tokio runtime 驱动的 future 中调用本函数时，runtime 通常会被隐式设置；否则可以用
+    /// [`Runtime::enter`](crate::runtime::Runtime::enter) 显式设置 runtime。
     pub fn from_file(file: File) -> io::Result<Sender> {
         Sender::from_owned_fd(file.into())
     }
 
-    /// Creates a new `Sender` from an [`OwnedFd`].
+    /// 从 [`OwnedFd`] 创建新的 `Sender`。
     ///
-    /// This function is intended to construct a pipe from an [`OwnedFd`] representing
-    /// an anonymous pipe or a special FIFO file. It will check if the file descriptor
-    /// is a pipe and has write access, set it in non-blocking mode and perform the
-    /// conversion.
+    /// 本函数用于从表示匿名 pipe 或特殊 FIFO 文件的 [`OwnedFd`] 构造 pipe。它会检查文件描述符是否为
+    /// pipe、是否拥有写访问权限，将其设置为非阻塞模式，并执行转换。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// Fails with `io::ErrorKind::InvalidInput` if the file descriptor is not a pipe
-    /// or it does not have write access. Also fails with any standard OS error if it
-    /// occurs.
+    /// 如果文件描述符不是 pipe 或没有写访问权限，则以 `io::ErrorKind::InvalidInput` 失败。也可能因
+    /// 任何标准 OS 错误失败。
     ///
-    /// # Panics
+    /// # Panic
     ///
-    /// This function panics if it is not called from within a runtime with
-    /// IO enabled.
+    /// 如果未在启用 I/O 的 runtime 中调用本函数，则会 panic。
     ///
-    /// The runtime is usually set implicitly when this function is called
-    /// from a future driven by a tokio runtime, otherwise runtime can be set
-    /// explicitly with [`Runtime::enter`](crate::runtime::Runtime::enter) function.
+    /// 从 Tokio runtime 驱动的 future 中调用本函数时，runtime 通常会被隐式设置；否则可以用
+    /// [`Runtime::enter`](crate::runtime::Runtime::enter) 显式设置 runtime。
     pub fn from_owned_fd(owned_fd: OwnedFd) -> io::Result<Sender> {
         if !is_pipe(owned_fd.as_fd())? {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a pipe"));
@@ -433,14 +398,12 @@ impl Sender {
         }
     }
 
-    /// Creates a new `Sender` from a [`File`] without checking pipe properties.
+    /// 从 [`File`] 创建新的 `Sender`，不检查 pipe 属性。
     ///
-    /// This function is intended to construct a pipe from a File representing
-    /// a special FIFO file. The conversion assumes nothing about the underlying
-    /// file; it is left up to the user to make sure it is opened with write access,
-    /// represents a pipe and is set in non-blocking mode.
+    /// 本函数用于从表示特殊 FIFO 文件的 File 构造 pipe。该转换不对底层文件作任何假设；调用方需要确保
+    /// 它以写访问权限打开、表示 pipe，并且已设置为非阻塞模式。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::unix::pipe;
@@ -463,72 +426,60 @@ impl Sender {
     /// # }
     /// ```
     ///
-    /// # Panics
+    /// # Panic
     ///
-    /// This function panics if it is not called from within a runtime with
-    /// IO enabled.
+    /// 如果未在启用 I/O 的 runtime 中调用本函数，则会 panic。
     ///
-    /// The runtime is usually set implicitly when this function is called
-    /// from a future driven by a tokio runtime, otherwise runtime can be set
-    /// explicitly with [`Runtime::enter`](crate::runtime::Runtime::enter) function.
+    /// 从 Tokio runtime 驱动的 future 中调用本函数时，runtime 通常会被隐式设置；否则可以用
+    /// [`Runtime::enter`](crate::runtime::Runtime::enter) 显式设置 runtime。
     pub fn from_file_unchecked(file: File) -> io::Result<Sender> {
         Sender::from_owned_fd_unchecked(file.into())
     }
 
-    /// Creates a new `Sender` from an [`OwnedFd`] without checking pipe properties.
+    /// 从 [`OwnedFd`] 创建新的 `Sender`，不检查 pipe 属性。
     ///
-    /// This function is intended to construct a pipe from an [`OwnedFd`] representing
-    /// an anonymous pipe or a special FIFO file. The conversion assumes nothing about
-    /// the underlying pipe; it is left up to the user to make sure that the file
-    /// descriptor represents the writing end of a pipe and the pipe is set in
-    /// non-blocking mode.
+    /// 本函数用于从表示匿名 pipe 或特殊 FIFO 文件的 [`OwnedFd`] 构造 pipe。该转换不对底层 pipe
+    /// 作任何假设；调用方需要确保该文件描述符表示 pipe 的写入端，并且 pipe 已设置为非阻塞模式。
     ///
-    /// # Panics
+    /// # Panic
     ///
-    /// This function panics if it is not called from within a runtime with
-    /// IO enabled.
+    /// 如果未在启用 I/O 的 runtime 中调用本函数，则会 panic。
     ///
-    /// The runtime is usually set implicitly when this function is called
-    /// from a future driven by a tokio runtime, otherwise runtime can be set
-    /// explicitly with [`Runtime::enter`](crate::runtime::Runtime::enter) function.
+    /// 从 Tokio runtime 驱动的 future 中调用本函数时，runtime 通常会被隐式设置；否则可以用
+    /// [`Runtime::enter`](crate::runtime::Runtime::enter) 显式设置 runtime。
     pub fn from_owned_fd_unchecked(owned_fd: OwnedFd) -> io::Result<Sender> {
-        // Safety: OwnedFd represents a valid, open file descriptor.
+        // 安全性：OwnedFd 表示有效且已打开的文件描述符。
         let mio_tx = unsafe { mio_pipe::Sender::from_raw_fd(owned_fd.into_raw_fd()) };
         Sender::from_mio(mio_tx)
     }
 
-    /// Waits for any of the requested ready states.
+    /// 等待任意请求的 readiness 状态。
     ///
-    /// This function can be used instead of [`writable()`] to check the returned
-    /// ready set for [`Ready::WRITABLE`] and [`Ready::WRITE_CLOSED`] events.
+    /// 本函数可代替 [`writable()`] 使用，以便检查返回 ready 集合中的 [`Ready::WRITABLE`] 和
+    /// [`Ready::WRITE_CLOSED`] 事件。
     ///
-    /// The function may complete without the pipe being ready. This is a
-    /// false-positive and attempting an operation will return with
-    /// `io::ErrorKind::WouldBlock`. The function can also return with an empty
-    /// [`Ready`] set, so you should always check the returned value and possibly
-    /// wait again if the requested states are not set.
+    /// 本函数可能在 pipe 尚未就绪时完成。这是假阳性，尝试操作会返回
+    /// `io::ErrorKind::WouldBlock`。本函数也可能返回空的 [`Ready`] 集合，因此调用方应始终检查
+    /// 返回值；如果请求的状态没有设置，可能需要再次等待。
     ///
     /// [`writable()`]: Self::writable
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. Once a readiness event occurs, the method
-    /// will continue to return immediately until the readiness event is
-    /// consumed by an attempt to write that fails with `WouldBlock` or
-    /// `Poll::Pending`.
+    /// 本方法是取消安全的。一旦可写事件被缓存，在一次写入尝试因 `WouldBlock`
+    /// 或 `Poll::Pending` 清除该事件之前，后续调用都会立即返回。
     pub async fn ready(&self, interest: Interest) -> io::Result<Ready> {
         let event = self.io.registration().readiness(interest).await?;
         Ok(event.ready)
     }
 
-    /// Waits for the pipe to become writable.
+    /// 等待 pipe 变为可写。
     ///
-    /// This function is equivalent to `ready(Interest::WRITABLE)` and is usually
-    /// paired with [`try_write()`].
+    /// 本函数等价于 `ready(Interest::WRITABLE)`，通常与 [`try_write()`] 搭配使用。
     ///
     /// [`try_write()`]: Self::try_write
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::unix::pipe;
@@ -536,15 +487,14 @@ impl Sender {
     ///
     /// #[tokio::main]
     /// async fn main() -> io::Result<()> {
-    ///     // Open a writing end of a fifo
+    ///     // 打开 FIFO 的写入端
     ///     let tx = pipe::OpenOptions::new().open_sender("path/to/a/fifo")?;
     ///
     ///     loop {
-    ///         // Wait for the pipe to be writable
+    ///         // 等待 pipe 变为可写
     ///         tx.writable().await?;
     ///
-    ///         // Try to write data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试写入数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match tx.try_write(b"hello world") {
     ///             Ok(n) => {
     ///                 break;
@@ -566,66 +516,56 @@ impl Sender {
         Ok(())
     }
 
-    /// Polls for write readiness.
+    /// 轮询写入 readiness。
     ///
-    /// If the pipe is not currently ready for writing, this method will
-    /// store a clone of the `Waker` from the provided `Context`. When the pipe
-    /// becomes ready for writing, `Waker::wake` will be called on the waker.
+    /// 如果 pipe 当前尚不可写，本方法会保存所提供 `Context` 中 `Waker` 的克隆。pipe 变为可写时，
+    /// 会在该 waker 上调用 `Waker::wake`。
     ///
-    /// Note that on multiple calls to `poll_write_ready` or `poll_write`, only
-    /// the `Waker` from the `Context` passed to the most recent call is
-    /// scheduled to receive a wakeup.
+    /// 多次调用 `poll_write_ready` 或 `poll_write` 时，只有最近一次调用传入的 `Context` 中的
+    /// `Waker` 会被安排唤醒。
     ///
-    /// This function is intended for cases where creating and pinning a future
-    /// via [`writable`] is not feasible. Where possible, using [`writable`] is
-    /// preferred, as this supports polling from multiple tasks at once.
+    /// 本函数适用于无法通过 [`writable`] 创建并固定 future 的场景。只要可行，应优先使用
+    /// [`writable`]，因为它支持同时从多个任务轮询。
     ///
     /// [`writable`]: Self::writable
     ///
-    /// # Return value
+    /// # 返回值
     ///
-    /// The function returns:
+    /// 本函数返回：
     ///
-    /// * `Poll::Pending` if the pipe is not ready for writing.
-    /// * `Poll::Ready(Ok(()))` if the pipe is ready for writing.
-    /// * `Poll::Ready(Err(e))` if an error is encountered.
+    /// * pipe 尚不可写时返回 `Poll::Pending`。
+    /// * pipe 可写时返回 `Poll::Ready(Ok(()))`。
+    /// * 遇到错误时返回 `Poll::Ready(Err(e))`。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This function may encounter any standard I/O error except `WouldBlock`.
+    /// 本函数可能遇到除 `WouldBlock` 之外的任何标准 I/O 错误。
     pub fn poll_write_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.io.registration().poll_write_ready(cx).map_ok(|_| ())
     }
 
-    /// Tries to write a buffer to the pipe, returning how many bytes were
-    /// written.
+    /// 尝试向 pipe 写入一个缓冲区，并返回写入字节数。
     ///
-    /// The function will attempt to write the entire contents of `buf`, but
-    /// only part of the buffer may be written. If the length of `buf` is not
-    /// greater than `PIPE_BUF` (an OS constant, 4096 under Linux), then the
-    /// write is guaranteed to be atomic, i.e. either the entire content of
-    /// `buf` will be written or this method will fail with `WouldBlock`. There
-    /// is no such guarantee if `buf` is larger than `PIPE_BUF`.
+    /// 本函数会尝试写入 `buf` 的全部内容，但可能只写入缓冲区的一部分。如果 `buf` 的长度不大于
+    /// `PIPE_BUF`（OS 常量，Linux 下为 4096），则写入保证是原子的，也就是要么写入 `buf`
+    /// 的全部内容，要么本方法以 `WouldBlock` 失败。如果 `buf` 大于 `PIPE_BUF`，则没有这种保证。
     ///
-    /// This function is usually paired with [`writable`].
+    /// 本函数通常与 [`writable`] 搭配使用。
     ///
     /// [`writable`]: Self::writable
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully written, `Ok(n)` is returned, where `n` is the
-    /// number of bytes written. If the pipe is not ready to write data,
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 如果成功写入数据，返回 `Ok(n)`，其中 `n` 是写入的字节数。如果 pipe 尚未准备好写入数据，
+    /// 返回 `Err(io::ErrorKind::WouldBlock)`。
     ///
-    /// # Notes
+    /// # 注意
     ///
-    /// To avoid unnecessary syscalls, this will only attempt the write
-    /// operation if the OS has informed Tokio that this pipe has become
-    /// writable. Because of this, `try_write()` may fail with a
-    /// [`WouldBlock`] error if Tokio has not yet heard from the OS that
-    /// this pipe has become writable.
+    /// 为避免不必要的系统调用，只有当 OS 已通知 Tokio 该 pipe 变为可写时，本方法才会尝试写入操作。
+    /// 因此，如果 Tokio 尚未从 OS 收到该 pipe 已变为可写的通知，`try_write()` 可能以 [`WouldBlock`]
+    /// 错误失败。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::unix::pipe;
@@ -633,15 +573,14 @@ impl Sender {
     ///
     /// #[tokio::main]
     /// async fn main() -> io::Result<()> {
-    ///     // Open a writing end of a fifo
+    ///     // 打开 FIFO 的写入端
     ///     let tx = pipe::OpenOptions::new().open_sender("path/to/a/fifo")?;
     ///
     ///     loop {
-    ///         // Wait for the pipe to be writable
+    ///         // 等待 pipe 变为可写
     ///         tx.writable().await?;
     ///
-    ///         // Try to write data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试写入数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match tx.try_write(b"hello world") {
     ///             Ok(n) => {
     ///                 break;
@@ -666,40 +605,32 @@ impl Sender {
             .try_io(Interest::WRITABLE, || (&*self.io).write(buf))
     }
 
-    /// Tries to write several buffers to the pipe, returning how many bytes
-    /// were written.
+    /// 尝试向 pipe 写入多个缓冲区，并返回写入字节数。
     ///
-    /// Data is written from each buffer in order, with the final buffer read
-    /// from possible being only partially consumed. This method behaves
-    /// equivalently to a single call to [`try_write()`] with concatenated
-    /// buffers.
+    /// 数据会按顺序从每个缓冲区写入，最后读取的缓冲区可能只被部分消耗。本方法的行为等价于把缓冲区拼接后
+    /// 单次调用 [`try_write()`]。
     ///
-    /// If the total length of buffers is not greater than `PIPE_BUF` (an OS
-    /// constant, 4096 under Linux), then the write is guaranteed to be atomic,
-    /// i.e. either the entire contents of buffers will be written or this
-    /// method will fail with `WouldBlock`. There is no such guarantee if the
-    /// total length of buffers is greater than `PIPE_BUF`.
+    /// 如果缓冲区总长度不大于 `PIPE_BUF`（OS 常量，Linux 下为 4096），则写入保证是原子的，也就是
+    /// 要么写入所有缓冲区的全部内容，要么本方法以 `WouldBlock` 失败。如果缓冲区总长度大于
+    /// `PIPE_BUF`，则没有这种保证。
     ///
-    /// This function is usually paired with [`writable`].
+    /// 本函数通常与 [`writable`] 搭配使用。
     ///
     /// [`try_write()`]: Self::try_write()
     /// [`writable`]: Self::writable
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully written, `Ok(n)` is returned, where `n` is the
-    /// number of bytes written. If the pipe is not ready to write data,
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 如果成功写入数据，返回 `Ok(n)`，其中 `n` 是写入的字节数。如果 pipe 尚未准备好写入数据，
+    /// 返回 `Err(io::ErrorKind::WouldBlock)`。
     ///
-    /// # Notes
+    /// # 注意
     ///
-    /// To avoid unnecessary syscalls, this will only attempt the write
-    /// operation if the OS has informed Tokio that this pipe has become
-    /// writable. Because of this, `try_write_vectored()` may fail with a
-    /// [`WouldBlock`] error if Tokio has not yet heard from the OS that
-    /// this pipe has become writable.
+    /// 为避免不必要的系统调用，只有当 OS 已通知 Tokio 该 pipe 变为可写时，本方法才会尝试写入操作。
+    /// 因此，如果 Tokio 尚未从 OS 收到该 pipe 已变为可写的通知，`try_write_vectored()` 可能以
+    /// [`WouldBlock`] 错误失败。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::unix::pipe;
@@ -707,17 +638,16 @@ impl Sender {
     ///
     /// #[tokio::main]
     /// async fn main() -> io::Result<()> {
-    ///     // Open a writing end of a fifo
+    ///     // 打开 FIFO 的写入端
     ///     let tx = pipe::OpenOptions::new().open_sender("path/to/a/fifo")?;
     ///
     ///     let bufs = [io::IoSlice::new(b"hello "), io::IoSlice::new(b"world")];
     ///
     ///     loop {
-    ///         // Wait for the pipe to be writable
+    ///         // 等待 pipe 变为可写
     ///         tx.writable().await?;
     ///
-    ///         // Try to write data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试写入数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match tx.try_write_vectored(&bufs) {
     ///             Ok(n) => {
     ///                 break;
@@ -742,29 +672,21 @@ impl Sender {
             .try_io(Interest::WRITABLE, || (&*self.io).write_vectored(buf))
     }
 
-    /// Tries to write from the socket using a user-provided IO operation.
+    /// 使用调用方提供的 I/O 操作尝试向 pipe 写入。
     ///
-    /// If the socket is ready, the provided closure is called. The closure
-    /// should attempt to perform IO operation on the socket by manually
-    /// calling the appropriate syscall. If the operation fails because the
-    /// socket is not actually ready, then the closure should return a
-    /// `WouldBlock` error and the readiness flag is cleared. The return value
-    /// of the closure is then returned by `try_io`.
+    /// 如果 pipe 已就绪，传入的闭包会被调用。闭包应手动执行相应的系统调用。如果操作因为 pipe
+    /// 实际并未就绪而失败，闭包应返回 `WouldBlock`；Tokio 随后会清除 readiness 标志。
+    /// 闭包的返回值会作为 `try_io` 的返回值。
     ///
-    /// If the socket is not ready, then the closure is not called
-    /// and a `WouldBlock` error is returned.
+    /// 如果 pipe 未就绪，闭包不会被调用，并直接返回 `WouldBlock`。
     ///
-    /// The closure should only return a `WouldBlock` error if it has performed
-    /// an IO operation on the socket that failed due to the socket not being
-    /// ready. Returning a `WouldBlock` error in any other situation will
-    /// incorrectly clear the readiness flag, which can cause the socket to
-    /// behave incorrectly.
+    /// 闭包只有在已经执行 I/O 操作且该操作因 pipe 未就绪失败时，才应返回 `WouldBlock`。
+    /// 在其它情况下返回 `WouldBlock` 会错误清除 readiness 标志，导致 pipe 行为异常。
     ///
-    /// The closure should not perform the IO operation using any of the methods
-    /// defined on the Tokio `pipe::Sender` type, as this will mess with the
-    /// readiness flag and can cause the socket to behave incorrectly.
+    /// 闭包不应调用 Tokio `pipe::Sender` 上定义的 I/O 方法来执行操作，因为这些方法也会操作
+    /// readiness 标志，可能与外层 `try_io` 互相干扰。
     ///
-    /// Usually, [`writable()`] or [`ready()`] is used with this function.
+    /// 通常会先通过 [`writable()`] 或 [`ready()`] 等待 readiness，再使用本函数。
     ///
     /// [`writable()`]: Self::writable()
     /// [`ready()`]: Self::ready()
@@ -774,26 +696,22 @@ impl Sender {
             .try_io(Interest::WRITABLE, || self.io.try_io(f))
     }
 
-    /// Converts the pipe into an [`OwnedFd`] in blocking mode.
+    /// 将 pipe 转换为阻塞模式的 [`OwnedFd`]。
     ///
-    /// This function will deregister this pipe end from the event loop, set
-    /// it in blocking mode and perform the conversion.
+    /// 本函数会将该 pipe 端点从事件循环中注销，把它设置为阻塞模式，并执行转换。
     pub fn into_blocking_fd(self) -> io::Result<OwnedFd> {
         let fd = self.into_nonblocking_fd()?;
         set_blocking(&fd)?;
         Ok(fd)
     }
 
-    /// Converts the pipe into an [`OwnedFd`] in nonblocking mode.
+    /// 将 pipe 转换为非阻塞模式的 [`OwnedFd`]。
     ///
-    /// This function will deregister this pipe end from the event loop and
-    /// perform the conversion. The returned file descriptor will be in nonblocking
-    /// mode.
+    /// 本函数会将该 pipe 端点从事件循环中注销，并执行转换。返回的文件描述符会处于非阻塞模式。
     pub fn into_nonblocking_fd(self) -> io::Result<OwnedFd> {
         let mio_pipe = self.io.into_inner()?;
 
-        // Safety: the pipe is now deregistered from the event loop
-        // and we are the only owner of this pipe end.
+        // 安全性：pipe 现在已从事件循环注销，并且我们是该 pipe 端点的唯一所有者。
         let owned_fd = unsafe { OwnedFd::from_raw_fd(mio_pipe.into_raw_fd()) };
 
         Ok(owned_fd)
@@ -842,13 +760,13 @@ impl AsFd for Sender {
     }
 }
 
-/// Reading end of a Unix pipe.
+/// Unix pipe 的读取端。
 ///
-/// It can be constructed from a FIFO file with [`OpenOptions::open_receiver`].
+/// 可以使用 [`OpenOptions::open_receiver`] 从 FIFO 文件构造。
 ///
-/// # Examples
+/// # 示例
 ///
-/// Receiving messages from a named pipe in a loop:
+/// 在循环中从命名 pipe 接收消息：
 ///
 /// ```no_run
 /// use tokio::net::unix::pipe;
@@ -865,7 +783,7 @@ impl AsFd for Sender {
 ///             /* handle the message */
 ///         }
 ///         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
-///             // Writing end has been closed, we should reopen the pipe.
+///             // 写入端已关闭，应该重新打开 pipe。
 ///             rx = pipe::OpenOptions::new().open_receiver(FIFO_NAME)?;
 ///         }
 ///         Err(e) => return Err(e.into()),
@@ -874,20 +792,15 @@ impl AsFd for Sender {
 /// # }
 /// ```
 ///
-/// On Linux, you can use a `Receiver` in read-write access mode to implement
-/// resilient reading from a named pipe. Unlike `Receiver` opened in read-only
-/// mode, read from a pipe in read-write mode will not fail with `UnexpectedEof`
-/// when the writing end is closed. This way, a `Receiver` can asynchronously
-/// wait for the next writer to open the pipe.
+/// 在 Linux 上，可以使用读写访问模式的 `Receiver` 实现对命名 pipe 的韧性读取。不同于以只读模式打开的
+/// `Receiver`，在读写模式下从 pipe 读取时，即使写入端关闭也不会以 `UnexpectedEof` 失败。
+/// 这样，`Receiver` 可以异步等待下一个写入者打开 pipe。
 ///
-/// You should not use functions waiting for EOF such as [`read_to_end`] with
-/// a `Receiver` in read-write access mode, since it **may wait forever**.
-/// `Receiver` in this mode also holds an open writing end, which prevents
-/// receiving EOF.
+/// 不应对读写访问模式的 `Receiver` 使用 [`read_to_end`] 这类等待 EOF 的函数，因为它**可能永久等待**。
+/// 这种模式下的 `Receiver` 也持有一个打开的写入端，这会阻止收到 EOF。
 ///
-/// To set the read-write access mode you can use `OpenOptions::read_write`.
-/// Note that using read-write access mode with FIFO files is not defined by
-/// the POSIX standard and it is only guaranteed to work on Linux.
+/// 可以使用 `OpenOptions::read_write` 设置读写访问模式。注意，对 FIFO 文件使用读写访问模式并未由
+/// POSIX 标准定义，只保证在 Linux 上可用。
 ///
 /// ```ignore
 /// use tokio::net::unix::pipe;
@@ -920,50 +833,42 @@ impl Receiver {
         Ok(Receiver { io })
     }
 
-    /// Creates a new `Receiver` from a [`File`].
+    /// 从 [`File`] 创建新的 `Receiver`。
     ///
-    /// This function is intended to construct a pipe from a [`File`] representing
-    /// a special FIFO file. It will check if the file is a pipe and has read access,
-    /// set it in non-blocking mode and perform the conversion.
+    /// 本函数用于从表示特殊 FIFO 文件的 [`File`] 构造 pipe。它会检查文件是否为 pipe、是否拥有读访问权限，
+    /// 将其设置为非阻塞模式，并执行转换。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// Fails with `io::ErrorKind::InvalidInput` if the file is not a pipe or it
-    /// does not have read access. Also fails with any standard OS error if it occurs.
+    /// 如果文件不是 pipe 或没有读访问权限，则以 `io::ErrorKind::InvalidInput` 失败。也可能因任何
+    /// 标准 OS 错误失败。
     ///
-    /// # Panics
+    /// # Panic
     ///
-    /// This function panics if it is not called from within a runtime with
-    /// IO enabled.
+    /// 如果未在启用 I/O 的 runtime 中调用本函数，则会 panic。
     ///
-    /// The runtime is usually set implicitly when this function is called
-    /// from a future driven by a tokio runtime, otherwise runtime can be set
-    /// explicitly with [`Runtime::enter`](crate::runtime::Runtime::enter) function.
+    /// 从 Tokio runtime 驱动的 future 中调用本函数时，runtime 通常会被隐式设置；否则可以用
+    /// [`Runtime::enter`](crate::runtime::Runtime::enter) 显式设置 runtime。
     pub fn from_file(file: File) -> io::Result<Receiver> {
         Receiver::from_owned_fd(file.into())
     }
 
-    /// Creates a new `Receiver` from an [`OwnedFd`].
+    /// 从 [`OwnedFd`] 创建新的 `Receiver`。
     ///
-    /// This function is intended to construct a pipe from an [`OwnedFd`] representing
-    /// an anonymous pipe or a special FIFO file. It will check if the file descriptor
-    /// is a pipe and has read access, set it in non-blocking mode and perform the
-    /// conversion.
+    /// 本函数用于从表示匿名 pipe 或特殊 FIFO 文件的 [`OwnedFd`] 构造 pipe。它会检查文件描述符是否为
+    /// pipe、是否拥有读访问权限，将其设置为非阻塞模式，并执行转换。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// Fails with `io::ErrorKind::InvalidInput` if the file descriptor is not a pipe
-    /// or it does not have read access. Also fails with any standard OS error if it
-    /// occurs.
+    /// 如果文件描述符不是 pipe 或没有读访问权限，则以 `io::ErrorKind::InvalidInput` 失败。也可能因
+    /// 任何标准 OS 错误失败。
     ///
-    /// # Panics
+    /// # Panic
     ///
-    /// This function panics if it is not called from within a runtime with
-    /// IO enabled.
+    /// 如果未在启用 I/O 的 runtime 中调用本函数，则会 panic。
     ///
-    /// The runtime is usually set implicitly when this function is called
-    /// from a future driven by a tokio runtime, otherwise runtime can be set
-    /// explicitly with [`Runtime::enter`](crate::runtime::Runtime::enter) function.
+    /// 从 Tokio runtime 驱动的 future 中调用本函数时，runtime 通常会被隐式设置；否则可以用
+    /// [`Runtime::enter`](crate::runtime::Runtime::enter) 显式设置 runtime。
     pub fn from_owned_fd(owned_fd: OwnedFd) -> io::Result<Receiver> {
         if !is_pipe(owned_fd.as_fd())? {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a pipe"));
@@ -981,14 +886,12 @@ impl Receiver {
         }
     }
 
-    /// Creates a new `Receiver` from a [`File`] without checking pipe properties.
+    /// 从 [`File`] 创建新的 `Receiver`，不检查 pipe 属性。
     ///
-    /// This function is intended to construct a pipe from a File representing
-    /// a special FIFO file. The conversion assumes nothing about the underlying
-    /// file; it is left up to the user to make sure it is opened with read access,
-    /// represents a pipe and is set in non-blocking mode.
+    /// 本函数用于从表示特殊 FIFO 文件的 File 构造 pipe。该转换不对底层文件作任何假设；调用方需要确保
+    /// 它以读访问权限打开、表示 pipe，并且已设置为非阻塞模式。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::unix::pipe;
@@ -1011,72 +914,60 @@ impl Receiver {
     /// # }
     /// ```
     ///
-    /// # Panics
+    /// # Panic
     ///
-    /// This function panics if it is not called from within a runtime with
-    /// IO enabled.
+    /// 如果未在启用 I/O 的 runtime 中调用本函数，则会 panic。
     ///
-    /// The runtime is usually set implicitly when this function is called
-    /// from a future driven by a tokio runtime, otherwise runtime can be set
-    /// explicitly with [`Runtime::enter`](crate::runtime::Runtime::enter) function.
+    /// 从 Tokio runtime 驱动的 future 中调用本函数时，runtime 通常会被隐式设置；否则可以用
+    /// [`Runtime::enter`](crate::runtime::Runtime::enter) 显式设置 runtime。
     pub fn from_file_unchecked(file: File) -> io::Result<Receiver> {
         Receiver::from_owned_fd_unchecked(file.into())
     }
 
-    /// Creates a new `Receiver` from an [`OwnedFd`] without checking pipe properties.
+    /// 从 [`OwnedFd`] 创建新的 `Receiver`，不检查 pipe 属性。
     ///
-    /// This function is intended to construct a pipe from an [`OwnedFd`] representing
-    /// an anonymous pipe or a special FIFO file. The conversion assumes nothing about
-    /// the underlying pipe; it is left up to the user to make sure that the file
-    /// descriptor represents the reading end of a pipe and the pipe is set in
-    /// non-blocking mode.
+    /// 本函数用于从表示匿名 pipe 或特殊 FIFO 文件的 [`OwnedFd`] 构造 pipe。该转换不对底层 pipe
+    /// 作任何假设；调用方需要确保该文件描述符表示 pipe 的读取端，并且 pipe 已设置为非阻塞模式。
     ///
-    /// # Panics
+    /// # Panic
     ///
-    /// This function panics if it is not called from within a runtime with
-    /// IO enabled.
+    /// 如果未在启用 I/O 的 runtime 中调用本函数，则会 panic。
     ///
-    /// The runtime is usually set implicitly when this function is called
-    /// from a future driven by a tokio runtime, otherwise runtime can be set
-    /// explicitly with [`Runtime::enter`](crate::runtime::Runtime::enter) function.
+    /// 从 Tokio runtime 驱动的 future 中调用本函数时，runtime 通常会被隐式设置；否则可以用
+    /// [`Runtime::enter`](crate::runtime::Runtime::enter) 显式设置 runtime。
     pub fn from_owned_fd_unchecked(owned_fd: OwnedFd) -> io::Result<Receiver> {
-        // Safety: OwnedFd represents a valid, open file descriptor.
+        // 安全性：OwnedFd 表示有效且已打开的文件描述符。
         let mio_rx = unsafe { mio_pipe::Receiver::from_raw_fd(owned_fd.into_raw_fd()) };
         Receiver::from_mio(mio_rx)
     }
 
-    /// Waits for any of the requested ready states.
+    /// 等待任意请求的 readiness 状态。
     ///
-    /// This function can be used instead of [`readable()`] to check the returned
-    /// ready set for [`Ready::READABLE`] and [`Ready::READ_CLOSED`] events.
+    /// 本函数可代替 [`readable()`] 使用，以便检查返回 ready 集合中的 [`Ready::READABLE`] 和
+    /// [`Ready::READ_CLOSED`] 事件。
     ///
-    /// The function may complete without the pipe being ready. This is a
-    /// false-positive and attempting an operation will return with
-    /// `io::ErrorKind::WouldBlock`. The function can also return with an empty
-    /// [`Ready`] set, so you should always check the returned value and possibly
-    /// wait again if the requested states are not set.
+    /// 本函数可能在 pipe 尚未就绪时完成。这是假阳性，尝试操作会返回
+    /// `io::ErrorKind::WouldBlock`。本函数也可能返回空的 [`Ready`] 集合，因此调用方应始终检查
+    /// 返回值；如果请求的状态没有设置，可能需要再次等待。
     ///
     /// [`readable()`]: Self::readable
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. Once a readiness event occurs, the method
-    /// will continue to return immediately until the readiness event is
-    /// consumed by an attempt to read that fails with `WouldBlock` or
-    /// `Poll::Pending`.
+    /// 本方法是取消安全的。一旦可读事件被缓存，在一次读取尝试因 `WouldBlock`
+    /// 或 `Poll::Pending` 清除该事件之前，后续调用都会立即返回。
     pub async fn ready(&self, interest: Interest) -> io::Result<Ready> {
         let event = self.io.registration().readiness(interest).await?;
         Ok(event.ready)
     }
 
-    /// Waits for the pipe to become readable.
+    /// 等待 pipe 变为可读。
     ///
-    /// This function is equivalent to `ready(Interest::READABLE)` and is usually
-    /// paired with [`try_read()`].
+    /// 本函数等价于 `ready(Interest::READABLE)`，通常与 [`try_read()`] 搭配使用。
     ///
     /// [`try_read()`]: Self::try_read()
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::unix::pipe;
@@ -1084,17 +975,16 @@ impl Receiver {
     ///
     /// #[tokio::main]
     /// async fn main() -> io::Result<()> {
-    ///     // Open a reading end of a fifo
+    ///     // 打开 FIFO 的读取端
     ///     let rx = pipe::OpenOptions::new().open_receiver("path/to/a/fifo")?;
     ///
     ///     let mut msg = vec![0; 1024];
     ///
     ///     loop {
-    ///         // Wait for the pipe to be readable
+    ///         // 等待 pipe 变为可读
     ///         rx.readable().await?;
     ///
-    ///         // Try to read data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match rx.try_read(&mut msg) {
     ///             Ok(n) => {
     ///                 msg.truncate(n);
@@ -1118,69 +1008,59 @@ impl Receiver {
         Ok(())
     }
 
-    /// Polls for read readiness.
+    /// 轮询读取 readiness。
     ///
-    /// If the pipe is not currently ready for reading, this method will
-    /// store a clone of the `Waker` from the provided `Context`. When the pipe
-    /// becomes ready for reading, `Waker::wake` will be called on the waker.
+    /// 如果 pipe 当前尚不可读，本方法会保存所提供 `Context` 中 `Waker` 的克隆。pipe 变为可读时，
+    /// 会在该 waker 上调用 `Waker::wake`。
     ///
-    /// Note that on multiple calls to `poll_read_ready` or `poll_read`, only
-    /// the `Waker` from the `Context` passed to the most recent call is
-    /// scheduled to receive a wakeup.
+    /// 多次调用 `poll_read_ready` 或 `poll_read` 时，只有最近一次调用传入的 `Context` 中的
+    /// `Waker` 会被安排唤醒。
     ///
-    /// This function is intended for cases where creating and pinning a future
-    /// via [`readable`] is not feasible. Where possible, using [`readable`] is
-    /// preferred, as this supports polling from multiple tasks at once.
+    /// 本函数适用于无法通过 [`readable`] 创建并固定 future 的场景。只要可行，应优先使用
+    /// [`readable`]，因为它支持同时从多个任务轮询。
     ///
     /// [`readable`]: Self::readable
     ///
-    /// # Return value
+    /// # 返回值
     ///
-    /// The function returns:
+    /// 本函数返回：
     ///
-    /// * `Poll::Pending` if the pipe is not ready for reading.
-    /// * `Poll::Ready(Ok(()))` if the pipe is ready for reading.
-    /// * `Poll::Ready(Err(e))` if an error is encountered.
+    /// * pipe 尚不可读时返回 `Poll::Pending`。
+    /// * pipe 可读时返回 `Poll::Ready(Ok(()))`。
+    /// * 遇到错误时返回 `Poll::Ready(Err(e))`。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This function may encounter any standard I/O error except `WouldBlock`.
+    /// 本函数可能遇到除 `WouldBlock` 之外的任何标准 I/O 错误。
     pub fn poll_read_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.io.registration().poll_read_ready(cx).map_ok(|_| ())
     }
 
-    /// Tries to read data from the pipe into the provided buffer, returning how
-    /// many bytes were read.
+    /// 尝试把 pipe 中的数据读入提供的缓冲区，并返回读取字节数。
     ///
-    /// Reads any pending data from the pipe but does not wait for new data
-    /// to arrive. On success, returns the number of bytes read. Because
-    /// `try_read()` is non-blocking, the buffer does not have to be stored by
-    /// the async task and can exist entirely on the stack.
+    /// 读取 pipe 中所有待处理数据，但不等待新数据到达。成功时返回读取的字节数。由于 `try_read()`
+    /// 是非阻塞的，缓冲区不必保存进异步任务状态，可以完全位于栈上。
     ///
-    /// Usually [`readable()`] is used with this function.
+    /// 本函数通常与 [`readable()`] 搭配使用。
     ///
     /// [`readable()`]: Self::readable()
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully read, `Ok(n)` is returned, where `n` is the
-    /// number of bytes read. If `n` is `0`, then it can indicate one of two scenarios:
+    /// 如果成功读取数据，返回 `Ok(n)`，其中 `n` 是读取的字节数。如果 `n` 为 `0`，可能表示两种情况之一：
     ///
-    /// 1. The pipe's writing end is closed and will no longer write data.
-    /// 2. The specified buffer was 0 bytes in length.
+    /// 1. pipe 的写入端已关闭，不会再写入数据。
+    /// 2. 指定缓冲区长度为 0 字节。
     ///
-    /// If the pipe is not ready to read data,
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 如果 pipe 尚未准备好读取数据，返回 `Err(io::ErrorKind::WouldBlock)`。
     ///
-    /// # Notes
+    /// # 注意
     ///
-    /// To avoid unnecessary syscalls, this will only attempt the read
-    /// operation if the OS has informed Tokio that this pipe has become
-    /// readable. Because of this, `try_read()` may fail with a
-    /// [`WouldBlock`] error if Tokio has not yet heard from the OS that
-    /// this pipe has become readable.
+    /// 为避免不必要的系统调用，只有当 OS 已通知 Tokio 该 pipe 变为可读时，本方法才会尝试读取操作。
+    /// 因此，如果 Tokio 尚未从 OS 收到该 pipe 已变为可读的通知，`try_read()` 可能以 [`WouldBlock`]
+    /// 错误失败。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::unix::pipe;
@@ -1188,7 +1068,7 @@ impl Receiver {
     ///
     /// #[tokio::main]
     /// async fn main() -> io::Result<()> {
-    ///     // Open a reading end of a fifo
+    ///     // 打开 FIFO 的读取端
     ///     let rx = pipe::OpenOptions::new().open_receiver("path/to/a/fifo")?;
     ///
     ///     let mut msg = vec![0; 1024];
@@ -1197,8 +1077,7 @@ impl Receiver {
     ///         // Wait for the pipe to be readable
     ///         rx.readable().await?;
     ///
-    ///         // Try to read data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match rx.try_read(&mut msg) {
     ///             Ok(n) => {
     ///                 msg.truncate(n);
@@ -1225,40 +1104,31 @@ impl Receiver {
             .try_io(Interest::READABLE, || (&*self.io).read(buf))
     }
 
-    /// Tries to read data from the pipe into the provided buffers, returning
-    /// how many bytes were read.
+    /// 尝试把 pipe 中的数据读入提供的多个缓冲区，并返回读取字节数。
     ///
-    /// Data is copied to fill each buffer in order, with the final buffer
-    /// written to possibly being only partially filled. This method behaves
-    /// equivalently to a single call to [`try_read()`] with concatenated
-    /// buffers.
+    /// 数据会按顺序拷贝并填充每个缓冲区，最后写入的缓冲区可能只被部分填充。本方法的行为等价于把缓冲区
+    /// 拼接后单次调用 [`try_read()`]。
     ///
-    /// Reads any pending data from the pipe but does not wait for new data
-    /// to arrive. On success, returns the number of bytes read. Because
-    /// `try_read_vectored()` is non-blocking, the buffer does not have to be
-    /// stored by the async task and can exist entirely on the stack.
+    /// 读取 pipe 中所有待处理数据，但不等待新数据到达。成功时返回读取的字节数。由于
+    /// `try_read_vectored()` 是非阻塞的，缓冲区不必保存进异步任务状态，可以完全位于栈上。
     ///
-    /// Usually, [`readable()`] is used with this function.
+    /// 本函数通常与 [`readable()`] 搭配使用。
     ///
     /// [`try_read()`]: Self::try_read()
     /// [`readable()`]: Self::readable()
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully read, `Ok(n)` is returned, where `n` is the
-    /// number of bytes read. `Ok(0)` indicates the pipe's writing end is
-    /// closed and will no longer write data. If the pipe is not ready to read
-    /// data `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 如果成功读取数据，返回 `Ok(n)`，其中 `n` 是读取的字节数。`Ok(0)` 表示 pipe 的写入端已关闭，
+    /// 不会再写入数据。如果 pipe 尚未准备好读取数据，返回 `Err(io::ErrorKind::WouldBlock)`。
     ///
-    /// # Notes
+    /// # 注意
     ///
-    /// To avoid unnecessary syscalls, this will only attempt the read
-    /// operation if the OS has informed Tokio that this pipe has become
-    /// readable. Because of this, `try_read_vectored()` may fail with a
-    /// [`WouldBlock`] error if Tokio has not yet heard from the OS that
-    /// this pipe has become readable.
+    /// 为避免不必要的系统调用，只有当 OS 已通知 Tokio 该 pipe 变为可读时，本方法才会尝试读取操作。
+    /// 因此，如果 Tokio 尚未从 OS 收到该 pipe 已变为可读的通知，`try_read_vectored()` 可能以
+    /// [`WouldBlock`] 错误失败。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::unix::pipe;
@@ -1266,15 +1136,14 @@ impl Receiver {
     ///
     /// #[tokio::main]
     /// async fn main() -> io::Result<()> {
-    ///     // Open a reading end of a fifo
+    ///     // 打开 FIFO 的读取端
     ///     let rx = pipe::OpenOptions::new().open_receiver("path/to/a/fifo")?;
     ///
     ///     loop {
-    ///         // Wait for the pipe to be readable
+    ///         // 等待 pipe 变为可读
     ///         rx.readable().await?;
     ///
-    ///         // Creating the buffer **after** the `await` prevents it from
-    ///         // being stored in the async task.
+    ///         // 在 `await` 之后创建缓冲区，避免它被保存进异步任务状态。
     ///         let mut buf_a = [0; 512];
     ///         let mut buf_b = [0; 1024];
     ///         let mut bufs = [
@@ -1282,8 +1151,7 @@ impl Receiver {
     ///             io::IoSliceMut::new(&mut buf_b),
     ///         ];
     ///
-    ///         // Try to read data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match rx.try_read_vectored(&mut bufs) {
     ///             Ok(0) => break,
     ///             Ok(n) => {
@@ -1309,29 +1177,21 @@ impl Receiver {
             .try_io(Interest::READABLE, || (&*self.io).read_vectored(bufs))
     }
 
-    /// Tries to read to the socket using a user-provided IO operation.
+    /// 使用调用方提供的 I/O 操作尝试从 pipe 读取。
     ///
-    /// If the socket is ready, the provided closure is called. The closure
-    /// should attempt to perform IO operation on the socket by manually
-    /// calling the appropriate syscall. If the operation fails because the
-    /// socket is not actually ready, then the closure should return a
-    /// `WouldBlock` error and the readiness flag is cleared. The return value
-    /// of the closure is then returned by `try_io`.
+    /// 如果 pipe 已就绪，传入的闭包会被调用。闭包应手动执行相应的系统调用。如果操作因为 pipe
+    /// 实际并未就绪而失败，闭包应返回 `WouldBlock`；Tokio 随后会清除 readiness 标志。
+    /// 闭包的返回值会作为 `try_io` 的返回值。
     ///
-    /// If the socket is not ready, then the closure is not called
-    /// and a `WouldBlock` error is returned.
+    /// 如果 pipe 未就绪，闭包不会被调用，并直接返回 `WouldBlock`。
     ///
-    /// The closure should only return a `WouldBlock` error if it has performed
-    /// an IO operation on the socket that failed due to the socket not being
-    /// ready. Returning a `WouldBlock` error in any other situation will
-    /// incorrectly clear the readiness flag, which can cause the socket to
-    /// behave incorrectly.
+    /// 闭包只有在已经执行 I/O 操作且该操作因 pipe 未就绪失败时，才应返回 `WouldBlock`。
+    /// 在其它情况下返回 `WouldBlock` 会错误清除 readiness 标志，导致 pipe 行为异常。
     ///
-    /// The closure should not perform the IO operation using any of the methods
-    /// defined on the Tokio `pipe::Receiver` type, as this will mess with the
-    /// readiness flag and can cause the socket to behave incorrectly.
+    /// 闭包不应调用 Tokio `pipe::Receiver` 上定义的 I/O 方法来执行操作，因为这些方法也会操作
+    /// readiness 标志，可能与外层 `try_io` 互相干扰。
     ///
-    /// Usually, [`readable()`] or [`ready()`] is used with this function.
+    /// 通常会先通过 [`readable()`] 或 [`ready()`] 等待 readiness，再使用本函数。
     ///
     /// [`readable()`]: Self::readable()
     /// [`ready()`]: Self::ready()
@@ -1342,35 +1202,28 @@ impl Receiver {
     }
 
     cfg_io_util! {
-        /// Tries to read data from the pipe into the provided buffer, advancing the
-        /// buffer's internal cursor, returning how many bytes were read.
+        /// 尝试把 pipe 中的数据读入提供的缓冲区，推进内部游标，并返回读取字节数。
         ///
-        /// Reads any pending data from the pipe but does not wait for new data
-        /// to arrive. On success, returns the number of bytes read. Because
-        /// `try_read_buf()` is non-blocking, the buffer does not have to be stored by
-        /// the async task and can exist entirely on the stack.
+        /// 读取 pipe 中所有待处理数据，但不等待新数据到达。成功时返回读取的字节数。由于
+        /// `try_read_buf()` 是非阻塞的，缓冲区不必保存进异步任务状态，可以完全位于栈上。
         ///
-        /// Usually, [`readable()`] or [`ready()`] is used with this function.
+        /// 本函数通常与 [`readable()`] 或 [`ready()`] 搭配使用。
         ///
         /// [`readable()`]: Self::readable
         /// [`ready()`]: Self::ready
         ///
-        /// # Return
+        /// # 返回值
         ///
-        /// If data is successfully read, `Ok(n)` is returned, where `n` is the
-        /// number of bytes read. `Ok(0)` indicates the pipe's writing end is
-        /// closed and will no longer write data. If the pipe is not ready to read
-        /// data `Err(io::ErrorKind::WouldBlock)` is returned.
+        /// 如果成功读取数据，返回 `Ok(n)`，其中 `n` 是读取的字节数。`Ok(0)` 表示 pipe 的写入端已关闭，
+        /// 不会再写入数据。如果 pipe 尚未准备好读取数据，返回 `Err(io::ErrorKind::WouldBlock)`。
         ///
-        /// # Notes
+        /// # 注意
         ///
-        /// To avoid unnecessary syscalls, this will only attempt the read
-        /// operation if the OS has informed Tokio that this pipe has become
-        /// readable. Because of this, `try_read_buf()` may fail with a
-        /// [`WouldBlock`] error if Tokio has not yet heard from the OS that
-        /// this pipe has become readable.
+        /// 为避免不必要的系统调用，只有当 OS 已通知 Tokio 该 pipe 变为可读时，本方法才会尝试读取操作。
+        /// 因此，如果 Tokio 尚未从 OS 收到该 pipe 已变为可读的通知，`try_read_buf()` 可能以
+        /// [`WouldBlock`] 错误失败。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// use tokio::net::unix::pipe;
@@ -1378,17 +1231,16 @@ impl Receiver {
         ///
         /// #[tokio::main]
         /// async fn main() -> io::Result<()> {
-        ///     // Open a reading end of a fifo
+        ///     // 打开 FIFO 的读取端
         ///     let rx = pipe::OpenOptions::new().open_receiver("path/to/a/fifo")?;
         ///
         ///     loop {
-        ///         // Wait for the pipe to be readable
+        ///         // 等待 pipe 变为可读
         ///         rx.readable().await?;
         ///
         ///         let mut buf = Vec::with_capacity(4096);
         ///
-        ///         // Try to read data, this may still fail with `WouldBlock`
-        ///         // if the readiness event is a false positive.
+        ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
         ///         match rx.try_read_buf(&mut buf) {
         ///             Ok(0) => break,
         ///             Ok(n) => {
@@ -1416,8 +1268,7 @@ impl Receiver {
                 let dst =
                     unsafe { &mut *(dst as *mut _ as *mut [std::mem::MaybeUninit<u8>] as *mut [u8]) };
 
-                // Safety: `mio_pipe::Receiver` uses a `std::fs::File` underneath,
-                // which correctly handles reads into uninitialized memory.
+                // 安全性：`mio_pipe::Receiver` 底层使用 `std::fs::File`，可正确处理读入未初始化内存。
                 let n = (&*self.io).read(dst)?;
 
                 unsafe {
@@ -1429,26 +1280,22 @@ impl Receiver {
         }
     }
 
-    /// Converts the pipe into an [`OwnedFd`] in blocking mode.
+    /// 将 pipe 转换为阻塞模式的 [`OwnedFd`]。
     ///
-    /// This function will deregister this pipe end from the event loop, set
-    /// it in blocking mode and perform the conversion.
+    /// 本函数会将该 pipe 端点从事件循环中注销，把它设置为阻塞模式，并执行转换。
     pub fn into_blocking_fd(self) -> io::Result<OwnedFd> {
         let fd = self.into_nonblocking_fd()?;
         set_blocking(&fd)?;
         Ok(fd)
     }
 
-    /// Converts the pipe into an [`OwnedFd`] in nonblocking mode.
+    /// 将 pipe 转换为非阻塞模式的 [`OwnedFd`]。
     ///
-    /// This function will deregister this pipe end from the event loop and
-    /// perform the conversion. Returned file descriptor will be in nonblocking
-    /// mode.
+    /// 本函数会将该 pipe 端点从事件循环中注销，并执行转换。返回的文件描述符会处于非阻塞模式。
     pub fn into_nonblocking_fd(self) -> io::Result<OwnedFd> {
         let mio_pipe = self.io.into_inner()?;
 
-        // Safety: the pipe is now deregistered from the event loop
-        // and we are the only owner of this pipe end.
+        // 安全性：pipe 现在已从事件循环注销，并且我们是该 pipe 端点的唯一所有者。
         let owned_fd = unsafe { OwnedFd::from_raw_fd(mio_pipe.into_raw_fd()) };
 
         Ok(owned_fd)
@@ -1461,8 +1308,7 @@ impl AsyncRead for Receiver {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        // Safety: `mio_pipe::Receiver` uses a `std::fs::File` underneath,
-        // which correctly handles reads into uninitialized memory.
+        // 安全性：`mio_pipe::Receiver` 底层使用 `std::fs::File`，可正确处理读入未初始化内存。
         unsafe { self.io.poll_read(cx, buf) }
     }
 }
@@ -1479,14 +1325,12 @@ impl AsFd for Receiver {
     }
 }
 
-/// Checks if the file descriptor is a pipe or a FIFO.
+/// 检查文件描述符是否为 pipe 或 FIFO。
 fn is_pipe(fd: BorrowedFd<'_>) -> io::Result<bool> {
-    // Safety: `libc::stat` is C-like struct used for syscalls and all-zero
-    // byte pattern forms a valid value.
+    // 安全性：`libc::stat` 是系统调用使用的类 C 结构体，全零字节模式构成有效值。
     let mut stat: libc::stat = unsafe { std::mem::zeroed() };
 
-    // Safety: it's safe to call `fstat` with a valid, open file descriptor
-    // and a valid pointer to a `stat` struct.
+    // 安全性：用有效且已打开的文件描述符和指向 `stat` 结构体的有效指针调用 `fstat` 是安全的。
     let r = unsafe { libc::fstat(fd.as_raw_fd(), &mut stat) };
 
     if r == -1 {
@@ -1496,9 +1340,9 @@ fn is_pipe(fd: BorrowedFd<'_>) -> io::Result<bool> {
     }
 }
 
-/// Gets file descriptor's flags by fcntl.
+/// 通过 fcntl 获取文件描述符的标志。
 fn get_file_flags(fd: BorrowedFd<'_>) -> io::Result<libc::c_int> {
-    // Safety: it's safe to use `fcntl` to read flags of a valid, open file descriptor.
+    // 安全性：用 `fcntl` 读取有效且已打开文件描述符的标志是安全的。
     let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
     if flags < 0 {
         Err(io::Error::last_os_error())
@@ -1507,25 +1351,24 @@ fn get_file_flags(fd: BorrowedFd<'_>) -> io::Result<libc::c_int> {
     }
 }
 
-/// Checks for `O_RDONLY` or `O_RDWR` access mode.
+/// 检查是否为 `O_RDONLY` 或 `O_RDWR` 访问模式。
 fn has_read_access(flags: libc::c_int) -> bool {
     let mode = flags & libc::O_ACCMODE;
     mode == libc::O_RDONLY || mode == libc::O_RDWR
 }
 
-/// Checks for `O_WRONLY` or `O_RDWR` access mode.
+/// 检查是否为 `O_WRONLY` 或 `O_RDWR` 访问模式。
 fn has_write_access(flags: libc::c_int) -> bool {
     let mode = flags & libc::O_ACCMODE;
     mode == libc::O_WRONLY || mode == libc::O_RDWR
 }
 
-/// Sets file descriptor's flags with `O_NONBLOCK` by fcntl.
+/// 通过 fcntl 为文件描述符设置 `O_NONBLOCK` 标志。
 fn set_nonblocking(fd: BorrowedFd<'_>, current_flags: libc::c_int) -> io::Result<()> {
     let flags = current_flags | libc::O_NONBLOCK;
 
     if flags != current_flags {
-        // Safety: it's safe to use `fcntl` to set the `O_NONBLOCK` flag of a valid,
-        // open file descriptor.
+        // 安全性：用 `fcntl` 为有效且已打开的文件描述符设置 `O_NONBLOCK` 标志是安全的。
         let ret = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags) };
         if ret < 0 {
             return Err(io::Error::last_os_error());
@@ -1535,9 +1378,9 @@ fn set_nonblocking(fd: BorrowedFd<'_>, current_flags: libc::c_int) -> io::Result
     Ok(())
 }
 
-/// Removes `O_NONBLOCK` from fd's flags.
+/// 从 fd 的标志中移除 `O_NONBLOCK`。
 fn set_blocking<T: AsRawFd>(fd: &T) -> io::Result<()> {
-    // Safety: it's safe to use `fcntl` to read flags of a valid, open file descriptor.
+    // 安全性：用 `fcntl` 读取有效且已打开文件描述符的标志是安全的。
     let previous = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
     if previous == -1 {
         return Err(io::Error::last_os_error());
@@ -1545,8 +1388,7 @@ fn set_blocking<T: AsRawFd>(fd: &T) -> io::Result<()> {
 
     let new = previous & !libc::O_NONBLOCK;
 
-    // Safety: it's safe to use `fcntl` to unset the `O_NONBLOCK` flag of a valid,
-    // open file descriptor.
+    // 安全性：用 `fcntl` 取消设置有效且已打开文件描述符的 `O_NONBLOCK` 标志是安全的。
     let r = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, new) };
     if r == -1 {
         Err(io::Error::last_os_error())

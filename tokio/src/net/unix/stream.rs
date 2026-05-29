@@ -26,16 +26,14 @@ cfg_io_util! {
 }
 
 cfg_net_unix! {
-    /// A structure representing a connected Unix socket.
+    /// 表示已连接 Unix socket 的字节流。
     ///
-    /// This socket can be connected directly with [`UnixStream::connect`] or accepted
-    /// from a listener with [`UnixListener::accept`]. Additionally, a pair of
-    /// anonymous Unix sockets can be created with `UnixStream::pair`.
+    /// `UnixStream` 可以通过 [`UnixStream::connect`] 主动连接路径名或 abstract socket 创建，
+    /// 也可以由 [`UnixListener::accept`] 接受入站连接创建。`UnixStream::pair` 还可以创建一对
+    /// 匿名且已互连的 Unix socket，适合进程内或父子进程之间建立本地通道。
     ///
-    /// To shut down the stream in the write direction, you can call the
-    /// [`shutdown()`] method. This will cause the other peer to receive a read of
-    /// length 0, indicating that no more data will be sent. This only closes
-    /// the stream in one direction.
+    /// 如果只想关闭写方向，可以调用 [`shutdown()`]。对端随后会读到长度为 0 的结果，表示本端
+    /// 不会再发送更多数据。该操作只关闭一个方向，读方向仍可继续接收对端已经发送的数据。
     ///
     /// [`shutdown()`]: fn@crate::io::AsyncWriteExt::shutdown
     /// [`UnixListener::accept`]: crate::net::UnixListener::accept
@@ -49,12 +47,8 @@ impl UnixStream {
     pub(crate) async fn connect_mio(sys: mio::net::UnixStream) -> io::Result<UnixStream> {
         let stream = UnixStream::new(sys)?;
 
-        // Once we've connected, wait for the stream to be writable as
-        // that's when the actual connection has been initiated. Once we're
-        // writable we check for `take_socket_error` to see if the connect
-        // actually hit an error or not.
-        //
-        // If all that succeeded then we ship everything on up.
+        // 非阻塞 connect 发起后，可写 readiness 表示连接流程已经有结果。随后读取
+        // `SO_ERROR`，区分连接成功和异步失败；两步都成功后才能把 stream 交给调用方。
         poll_fn(|cx| stream.io.registration().poll_write_ready(cx)).await?;
 
         if let Some(e) = stream.io.take_error()? {
@@ -64,16 +58,17 @@ impl UnixStream {
         Ok(stream)
     }
 
-    /// Connects to the socket named by `path`.
+    /// 连接到 `path` 指定的 Unix socket。
     ///
-    /// This function will create a new Unix socket and connect to the path
-    /// specified, associating the returned stream with the default event loop's
-    /// handle.
+    /// 本函数会创建新的 Unix stream socket，并连接到指定地址。Linux 和 Android 上，路径字节以
+    /// `NUL` 开头时会被解释为 abstract socket 名称；其它平台只支持路径名 socket。连接完成后，
+    /// 返回的 stream 会注册到当前 Tokio runtime 的 I/O driver。
     pub async fn connect<P>(path: P) -> io::Result<UnixStream>
     where
         P: AsRef<Path>,
     {
-        // On linux, abstract socket paths need to be considered.
+        // Linux/Android 的 abstract socket 地址不能通过普通路径名表示，这里把以 NUL
+        // 开头的路径字节转换成平台扩展地址。
         #[cfg(any(target_os = "linux", target_os = "android"))]
         let addr = {
             let os_str_bytes = path.as_ref().as_os_str().as_bytes();
@@ -98,29 +93,23 @@ impl UnixStream {
         Ok(stream)
     }
 
-    /// Waits for any of the requested ready states.
+    /// 等待任意一个请求的 readiness 状态出现。
     ///
-    /// This function is usually paired with `try_read()` or `try_write()`. It
-    /// can be used to concurrently read / write to the same socket on a single
-    /// task without splitting the socket.
+    /// 本方法通常与 `try_read()` 或 `try_write()` 搭配使用。它也可用于在同一个任务中同时等待
+    /// 同一个 socket 的读写 readiness，而无需先拆分 socket。
     ///
-    /// The function may complete without the socket being ready. This is a
-    /// false-positive and attempting an operation will return with
-    /// `io::ErrorKind::WouldBlock`. The function can also return with an empty
-    /// [`Ready`] set, so you should always check the returned value and possibly
-    /// wait again if the requested states are not set.
+    /// readiness 是边沿触发缓存，可能出现假阳性：本方法完成后实际 I/O 仍可能返回
+    /// `io::ErrorKind::WouldBlock`。它也可能返回空的 [`Ready`] 集合，所以调用者应始终检查返回值；
+    /// 如果目标状态未置位，需要再次等待。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. Once a readiness event occurs, the method
-    /// will continue to return immediately until the readiness event is
-    /// consumed by an attempt to read or write that fails with `WouldBlock` or
-    /// `Poll::Pending`.
+    /// 本方法是取消安全的。一旦 readiness 事件被缓存，在一次读写尝试因
+    /// `WouldBlock` 或 `Poll::Pending` 清除该事件之前，后续调用都会立即返回。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Concurrently read and write to the stream on the same task without
-    /// splitting.
+    /// 在同一个任务中并发等待 stream 的读写 readiness，无需先拆分 stream。
     ///
     /// ```no_run
     /// use tokio::io::Interest;
@@ -139,8 +128,7 @@ impl UnixStream {
     ///
     ///         if ready.is_readable() {
     ///             let mut data = vec![0; 1024];
-    ///             // Try to read data, this may still fail with `WouldBlock`
-    ///             // if the readiness event is a false positive.
+    ///             // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///             match stream.try_read(&mut data) {
     ///                 Ok(n) => {
     ///                     println!("read {} bytes", n);
@@ -156,8 +144,7 @@ impl UnixStream {
     ///         }
     ///
     ///         if ready.is_writable() {
-    ///             // Try to write data, this may still fail with `WouldBlock`
-    ///             // if the readiness event is a false positive.
+    ///             // 尝试写入数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///             match stream.try_write(b"hello world") {
     ///                 Ok(n) => {
     ///                     println!("write {} bytes", n);
@@ -178,19 +165,16 @@ impl UnixStream {
         Ok(event.ready)
     }
 
-    /// Waits for the socket to become readable.
+    /// 等待 socket 变为可读。
     ///
-    /// This function is equivalent to `ready(Interest::READABLE)` and is usually
-    /// paired with `try_read()`.
+    /// 本方法等价于 `ready(Interest::READABLE)`，通常与 `try_read()` 搭配使用。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. Once a readiness event occurs, the method
-    /// will continue to return immediately until the readiness event is
-    /// consumed by an attempt to read that fails with `WouldBlock` or
-    /// `Poll::Pending`.
+    /// 本方法是取消安全的。一旦可读事件被缓存，在一次读取尝试因 `WouldBlock`
+    /// 或 `Poll::Pending` 清除该事件之前，后续调用都会立即返回。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UnixStream;
@@ -199,7 +183,7 @@ impl UnixStream {
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn Error>> {
-    ///     // Connect to a peer
+    ///     // 连接到对端
     ///     let dir = tempfile::tempdir().unwrap();
     ///     let bind_path = dir.path().join("bind_path");
     ///     let stream = UnixStream::connect(bind_path).await?;
@@ -207,11 +191,10 @@ impl UnixStream {
     ///     let mut msg = vec![0; 1024];
     ///
     ///     loop {
-    ///         // Wait for the socket to be readable
+    ///         // 等待 socket 变为可读
     ///         stream.readable().await?;
     ///
-    ///         // Try to read data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match stream.try_read(&mut msg) {
     ///             Ok(n) => {
     ///                 msg.truncate(n);
@@ -235,64 +218,55 @@ impl UnixStream {
         Ok(())
     }
 
-    /// Polls for read readiness.
+    /// 轮询读 readiness。
     ///
-    /// If the unix stream is not currently ready for reading, this method will
-    /// store a clone of the `Waker` from the provided `Context`. When the unix
-    /// stream becomes ready for reading, `Waker::wake` will be called on the
-    /// waker.
+    /// 如果 Unix stream 当前不可读，本方法会保存传入 `Context` 中的 `Waker`。当 stream
+    /// 之后变为可读时，该 waker 会被唤醒。
     ///
-    /// Note that on multiple calls to `poll_read_ready` or `poll_read`, only
-    /// the `Waker` from the `Context` passed to the most recent call is
-    /// scheduled to receive a wakeup. (However, `poll_write_ready` retains a
-    /// second, independent waker.)
+    /// 多次调用 `poll_read_ready` 或 `poll_read` 时，只有最近一次调用传入的 `Context` 中的
+    /// `Waker` 会被保留。写方向保留独立的 waker，不受读方向覆盖影响。
     ///
-    /// This function is intended for cases where creating and pinning a future
-    /// via [`readable`] is not feasible. Where possible, using [`readable`] is
-    /// preferred, as this supports polling from multiple tasks at once.
+    /// 本函数用于无法创建并 pin 住 [`readable`] future 的场景。只要可行，应优先使用
+    /// [`readable`]，因为它支持多个任务同时等待。
     ///
-    /// # Return value
+    /// # 返回值
     ///
-    /// The function returns:
+    /// 本函数返回：
     ///
-    /// * `Poll::Pending` if the unix stream is not ready for reading.
-    /// * `Poll::Ready(Ok(()))` if the unix stream is ready for reading.
-    /// * `Poll::Ready(Err(e))` if an error is encountered.
+    /// * Unix stream 当前不可读时返回 `Poll::Pending`。
+    /// * Unix stream 可读时返回 `Poll::Ready(Ok(()))`。
+    /// * 遇到错误时返回 `Poll::Ready(Err(e))`。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This function may encounter any standard I/O error except `WouldBlock`.
+    /// 本函数可能遇到除 `WouldBlock` 之外的任何标准 I/O 错误。
     ///
     /// [`readable`]: method@Self::readable
     pub fn poll_read_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.io.registration().poll_read_ready(cx).map_ok(|_| ())
     }
 
-    /// Try to read data from the stream into the provided buffer, returning how
-    /// many bytes were read.
+    /// 尝试把 stream 中的数据读入提供的缓冲区，并返回读取的字节数。
     ///
-    /// Receives any pending data from the socket but does not wait for new data
-    /// to arrive. On success, returns the number of bytes read. Because
-    /// `try_read()` is non-blocking, the buffer does not have to be stored by
-    /// the async task and can exist entirely on the stack.
+    /// 本方法只读取 socket 中已经到达的数据，不会等待新数据。由于 `try_read()` 是非阻塞调用，
+    /// 缓冲区不需要被 future 保存，可以完全位于当前栈帧。
     ///
-    /// Usually, [`readable()`] or [`ready()`] is used with this function.
+    /// 通常先等待 [`readable()`] 或 [`ready()`]，再调用本方法消耗 readiness。
     ///
     /// [`readable()`]: UnixStream::readable()
     /// [`ready()`]: UnixStream::ready()
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully read, `Ok(n)` is returned, where `n` is the
-    /// number of bytes read. If `n` is `0`, then it can indicate one of two scenarios:
+    /// 成功读取时返回 `Ok(n)`，其中 `n` 是读取的字节数。`n == 0` 表示以下两种情况之一：
     ///
-    /// 1. The stream's read half is closed and will no longer yield data.
-    /// 2. The specified buffer was 0 bytes in length.
+    /// 1. stream 的读半部已经关闭，不会再产生数据。
+    /// 2. 调用者传入的缓冲区长度为 0。
     ///
-    /// If the stream is not ready to read data,
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 如果 stream 当前没有可读数据，返回 `Err(io::ErrorKind::WouldBlock)`，并清理已缓存的读
+    /// readiness。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UnixStream;
@@ -301,21 +275,19 @@ impl UnixStream {
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn Error>> {
-    ///     // Connect to a peer
+    ///     // 连接到对端
     ///     let dir = tempfile::tempdir().unwrap();
     ///     let bind_path = dir.path().join("bind_path");
     ///     let stream = UnixStream::connect(bind_path).await?;
     ///
     ///     loop {
-    ///         // Wait for the socket to be readable
+    ///         // 等待 socket 变为可读
     ///         stream.readable().await?;
     ///
-    ///         // Creating the buffer **after** the `await` prevents it from
-    ///         // being stored in the async task.
+    ///         // 在 `await` 之后创建缓冲区，避免它被保存进异步任务状态。
     ///         let mut buf = [0; 4096];
     ///
-    ///         // Try to read data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match stream.try_read(&mut buf) {
     ///             Ok(0) => break,
     ///             Ok(n) => {
@@ -339,33 +311,27 @@ impl UnixStream {
             .try_io(Interest::READABLE, || (&*self.io).read(buf))
     }
 
-    /// Tries to read data from the stream into the provided buffers, returning
-    /// how many bytes were read.
+    /// 尝试把 stream 中的数据读入一组缓冲区，并返回读取的总字节数。
     ///
-    /// Data is copied to fill each buffer in order, with the final buffer
-    /// written to possibly being only partially filled. This method behaves
-    /// equivalently to a single call to [`try_read()`] with concatenated
-    /// buffers.
+    /// 数据会按顺序填充每个缓冲区，最后一个被写入的缓冲区可能只填充一部分。语义等价于把这些
+    /// buffer 拼接后调用一次 [`try_read()`]。
     ///
-    /// Receives any pending data from the socket but does not wait for new data
-    /// to arrive. On success, returns the number of bytes read. Because
-    /// `try_read_vectored()` is non-blocking, the buffer does not have to be
-    /// stored by the async task and can exist entirely on the stack.
+    /// 本方法只读取已经到达的数据，不会等待新数据。由于 `try_read_vectored()` 是非阻塞调用，
+    /// 缓冲区数组不需要被 future 保存，可以完全位于当前栈帧。
     ///
-    /// Usually, [`readable()`] or [`ready()`] is used with this function.
+    /// 通常先等待 [`readable()`] 或 [`ready()`]，再调用本方法消耗 readiness。
     ///
     /// [`try_read()`]: UnixStream::try_read()
     /// [`readable()`]: UnixStream::readable()
     /// [`ready()`]: UnixStream::ready()
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully read, `Ok(n)` is returned, where `n` is the
-    /// number of bytes read. `Ok(0)` indicates the stream's read half is closed
-    /// and will no longer yield data. If the stream is not ready to read data
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 成功读取时返回 `Ok(n)`，其中 `n` 是读取的字节数。`Ok(0)` 表示 stream 的读半部已经关闭，
+    /// 不会再产生数据。如果 stream 当前没有可读数据，返回
+    /// `Err(io::ErrorKind::WouldBlock)`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UnixStream;
@@ -374,17 +340,16 @@ impl UnixStream {
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn Error>> {
-    ///     // Connect to a peer
+    ///     // 连接到对端
     ///     let dir = tempfile::tempdir().unwrap();
     ///     let bind_path = dir.path().join("bind_path");
     ///     let stream = UnixStream::connect(bind_path).await?;
     ///
     ///     loop {
-    ///         // Wait for the socket to be readable
+    ///         // 等待 socket 变为可读
     ///         stream.readable().await?;
     ///
-    ///         // Creating the buffer **after** the `await` prevents it from
-    ///         // being stored in the async task.
+    ///         // 在 `await` 之后创建缓冲区，避免它被保存进异步任务状态。
     ///         let mut buf_a = [0; 512];
     ///         let mut buf_b = [0; 1024];
     ///         let mut bufs = [
@@ -392,8 +357,7 @@ impl UnixStream {
     ///             IoSliceMut::new(&mut buf_b),
     ///         ];
     ///
-    ///         // Try to read data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match stream.try_read_vectored(&mut bufs) {
     ///             Ok(0) => break,
     ///             Ok(n) => {
@@ -418,27 +382,23 @@ impl UnixStream {
     }
 
     cfg_io_util! {
-        /// Tries to read data from the stream into the provided buffer, advancing the
-        /// buffer's internal cursor, returning how many bytes were read.
+        /// 尝试把 stream 中的数据读入实现 [`BufMut`] 的缓冲区，推进缓冲区内部游标，并返回读取的字节数。
         ///
-        /// Receives any pending data from the socket but does not wait for new data
-        /// to arrive. On success, returns the number of bytes read. Because
-        /// `try_read_buf()` is non-blocking, the buffer does not have to be stored by
-        /// the async task and can exist entirely on the stack.
+        /// 本方法只读取已经到达的数据，不会等待新数据。由于 `try_read_buf()` 是非阻塞调用，缓冲区
+        /// 不需要被 future 保存，可以完全位于当前栈帧。
         ///
-        /// Usually, [`readable()`] or [`ready()`] is used with this function.
+        /// 通常先等待 [`readable()`] 或 [`ready()`]，再调用本方法消耗 readiness。
         ///
         /// [`readable()`]: UnixStream::readable()
         /// [`ready()`]: UnixStream::ready()
         ///
-        /// # Return
+        /// # 返回值
         ///
-        /// If data is successfully read, `Ok(n)` is returned, where `n` is the
-        /// number of bytes read. `Ok(0)` indicates the stream's read half is closed
-        /// and will no longer yield data. If the stream is not ready to read data
-        /// `Err(io::ErrorKind::WouldBlock)` is returned.
+        /// 成功读取时返回 `Ok(n)`，其中 `n` 是读取的字节数。`Ok(0)` 表示 stream 的读半部已经关闭，
+        /// 不会再产生数据。如果 stream 当前没有可读数据，返回
+        /// `Err(io::ErrorKind::WouldBlock)`。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// use tokio::net::UnixStream;
@@ -447,19 +407,18 @@ impl UnixStream {
         ///
         /// #[tokio::main]
         /// async fn main() -> Result<(), Box<dyn Error>> {
-        ///     // Connect to a peer
+        ///     // 连接到对端
         ///     let dir = tempfile::tempdir().unwrap();
         ///     let bind_path = dir.path().join("bind_path");
         ///     let stream = UnixStream::connect(bind_path).await?;
         ///
         ///     loop {
-        ///         // Wait for the socket to be readable
+        ///         // 等待 socket 变为可读
         ///         stream.readable().await?;
         ///
         ///         let mut buf = Vec::with_capacity(4096);
         ///
-        ///         // Try to read data, this may still fail with `WouldBlock`
-        ///         // if the readiness event is a false positive.
+        ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
         ///         match stream.try_read_buf(&mut buf) {
         ///             Ok(0) => break,
         ///             Ok(n) => {
@@ -485,8 +444,8 @@ impl UnixStream {
                 let dst =
                     unsafe { &mut *(dst as *mut _ as *mut [std::mem::MaybeUninit<u8>] as *mut [u8]) };
 
-                // Safety: We trust `UnixStream::read` to have filled up `n` bytes in the
-                // buffer.
+                // 安全性：`dst` 指向 `BufMut` 暴露的未初始化备用容量；`read` 成功返回的
+                // `n` 表示内核已经初始化了前 `n` 个字节。
                 let n = (&*self.io).read(dst)?;
 
                 unsafe {
@@ -498,19 +457,16 @@ impl UnixStream {
         }
     }
 
-    /// Waits for the socket to become writable.
+    /// 等待 socket 变为可写。
     ///
-    /// This function is equivalent to `ready(Interest::WRITABLE)` and is usually
-    /// paired with `try_write()`.
+    /// 本方法等价于 `ready(Interest::WRITABLE)`，通常与 `try_write()` 搭配使用。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. Once a readiness event occurs, the method
-    /// will continue to return immediately until the readiness event is
-    /// consumed by an attempt to write that fails with `WouldBlock` or
-    /// `Poll::Pending`.
+    /// 本方法是取消安全的。一旦可写事件被缓存，在一次写入尝试因 `WouldBlock`
+    /// 或 `Poll::Pending` 清除该事件之前，后续调用都会立即返回。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UnixStream;
@@ -519,17 +475,16 @@ impl UnixStream {
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn Error>> {
-    ///     // Connect to a peer
+    ///     // 连接到对端
     ///     let dir = tempfile::tempdir().unwrap();
     ///     let bind_path = dir.path().join("bind_path");
     ///     let stream = UnixStream::connect(bind_path).await?;
     ///
     ///     loop {
-    ///         // Wait for the socket to be writable
+    ///         // 等待 socket 变为可写
     ///         stream.writable().await?;
     ///
-    ///         // Try to write data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试写入数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match stream.try_write(b"hello world") {
     ///             Ok(n) => {
     ///                 break;
@@ -551,54 +506,46 @@ impl UnixStream {
         Ok(())
     }
 
-    /// Polls for write readiness.
+    /// 轮询写 readiness。
     ///
-    /// If the unix stream is not currently ready for writing, this method will
-    /// store a clone of the `Waker` from the provided `Context`. When the unix
-    /// stream becomes ready for writing, `Waker::wake` will be called on the
-    /// waker.
+    /// 如果 Unix stream 当前不可写，本方法会保存传入 `Context` 中的 `Waker`。当 stream
+    /// 之后变为可写时，该 waker 会被唤醒。
     ///
-    /// Note that on multiple calls to `poll_write_ready` or `poll_write`, only
-    /// the `Waker` from the `Context` passed to the most recent call is
-    /// scheduled to receive a wakeup. (However, `poll_read_ready` retains a
-    /// second, independent waker.)
+    /// 多次调用 `poll_write_ready` 或 `poll_write` 时，只有最近一次调用传入的 `Context`
+    /// 中的 `Waker` 会被保留。读方向保留独立的 waker，不受写方向覆盖影响。
     ///
-    /// This function is intended for cases where creating and pinning a future
-    /// via [`writable`] is not feasible. Where possible, using [`writable`] is
-    /// preferred, as this supports polling from multiple tasks at once.
+    /// 本函数用于无法创建并 pin 住 [`writable`] future 的场景。只要可行，应优先使用
+    /// [`writable`]，因为它支持多个任务同时等待。
     ///
-    /// # Return value
+    /// # 返回值
     ///
-    /// The function returns:
+    /// 本函数返回：
     ///
-    /// * `Poll::Pending` if the unix stream is not ready for writing.
-    /// * `Poll::Ready(Ok(()))` if the unix stream is ready for writing.
-    /// * `Poll::Ready(Err(e))` if an error is encountered.
+    /// * Unix stream 当前不可写时返回 `Poll::Pending`。
+    /// * Unix stream 可写时返回 `Poll::Ready(Ok(()))`。
+    /// * 遇到错误时返回 `Poll::Ready(Err(e))`。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This function may encounter any standard I/O error except `WouldBlock`.
+    /// 本函数可能遇到除 `WouldBlock` 之外的任何标准 I/O 错误。
     ///
     /// [`writable`]: method@Self::writable
     pub fn poll_write_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.io.registration().poll_write_ready(cx).map_ok(|_| ())
     }
 
-    /// Tries to write a buffer to the stream, returning how many bytes were
-    /// written.
+    /// 尝试把一个缓冲区写入 stream，并返回写入的字节数。
     ///
-    /// The function will attempt to write the entire contents of `buf`, but
-    /// only part of the buffer may be written.
+    /// 本方法会尝试写入 `buf` 的全部内容，但底层 socket 可能只接受其中一部分。
     ///
-    /// This function is usually paired with `writable()`.
+    /// 通常先等待 `writable()`，再调用本方法消耗写 readiness。
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully written, `Ok(n)` is returned, where `n` is the
-    /// number of bytes written. If the stream is not ready to write data,
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 成功写入时返回 `Ok(n)`，其中 `n` 是写入的字节数。如果 stream 当前不可写，返回
+    /// `Err(io::ErrorKind::WouldBlock)`，并清理已缓存的写 readiness。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UnixStream;
@@ -607,17 +554,16 @@ impl UnixStream {
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn Error>> {
-    ///     // Connect to a peer
+    ///     // 连接到对端
     ///     let dir = tempfile::tempdir().unwrap();
     ///     let bind_path = dir.path().join("bind_path");
     ///     let stream = UnixStream::connect(bind_path).await?;
     ///
     ///     loop {
-    ///         // Wait for the socket to be writable
+    ///         // 等待 socket 变为可写
     ///         stream.writable().await?;
     ///
-    ///         // Try to write data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试写入数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match stream.try_write(b"hello world") {
     ///             Ok(n) => {
     ///                 break;
@@ -640,25 +586,21 @@ impl UnixStream {
             .try_io(Interest::WRITABLE, || (&*self.io).write(buf))
     }
 
-    /// Tries to write several buffers to the stream, returning how many bytes
-    /// were written.
+    /// 尝试把一组缓冲区写入 stream，并返回写入的总字节数。
     ///
-    /// Data is written from each buffer in order, with the final buffer read
-    /// from possible being only partially consumed. This method behaves
-    /// equivalently to a single call to [`try_write()`] with concatenated
-    /// buffers.
+    /// 数据会按顺序从每个缓冲区写出，最后一个被读取的缓冲区可能只消耗一部分。语义等价于把这些
+    /// buffer 拼接后调用一次 [`try_write()`]。
     ///
-    /// This function is usually paired with `writable()`.
+    /// 通常先等待 `writable()`，再调用本方法消耗写 readiness。
     ///
     /// [`try_write()`]: UnixStream::try_write()
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully written, `Ok(n)` is returned, where `n` is the
-    /// number of bytes written. If the stream is not ready to write data,
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 成功写入时返回 `Ok(n)`，其中 `n` 是写入的字节数。如果 stream 当前不可写，返回
+    /// `Err(io::ErrorKind::WouldBlock)`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UnixStream;
@@ -667,7 +609,7 @@ impl UnixStream {
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn Error>> {
-    ///     // Connect to a peer
+    ///     // 连接到对端
     ///     let dir = tempfile::tempdir().unwrap();
     ///     let bind_path = dir.path().join("bind_path");
     ///     let stream = UnixStream::connect(bind_path).await?;
@@ -675,11 +617,10 @@ impl UnixStream {
     ///     let bufs = [io::IoSlice::new(b"hello "), io::IoSlice::new(b"world")];
     ///
     ///     loop {
-    ///         // Wait for the socket to be writable
+    ///         // 等待 socket 变为可写
     ///         stream.writable().await?;
     ///
-    ///         // Try to write data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试写入数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match stream.try_write_vectored(&bufs) {
     ///             Ok(n) => {
     ///                 break;
@@ -702,34 +643,24 @@ impl UnixStream {
             .try_io(Interest::WRITABLE, || (&*self.io).write_vectored(buf))
     }
 
-    /// Tries to read or write from the socket using a user-provided IO operation.
+    /// 使用调用方提供的 I/O 操作尝试读写 socket。
     ///
-    /// If the socket is ready, the provided closure is called. The closure
-    /// should attempt to perform IO operation on the socket by manually
-    /// calling the appropriate syscall. If the operation fails because the
-    /// socket is not actually ready, then the closure should return a
-    /// `WouldBlock` error and the readiness flag is cleared. The return value
-    /// of the closure is then returned by `try_io`.
+    /// 如果 socket 已就绪，传入的闭包会被调用。闭包应手动执行相应的系统调用。如果操作因为
+    /// socket 实际并未就绪而失败，闭包应返回 `WouldBlock`；Tokio 随后会清除对应 readiness
+    /// 标志。闭包的返回值会作为 `try_io` 的返回值。
     ///
-    /// If the socket is not ready, then the closure is not called
-    /// and a `WouldBlock` error is returned.
+    /// 如果 socket 未就绪，闭包不会被调用，并直接返回 `WouldBlock`。
     ///
-    /// The closure should only return a `WouldBlock` error if it has performed
-    /// an IO operation on the socket that failed due to the socket not being
-    /// ready. Returning a `WouldBlock` error in any other situation will
-    /// incorrectly clear the readiness flag, which can cause the socket to
-    /// behave incorrectly.
+    /// 闭包只有在已经执行 I/O 操作且该操作因 socket 未就绪失败时，才应返回 `WouldBlock`。
+    /// 在其它情况下返回 `WouldBlock` 会错误清除 readiness 标志，导致 socket 行为异常。
     ///
-    /// The closure should not perform the IO operation using any of the methods
-    /// defined on the Tokio `UnixStream` type, as this will mess with the
-    /// readiness flag and can cause the socket to behave incorrectly.
+    /// 闭包不应调用 Tokio `UnixStream` 上定义的 I/O 方法来执行操作，因为这些方法也会操作
+    /// readiness 标志，可能与外层 `try_io` 互相干扰。
     ///
-    /// This method is not intended to be used with combined interests.
-    /// The closure should perform only one type of IO operation, so it should not
-    /// require more than one ready state. This method may panic or sleep forever
-    /// if it is called with a combined interest.
+    /// 本方法不适合与组合 `Interest` 一起使用。闭包应只执行一种 I/O 操作，因此不应依赖多个
+    /// ready 状态；如果传入组合 interest，本方法可能 panic 或永久等待。
     ///
-    /// Usually, [`readable()`], [`writable()`] or [`ready()`] is used with this function.
+    /// 通常会先通过 [`readable()`]、[`writable()`] 或 [`ready()`] 等待 readiness，再使用本函数。
     ///
     /// [`readable()`]: UnixStream::readable()
     /// [`writable()`]: UnixStream::writable()
@@ -744,31 +675,20 @@ impl UnixStream {
             .try_io(interest, || self.io.try_io(f))
     }
 
-    /// Reads or writes from the socket using a user-provided IO operation.
+    /// 使用调用方提供的 I/O 操作循环读写 socket。
     ///
-    /// The readiness of the socket is awaited and when the socket is ready,
-    /// the provided closure is called. The closure should attempt to perform
-    /// IO operation on the socket by manually calling the appropriate syscall.
-    /// If the operation fails because the socket is not actually ready,
-    /// then the closure should return a `WouldBlock` error. In such case the
-    /// readiness flag is cleared and the socket readiness is awaited again.
-    /// This loop is repeated until the closure returns an `Ok` or an error
-    /// other than `WouldBlock`.
+    /// 本方法先等待 socket readiness，再调用传入闭包。闭包应手动执行相应系统调用；如果操作
+    /// 因 socket 实际未就绪而失败，应返回 `WouldBlock`。此时 Tokio 会清除 readiness 并重新等待。
+    /// 循环会持续到闭包返回 `Ok` 或非 `WouldBlock` 错误为止。
     ///
-    /// The closure should only return a `WouldBlock` error if it has performed
-    /// an IO operation on the socket that failed due to the socket not being
-    /// ready. Returning a `WouldBlock` error in any other situation will
-    /// incorrectly clear the readiness flag, which can cause the socket to
-    /// behave incorrectly.
+    /// 闭包只有在已经执行 I/O 操作且该操作因 socket 未就绪失败时，才应返回 `WouldBlock`。
+    /// 在其它情况下返回 `WouldBlock` 会错误清除 readiness 标志，导致 socket 行为异常。
     ///
-    /// The closure should not perform the IO operation using any of the methods
-    /// defined on the Tokio `UnixStream` type, as this will mess with the
-    /// readiness flag and can cause the socket to behave incorrectly.
+    /// 闭包不应调用 Tokio `UnixStream` 上定义的 I/O 方法来执行操作，因为这些方法也会操作
+    /// readiness 标志，可能与外层 `async_io` 互相干扰。
     ///
-    /// This method is not intended to be used with combined interests.
-    /// The closure should perform only one type of IO operation, so it should not
-    /// require more than one ready state. This method may panic or sleep forever
-    /// if it is called with a combined interest.
+    /// 本方法不适合与组合 `Interest` 一起使用。闭包应只执行一种 I/O 操作，因此不应依赖多个
+    /// ready 状态；如果传入组合 interest，本方法可能 panic 或永久等待。
     pub async fn async_io<R>(
         &self,
         interest: Interest,
@@ -780,25 +700,23 @@ impl UnixStream {
             .await
     }
 
-    /// Creates new [`UnixStream`] from a [`std::os::unix::net::UnixStream`].
+    /// 从已有的 [`std::os::unix::net::UnixStream`] 创建 Tokio [`UnixStream`]。
     ///
-    /// This function is intended to be used to wrap a `UnixStream` from the
-    /// standard library in the Tokio equivalent.
+    /// 这个入口适合先用标准库或平台 API 完成 socket 创建和选项配置，再把已连接的 stream
+    /// 交给 Tokio 运行时驱动。转换不会重新连接远端，只负责把已有 stream 注册到当前运行时的
+    /// I/O driver。
     ///
-    /// # Notes
+    /// # 前置条件
     ///
-    /// The caller is responsible for ensuring that the stream is in
-    /// non-blocking mode. Otherwise all I/O operations on the stream
-    /// will block the thread, which will cause unexpected behavior.
-    /// Non-blocking mode can be set using [`set_nonblocking`].
+    /// 调用方必须保证传入的 stream 已经处于 nonblocking 模式。否则任意 I/O 操作都可能阻塞运行时
+    /// 工作线程，导致同一线程上的其它任务无法推进。可以使用 [`set_nonblocking`] 设置该模式。
     ///
-    /// Passing a listener in blocking mode is always erroneous,
-    /// and the behavior in that case may change in the future.
-    /// For example, it could panic.
+    /// 传入 blocking stream 始终是错误用法；未来版本可能把这种情况改为 panic 或其它更早暴露的
+    /// 失败形式。
     ///
     /// [`set_nonblocking`]: std::os::unix::net::UnixStream::set_nonblocking
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UnixStream;
@@ -813,14 +731,12 @@ impl UnixStream {
     /// # }
     /// ```
     ///
-    /// # Panics
+    /// # Panic
     ///
-    /// This function panics if it is not called from within a runtime with
-    /// IO enabled.
+    /// 如果当前线程没有进入启用了 I/O 的 Tokio runtime，本函数会 panic。
     ///
-    /// The runtime is usually set implicitly when this function is called
-    /// from a future driven by a tokio runtime, otherwise runtime can be set
-    /// explicitly with [`Runtime::enter`](crate::runtime::Runtime::enter) function.
+    /// 在 Tokio runtime 驱动的 future 中调用时，运行时上下文通常已经隐式设置；在其它线程中调用时，
+    /// 需要先使用 [`Runtime::enter`](crate::runtime::Runtime::enter) 显式进入对应 runtime。
     #[track_caller]
     pub fn from_std(stream: net::UnixStream) -> io::Result<UnixStream> {
         check_socket_for_blocking(&stream)?;
@@ -831,13 +747,13 @@ impl UnixStream {
         Ok(UnixStream { io })
     }
 
-    /// Turns a [`tokio::net::UnixStream`] into a [`std::os::unix::net::UnixStream`].
+    /// 将 [`tokio::net::UnixStream`] 转回 [`std::os::unix::net::UnixStream`]。
     ///
-    /// The returned [`std::os::unix::net::UnixStream`] will have nonblocking
-    /// mode set as `true`.  Use [`set_nonblocking`] to change the blocking
-    /// mode if needed.
+    /// 转换会移出底层文件描述符并注销 Tokio 的 I/O registration。返回的标准库 stream 仍保持
+    /// nonblocking 模式；如果后续要在同步代码中使用，需要按需调用 [`set_nonblocking`] 调整。
+    /// 调用本函数后，原 Tokio stream 的异步 readiness 状态和已注册 waker 都不再可用。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::error::Error;
@@ -848,7 +764,7 @@ impl UnixStream {
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn Error>> {
-    /// #   if cfg!(miri) { return Ok(()); } // No `socket` in miri.
+    /// #   if cfg!(miri) { return Ok(()); } // Miri 不支持 `socket`。
     ///     let dir = tempfile::tempdir().unwrap();
     ///     let bind_path = dir.path().join("bind_path");
     ///
@@ -877,11 +793,10 @@ impl UnixStream {
             .map(|raw_fd| unsafe { std::os::unix::net::UnixStream::from_raw_fd(raw_fd) })
     }
 
-    /// Creates an unnamed pair of connected sockets.
+    /// 创建一对 unnamed 且互相连接的 Unix socket。
     ///
-    /// This function will create a pair of interconnected Unix sockets for
-    /// communicating back and forth between one another. Each socket will
-    /// be associated with the default event loop's handle.
+    /// 本函数会创建一对可双向通信的本地 socket，并把两个端点都注册到当前 Tokio runtime 的
+    /// I/O driver。这类 socket 不绑定文件系统路径，适合构建本地测试通道或进程内通信。
     pub fn pair() -> io::Result<(UnixStream, UnixStream)> {
         let (a, b) = mio::net::UnixStream::pair()?;
         let a = UnixStream::new(a)?;
@@ -895,9 +810,9 @@ impl UnixStream {
         Ok(UnixStream { io })
     }
 
-    /// Returns the socket address of the local half of this connection.
+    /// 返回该连接本地 half 的 socket 地址。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UnixStream;
@@ -915,9 +830,9 @@ impl UnixStream {
         self.io.local_addr().map(SocketAddr)
     }
 
-    /// Returns the socket address of the remote half of this connection.
+    /// 返回该连接远端 half 的 socket 地址。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UnixStream;
@@ -935,47 +850,48 @@ impl UnixStream {
         self.io.peer_addr().map(SocketAddr)
     }
 
-    /// Returns effective credentials of the process which called `connect` or `pair`.
+    /// 返回调用 `connect` 或 `pair` 的对端进程有效凭据。
+    ///
+    /// 可用字段取决于目标平台；PID 可能因为内核接口限制而为 `None`。
     pub fn peer_cred(&self) -> io::Result<UCred> {
         ucred::get_peer_cred(self)
     }
 
-    /// Returns the value of the `SO_ERROR` option.
+    /// 读取并清除该 stream 的 `SO_ERROR` 选项。
+    ///
+    /// 这通常用于检查之前异步 connect 或 socket 操作留下的延迟错误。操作系统会在读取后清除
+    /// 已记录错误，因此多次调用不一定返回同一个错误。
     pub fn take_error(&self) -> io::Result<Option<io::Error>> {
         self.io.take_error()
     }
 
-    /// Shuts down the read, write, or both halves of this connection.
+    /// 关闭该连接的读方向、写方向或双向。
     ///
-    /// This function will cause all pending and future I/O calls on the
-    /// specified portions to immediately return with an appropriate value
-    /// (see the documentation of `Shutdown`).
+    /// 本函数会让指定方向上正在等待和后续发起的 I/O 立即以相应结果返回；具体语义见
+    /// [`Shutdown`] 文档。
     pub(super) fn shutdown_std(&self, how: Shutdown) -> io::Result<()> {
         self.io.shutdown(how)
     }
 
-    // These lifetime markers also appear in the generated documentation, and make
-    // it more clear that this is a *borrowed* split.
+    // 这些生命周期标记也会出现在生成的文档中，用来明确说明这是借用型 split。
     #[allow(clippy::needless_lifetimes)]
-    /// Splits a `UnixStream` into a read half and a write half, which can be used
-    /// to read and write the stream concurrently.
+    /// 把 `UnixStream` 拆成可并发读写的借用读半部和写半部。
     ///
-    /// This method is more efficient than [`into_split`], but the halves cannot be
-    /// moved into independently spawned tasks.
+    /// 该方法比 [`into_split`] 更高效，因为不需要堆分配；但两个 half 借用于原始 stream，
+    /// 不能移动到独立 spawn 的任务中。
     ///
     /// [`into_split`]: Self::into_split()
     pub fn split<'a>(&'a mut self) -> (ReadHalf<'a>, WriteHalf<'a>) {
         split(self)
     }
 
-    /// Splits a `UnixStream` into a read half and a write half, which can be used
-    /// to read and write the stream concurrently.
+    /// 把 `UnixStream` 拆成可并发读写的拥有型读半部和写半部。
     ///
-    /// Unlike [`split`], the owned halves can be moved to separate tasks, however
-    /// this comes at the cost of a heap allocation.
+    /// 与 [`split`] 不同，拥有型 half 可以移动到不同任务中；代价是需要一次堆分配，并通过
+    /// `Arc` 共享底层 stream。
     ///
-    /// **Note:** Dropping the write half will only shut down the write half of the
-    /// stream. This is equivalent to calling [`shutdown()`] on the `UnixStream`.
+    /// **注意：** 丢弃写半部只会关闭 stream 的写方向，等价于在 `UnixStream` 上调用
+    /// [`shutdown()`]。
     ///
     /// [`split`]: Self::split()
     /// [`shutdown()`]: fn@crate::io::AsyncWriteExt::shutdown
@@ -987,10 +903,9 @@ impl UnixStream {
 impl TryFrom<net::UnixStream> for UnixStream {
     type Error = io::Error;
 
-    /// Consumes stream, returning the tokio I/O object.
+    /// 消耗标准库 stream，返回对应的 Tokio I/O 对象。
     ///
-    /// This is equivalent to
-    /// [`UnixStream::from_std(stream)`](UnixStream::from_std).
+    /// 这等价于调用 [`UnixStream::from_std(stream)`](UnixStream::from_std)。
     fn try_from(stream: net::UnixStream) -> io::Result<Self> {
         Self::from_std(stream)
     }
@@ -1038,18 +953,18 @@ impl AsyncWrite for UnixStream {
 }
 
 impl UnixStream {
-    // == Poll IO functions that takes `&self` ==
+    // == 接收 `&self` 的 poll I/O 内部函数 ==
     //
-    // To read or write without mutable access to the `UnixStream`, combine the
-    // `poll_read_ready` or `poll_write_ready` methods with the `try_read` or
-    // `try_write` methods.
+    // 没有 `UnixStream` 可变访问权时，可以把 `poll_read_ready` / `poll_write_ready`
+    // 与 `try_read` / `try_write` 组合使用。
 
     pub(crate) fn poll_read_priv(
         &self,
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        // Safety: `UnixStream::read` correctly handles reads into uninitialized memory
+        // 安全性：`UnixStream::read` 正确处理读入未初始化内存的场景；`PollEvented`
+        // 只会把已成功读取的字节标记为初始化。
         unsafe { self.io.poll_read(cx, buf) }
     }
 

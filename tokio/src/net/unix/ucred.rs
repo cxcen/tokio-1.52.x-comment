@@ -1,31 +1,36 @@
 use crate::net::unix;
 
-/// Credentials of a process.
+/// Unix 对端进程的凭据。
+///
+/// `UCred` 是 `UnixStream::peer_cred` 暴露的平台凭据快照。不同操作系统能提供的字段不同：
+/// UID/GID 始终以 Tokio 的统一别名返回，PID 只在内核接口能可靠提供时才是 `Some`。
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
 pub struct UCred {
-    /// PID (process ID) of the process.
+    /// 对端进程的 PID。
+    ///
+    /// 某些平台无法从 Unix socket 查询 PID，此时该字段为 `None`。
     pid: Option<unix::pid_t>,
-    /// UID (user ID) of the process.
+    /// 对端进程的有效用户 ID。
     uid: unix::uid_t,
-    /// GID (group ID) of the process.
+    /// 对端进程的有效组 ID。
     gid: unix::gid_t,
 }
 
 impl UCred {
-    /// Gets UID (user ID) of the process.
+    /// 返回对端进程的有效用户 ID。
     pub fn uid(&self) -> unix::uid_t {
         self.uid
     }
 
-    /// Gets GID (group ID) of the process.
+    /// 返回对端进程的有效组 ID。
     pub fn gid(&self) -> unix::gid_t {
         self.gid
     }
 
-    /// Gets PID (process ID) of the process.
+    /// 返回对端进程的 PID。
     ///
-    /// This is only implemented under Linux, Android, iOS, macOS, Solaris,
-    /// Illumos and Cygwin. On other platforms this will always return `None`.
+    /// 只有 Linux、Android、iOS、macOS、Solaris、Illumos 和 Cygwin 等平台实现了该查询。
+    /// 在其它平台上，该方法始终返回 `None`。
     pub fn pid(&self) -> Option<unix::pid_t> {
         self.pid
     }
@@ -93,6 +98,8 @@ pub(crate) mod impl_linux {
     pub(crate) fn get_peer_cred(sock: &UnixStream) -> io::Result<super::UCred> {
         use std::os::unix::io::AsRawFd;
 
+        // 安全性：`raw_fd` 来自仍存活的 `UnixStream`，`ucred` 和长度变量都是有效的可写
+        // 栈地址；`getsockopt` 在成功且返回长度匹配时才会被读取。
         unsafe {
             let raw_fd = sock.as_raw_fd();
 
@@ -104,7 +111,7 @@ pub(crate) mod impl_linux {
 
             let ucred_size = mem::size_of::<ucred>();
 
-            // These paranoid checks should be optimized-out
+            // 这些防御性检查应在优化后消除；它们保证后续转换到 `socklen_t` 不会截断。
             assert!(mem::size_of::<u32>() <= mem::size_of::<usize>());
             assert!(ucred_size <= u32::MAX as usize);
 
@@ -140,6 +147,8 @@ pub(crate) mod impl_netbsd {
     use std::os::unix::io::AsRawFd;
 
     pub(crate) fn get_peer_cred(sock: &UnixStream) -> io::Result<super::UCred> {
+        // 安全性：`raw_fd` 来自仍存活的 `UnixStream`，`unpcbid` 和长度变量都是有效的可写
+        // 栈地址；只有当内核报告成功且返回长度与结构体大小一致时才读取字段。
         unsafe {
             let raw_fd = sock.as_raw_fd();
 
@@ -182,6 +191,8 @@ pub(crate) mod impl_bsd {
     use std::os::unix::io::AsRawFd;
 
     pub(crate) fn get_peer_cred(sock: &UnixStream) -> io::Result<super::UCred> {
+        // 安全性：`raw_fd` 来自仍存活的 `UnixStream`；`uid` 和 `gid` 是有效的
+        // `MaybeUninit` 输出地址，只有 `getpeereid` 成功后才执行 `assume_init`。
         unsafe {
             let raw_fd = sock.as_raw_fd();
 
@@ -220,6 +231,8 @@ pub(crate) mod impl_macos {
     use std::os::unix::io::AsRawFd;
 
     pub(crate) fn get_peer_cred(sock: &UnixStream) -> io::Result<super::UCred> {
+        // 安全性：`raw_fd` 来自仍存活的 `UnixStream`；各 `MaybeUninit` 输出地址有效，
+        // 并且只在对应系统调用成功、长度检查通过后读取初始化后的值。
         unsafe {
             let raw_fd = sock.as_raw_fd();
 
@@ -264,6 +277,8 @@ pub(crate) mod impl_solaris {
     use std::ptr;
 
     pub(crate) fn get_peer_cred(sock: &UnixStream) -> io::Result<super::UCred> {
+        // 安全性：`raw_fd` 来自仍存活的 `UnixStream`；`getpeerucred` 成功时会写入一个有效
+        // `ucred_t` 指针，本函数在读取字段后立即调用 `ucred_free` 释放它。
         unsafe {
             let raw_fd = sock.as_raw_fd();
 
@@ -296,6 +311,8 @@ pub(crate) mod impl_aix {
     use std::os::unix::io::AsRawFd;
 
     pub(crate) fn get_peer_cred(sock: &UnixStream) -> io::Result<super::UCred> {
+        // 安全性：`raw_fd` 来自仍存活的 `UnixStream`；`uid` 和 `gid` 是有效的
+        // `MaybeUninit` 输出地址，只有 `getpeereid` 成功后才读取。
         unsafe {
             let raw_fd = sock.as_raw_fd();
 

@@ -1,8 +1,8 @@
 use std::io;
 
-/// An interface for killing a running process.
+/// 用于终止正在运行进程的内部接口。
 pub(crate) trait Kill {
-    /// Forcefully kills the process.
+    /// 强制终止进程。
     fn kill(&mut self) -> io::Result<()>;
 }
 

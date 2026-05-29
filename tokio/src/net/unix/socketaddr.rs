@@ -1,37 +1,39 @@
 use std::fmt;
 use std::path::Path;
 
-/// An address associated with a Tokio Unix socket.
+/// 与 Tokio Unix socket 关联的地址。
 ///
-/// This type is a thin wrapper around [`std::os::unix::net::SocketAddr`]. You
-/// can convert to and from the standard library `SocketAddr` type using the
-/// [`From`] trait.
+/// 该类型是 [`std::os::unix::net::SocketAddr`] 的轻量封装，用于让 Tokio 的 Unix
+/// socket API 在公开类型上保持一致。可以通过 [`From`] trait 与标准库
+/// `SocketAddr` 互相转换。
 #[derive(Clone)]
 pub struct SocketAddr(pub(super) std::os::unix::net::SocketAddr);
 
 impl SocketAddr {
-    /// Returns `true` if the address is unnamed.
+    /// 如果地址是 unnamed 地址，返回 `true`。
     ///
-    /// Documentation reflected in [`SocketAddr`].
+    /// 该方法直接反映标准库 [`SocketAddr`] 的语义：unnamed 地址通常出现在未绑定或由
+    /// `socketpair` 创建的 Unix socket 上。
     ///
     /// [`SocketAddr`]: std::os::unix::net::SocketAddr
     pub fn is_unnamed(&self) -> bool {
         self.0.is_unnamed()
     }
 
-    /// Returns the contents of this address if it is a `pathname` address.
+    /// 如果该地址是路径名地址，返回其中的路径。
     ///
-    /// Documentation reflected in [`SocketAddr`].
+    /// 该方法直接反映标准库 [`SocketAddr`] 的语义。返回的路径借用于地址对象本身，不会复制
+    /// 或规范化文件系统路径。
     ///
     /// [`SocketAddr`]: std::os::unix::net::SocketAddr
     pub fn as_pathname(&self) -> Option<&Path> {
         self.0.as_pathname()
     }
 
-    /// Returns the contents of this address if it is in the abstract namespace.
+    /// 如果该地址位于 abstract namespace，返回其中的名称字节。
     ///
-    /// Documentation reflected in [`SocketAddrExt`].
-    /// The abstract namespace is a Linux-specific feature.
+    /// 该方法直接反映 [`SocketAddrExt`] 的语义。abstract namespace 是 Linux/Android
+    /// 专属能力，名称不是文件系统路径，也不会在文件系统中留下 socket 节点。
     ///
     ///
     /// [`SocketAddrExt`]: std::os::linux::net::SocketAddrExt

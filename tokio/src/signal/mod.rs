@@ -1,16 +1,15 @@
-//! Asynchronous signal handling for Tokio.
+//! Tokio 的异步信号处理支持。
 //!
-//! Note that signal handling is in general a very tricky topic and should be
-//! used with great care. This crate attempts to implement 'best practice' for
-//! signal handling, but it should be evaluated for your own applications' needs
-//! to see if it's suitable.
+//! 信号处理本身包含全局处理器、平台默认行为和事件合并等微妙语义，使用时需要谨慎。Tokio 尽量采用
+//! 通用的最佳实践把操作系统信号转换成异步通知，但应用仍应结合自身的关闭、重载和清理策略评估这些
+//! 语义是否合适。
 //!
-//! There are some fundamental limitations of this crate documented on the OS
-//! specific structures, as well.
+//! 平台特定结构的文档中记录了该模块无法规避的基础限制，例如 Unix 信号处理器无法恢复默认行为、
+//! Windows 控制事件可能影响整个进程等。
 //!
-//! # Examples
+//! # 示例
 //!
-//! Print on "ctrl-c" notification.
+//! 收到 `"ctrl-c"` 通知后打印消息。
 //!
 //! ```rust,no_run
 //! use tokio::signal;
@@ -23,7 +22,7 @@
 //! }
 //! ```
 //!
-//! Wait for `SIGHUP` on Unix
+//! 在 Unix 上等待 `SIGHUP`。
 //!
 //! ```rust,no_run
 //! # #[cfg(unix)] {
@@ -31,10 +30,10 @@
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     // An infinite stream of hangup signals.
+//!     // 无限接收 hangup 信号的流。
 //!     let mut stream = signal(SignalKind::hangup())?;
 //!
-//!     // Print whenever a HUP signal is received
+//!     // 每次收到 HUP 信号时打印。
 //!     loop {
 //!         stream.recv().await;
 //!         println!("got signal HUP");

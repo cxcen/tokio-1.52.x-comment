@@ -1,5 +1,4 @@
-//! Stub implementations for the platform API so that rustdoc can build linkable
-//! documentation on non-windows platforms.
+//! 平台 API 的 stub 实现，用于在非 Windows 平台上生成可链接的 rustdoc 文档。
 
 use crate::signal::RxFuture;
 use std::io;

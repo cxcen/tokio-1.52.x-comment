@@ -1,19 +1,13 @@
-//! Windows asynchronous process handling.
+//! Windows 异步进程处理。
 //!
-//! Like with Unix we don't actually have a way of registering a process with an
-//! IOCP object. As a result we similarly need another mechanism for getting a
-//! signal when a process has exited. For now this is implemented with the
-//! `RegisterWaitForSingleObject` function in the kernel32.dll.
+//! 与 Unix 类似，Windows 也不能把进程直接注册到 IOCP 对象上。因此需要另一个机制在进程退出时获得通知。
+//! 当前实现使用 kernel32.dll 中的 `RegisterWaitForSingleObject`。
 //!
-//! This strategy is the same that libuv takes and essentially just queues up a
-//! wait for the process in a kernel32-specific thread pool. Once the object is
-//! notified (e.g. the process exits) then we have a callback that basically
-//! just completes a `Oneshot`.
+//! 该策略与 libuv 类似：把进程句柄的等待注册到 kernel32 专用线程池中。对象被通知后（例如进程退出），
+//! 回调会完成一个 `oneshot`，从而唤醒等待该子进程的 future。
 //!
-//! The `poll_exit` implementation will attempt to wait for the process in a
-//! nonblocking fashion, but failing that it'll fire off a
-//! `RegisterWaitForSingleObject` and then wait on the other end of the oneshot
-//! from then on out.
+//! `poll_exit` 会先尝试非阻塞地等待进程；如果尚未退出，就注册 `RegisterWaitForSingleObject`，
+//! 之后等待 oneshot 的另一端完成。
 
 use crate::io::{blocking::Blocking, AsyncRead, AsyncWrite, ReadBuf};
 use crate::process::kill::Kill;
@@ -119,6 +113,8 @@ impl Future for Child {
             let (tx, rx) = oneshot::channel();
             let ptr = Box::into_raw(Box::new(Some(tx)));
             let mut wait_object = null_mut();
+            // 安全性：传入的是当前进程子进程对象的有效 handle，`ptr` 指向堆上分配的 `Option<Sender>`，
+            // 会在回调或失败路径中重新接管并释放；注册使用 `WT_EXECUTEONLYONCE`，回调最多触发一次。
             let rc = unsafe {
                 RegisterWaitForSingleObject(
                     &mut wait_object,
@@ -131,6 +127,7 @@ impl Future for Child {
             };
             if rc == 0 {
                 let err = io::Error::last_os_error();
+                // 安全性：注册失败时 Windows 不会接管回调数据，`ptr` 仍由当前函数拥有。
                 drop(unsafe { Box::from_raw(ptr) });
                 return Poll::Ready(Err(err));
             }
@@ -151,6 +148,8 @@ impl AsRawHandle for Child {
 
 impl Drop for Waiting {
     fn drop(&mut self) {
+        // 安全性：`wait_object` 来自成功的 `RegisterWaitForSingleObject`；注销后，`tx` 指向的 box
+        // 仍由 `Waiting` 持有，重新构造成 `Box` 以释放未被回调消费的 sender。
         unsafe {
             let rc = UnregisterWaitEx(self.wait_object, INVALID_HANDLE_VALUE);
             if rc == 0 {
@@ -162,6 +161,8 @@ impl Drop for Waiting {
 }
 
 unsafe extern "system" fn callback(ptr: *mut std::ffi::c_void, _timer_fired: bool) {
+    // 安全性：`ptr` 是注册等待时传入的 `Box<Option<oneshot::Sender<()>>>`，回调至多执行一次，
+    // 因此可以唯一地取出 sender 并完成通知。
     let complete = unsafe { &mut *(ptr as *mut Option<oneshot::Sender<()>>) };
     let _ = complete.take().unwrap().send(());
 }
@@ -187,9 +188,9 @@ impl io::Write for ArcFile {
 
 #[derive(Debug)]
 pub(crate) struct ChildStdio {
-    // Used for accessing the raw handle, even if the io version is busy
+    // 即使异步 I/O 包装层正忙，也可通过这里访问原始句柄。
     raw: Arc<StdFile>,
-    // For doing I/O operations asynchronously
+    // 用于异步执行 stdio I/O 操作。
     io: Blocking<ArcFile>,
 }
 
@@ -239,18 +240,18 @@ where
 {
     use std::os::windows::prelude::FromRawHandle;
 
+    // 安全性：`into_raw_handle` 把 stdio handle 的所有权转移给这里；`StdFile::from_raw_handle`
+    // 接管该 handle，并由后续 `Arc<StdFile>` 负责关闭。
     let raw = Arc::new(unsafe { StdFile::from_raw_handle(io.into_raw_handle()) });
     let io = ArcFile(raw.clone());
-    // SAFETY: the `Read` implementation of `io` does not
-    // read from the buffer it is borrowing and correctly
-    // reports the length of the data written into the buffer.
+    // 安全性：`io` 的 `Read` 实现不会读取借入缓冲区中的未初始化内容，并会正确报告写入字节数。
     let io = unsafe { Blocking::new(io) };
     Ok(ChildStdio { raw, io })
 }
 
 fn convert_to_file(child_stdio: ChildStdio) -> io::Result<StdFile> {
     let ChildStdio { raw, io } = child_stdio;
-    drop(io); // Try to drop the Arc count here
+    drop(io); // 尽量在这里释放异步包装层持有的 Arc 计数。
 
     Arc::try_unwrap(raw).or_else(|raw| duplicate_handle(&*raw))
 }
@@ -262,6 +263,8 @@ pub(crate) fn convert_to_stdio(child_stdio: ChildStdio) -> io::Result<Stdio> {
 fn duplicate_handle<T: AsRawHandle>(io: &T) -> io::Result<StdFile> {
     use std::os::windows::prelude::FromRawHandle;
 
+    // 安全性：`DuplicateHandle` 使用当前进程内的有效句柄复制同等访问权限；成功后返回的新句柄由
+    // `StdFile::from_raw_handle` 接管所有权。
     unsafe {
         let mut dup_handle = INVALID_HANDLE_VALUE;
         let cur_proc = GetCurrentProcess();

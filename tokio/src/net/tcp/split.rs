@@ -1,12 +1,13 @@
-//! `TcpStream` split support.
+//! `TcpStream` 的借用拆分支持。
 //!
-//! A `TcpStream` can be split into a `ReadHalf` and a
-//! `WriteHalf` with the `TcpStream::split` method. `ReadHalf`
-//! implements `AsyncRead` while `WriteHalf` implements `AsyncWrite`.
+//! `TcpStream::split` 会在不转移 socket 所有权的情况下，把一个
+//! `TcpStream` 临时拆成 `ReadHalf` 和 `WriteHalf`。读半部实现
+//! `AsyncRead`，写半部实现 `AsyncWrite`，两个 half 的生命周期都被原始
+//! stream 的可变借用约束，因此不能比原始 stream 活得更久。
 //!
-//! Compared to the generic split of `AsyncRead + AsyncWrite`, this specialized
-//! split has no associated overhead and enforces all invariants at the type
-//! level.
+//! 与通用的 `AsyncRead + AsyncWrite` split 相比，这个专用 split 不需要额外
+//! 分配或锁；类型系统保证读写 half 指向同一个已注册的 TCP socket，并把唤醒、
+//! readiness 缓存和关闭方向继续委托给底层 `TcpStream`。
 
 use crate::io::{AsyncRead, AsyncWrite, Interest, ReadBuf, Ready};
 use crate::net::TcpStream;
@@ -21,10 +22,11 @@ cfg_io_util! {
     use bytes::BufMut;
 }
 
-/// Borrowed read half of a [`TcpStream`], created by [`split`].
+/// [`TcpStream`] 的借用读半部，由 [`split`] 创建。
 ///
-/// Reading from a `ReadHalf` is usually done using the convenience methods found on the
-/// [`AsyncReadExt`] trait.
+/// `ReadHalf` 只持有原始 stream 的共享引用；实际 readiness、waker 注册和
+/// `WouldBlock` 清理仍由底层 `TcpStream` 维护。通常通过 [`AsyncReadExt`]
+/// 上的便捷方法执行读取。
 ///
 /// [`TcpStream`]: TcpStream
 /// [`split`]: TcpStream::split()
@@ -32,13 +34,13 @@ cfg_io_util! {
 #[derive(Debug)]
 pub struct ReadHalf<'a>(&'a TcpStream);
 
-/// Borrowed write half of a [`TcpStream`], created by [`split`].
+/// [`TcpStream`] 的借用写半部，由 [`split`] 创建。
 ///
-/// Note that in the [`AsyncWrite`] implementation of this type, [`poll_shutdown`] will
-/// shut down the TCP stream in the write direction.
+/// 在该类型的 [`AsyncWrite`] 实现中，[`poll_shutdown`] 只关闭 TCP stream 的写方向；
+/// 读方向仍可继续接收对端已经发送的数据，直到底层 socket 本身关闭。
 ///
-/// Writing to an `WriteHalf` is usually done using the convenience methods found
-/// on the [`AsyncWriteExt`] trait.
+/// `WriteHalf` 与读半部共享同一个 readiness registration。通常通过
+/// [`AsyncWriteExt`] 上的便捷方法执行写入。
 ///
 /// [`TcpStream`]: TcpStream
 /// [`split`]: TcpStream::split()
@@ -53,17 +55,15 @@ pub(crate) fn split(stream: &mut TcpStream) -> (ReadHalf<'_>, WriteHalf<'_>) {
 }
 
 impl ReadHalf<'_> {
-    /// Attempts to receive data on the socket, without removing that data from
-    /// the queue, registering the current task for wakeup if data is not yet
-    /// available.
+    /// 尝试窥视 socket 中的数据，但不从接收队列移除这些数据。
     ///
-    /// Note that on multiple calls to `poll_peek` or `poll_read`, only the
-    /// `Waker` from the `Context` passed to the most recent call is scheduled
-    /// to receive a wakeup.
+    /// 如果当前没有数据可读，本方法会把当前任务注册到读 readiness 上。与
+    /// `poll_read` 一样，多次调用 `poll_peek` 时只有最近一次调用传入的
+    /// `Context` 中的 `Waker` 会被保留并在后续 readiness 到来时唤醒。
     ///
-    /// See the [`TcpStream::poll_peek`] level documentation for more details.
+    /// 更多语义见 [`TcpStream::poll_peek`] 的文档。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::io::{self, ReadBuf};
@@ -95,15 +95,14 @@ impl ReadHalf<'_> {
         self.0.poll_peek(cx, buf)
     }
 
-    /// Receives data on the socket from the remote address to which it is
-    /// connected, without removing that data from the queue. On success,
-    /// returns the number of bytes peeked.
+    /// 从已连接的远端窥视数据，但不从 socket 接收队列中移除。
     ///
-    /// See the [`TcpStream::peek`] level documentation for more details.
+    /// 成功时返回实际窥视到的字节数；下一次读取仍会看到同一段数据。更多语义见
+    /// [`TcpStream::peek`] 的文档。
     ///
     /// [`TcpStream::peek`]: TcpStream::peek
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::TcpStream;
@@ -112,17 +111,17 @@ impl ReadHalf<'_> {
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn Error>> {
-    ///     // Connect to a peer
+    ///     // 连接到对端
     ///     let mut stream = TcpStream::connect("127.0.0.1:8080").await?;
     ///     let (mut read_half, _) = stream.split();
     ///
     ///     let mut b1 = [0; 10];
     ///     let mut b2 = [0; 10];
     ///
-    ///     // Peek at the data
+    ///     // 窥视数据
     ///     let n = read_half.peek(&mut b1).await?;
     ///
-    ///     // Read the data
+    ///     // 读取同一段数据
     ///     assert_eq!(n, read_half.read(&mut b2[..n]).await?);
     ///     assert_eq!(&b1[..n], &b2[..n]);
     ///
@@ -130,7 +129,7 @@ impl ReadHalf<'_> {
     /// }
     /// ```
     ///
-    /// The [`read`] method is defined on the [`AsyncReadExt`] trait.
+    /// [`read`] 方法由 [`AsyncReadExt`] trait 提供。
     ///
     /// [`read`]: fn@crate::io::AsyncReadExt::read
     /// [`AsyncReadExt`]: trait@crate::io::AsyncReadExt
@@ -139,229 +138,194 @@ impl ReadHalf<'_> {
         poll_fn(|cx| self.poll_peek(cx, &mut buf)).await
     }
 
-    /// Waits for any of the requested ready states.
+    /// 等待任意一个请求的 readiness 状态出现。
     ///
-    /// This function is usually paired with [`try_read()`]. It can be used instead
-    /// of [`readable()`] to check the returned ready set for [`Ready::READABLE`]
-    /// and [`Ready::READ_CLOSED`] events.
+    /// 本方法通常与 [`try_read()`] 搭配使用。相比 [`readable()`]，它会返回完整的
+    /// [`Ready`] 集合，因此调用者可以同时检查 [`Ready::READABLE`] 和
+    /// [`Ready::READ_CLOSED`]。
     ///
-    /// The function may complete without the socket being ready. This is a
-    /// false-positive and attempting an operation will return with
-    /// `io::ErrorKind::WouldBlock`. The function can also return with an empty
-    /// [`Ready`] set, so you should always check the returned value and possibly
-    /// wait again if the requested states are not set.
+    /// readiness 是边沿触发缓存，可能出现假阳性：本方法完成后实际 I/O 仍可能返回
+    /// `io::ErrorKind::WouldBlock`。它也可能返回空的 [`Ready`] 集合，所以调用者应始终
+    /// 检查返回值；如果目标状态未置位，需要再次等待。
     ///
-    /// This function is equivalent to [`TcpStream::ready`].
+    /// 本方法等价于在底层 [`TcpStream::ready`] 上等待。
     ///
     /// [`try_read()`]: Self::try_read
     /// [`readable()`]: Self::readable
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. Once a readiness event occurs, the method
-    /// will continue to return immediately until the readiness event is
-    /// consumed by an attempt to read or write that fails with `WouldBlock` or
-    /// `Poll::Pending`.
+    /// 本方法是取消安全的。一旦 readiness 事件被缓存，在一次读写尝试因
+    /// `WouldBlock` 或 `Poll::Pending` 清除该事件之前，后续调用都会立即返回。
     pub async fn ready(&self, interest: Interest) -> io::Result<Ready> {
         self.0.ready(interest).await
     }
 
-    /// Waits for the socket to become readable.
+    /// 等待 socket 变为可读。
     ///
-    /// This function is equivalent to `ready(Interest::READABLE)` and is usually
-    /// paired with `try_read()`.
+    /// 本方法等价于 `ready(Interest::READABLE)`，通常与 `try_read()` 搭配使用。
     ///
-    /// This function is also equivalent to [`TcpStream::ready`].
+    /// 本方法也等价于在底层 [`TcpStream::ready`] 上等待可读状态。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. Once a readiness event occurs, the method
-    /// will continue to return immediately until the readiness event is
-    /// consumed by an attempt to read that fails with `WouldBlock` or
-    /// `Poll::Pending`.
+    /// 本方法是取消安全的。一旦可读事件被缓存，在一次读取尝试因 `WouldBlock`
+    /// 或 `Poll::Pending` 清除该事件之前，后续调用都会立即返回。
     pub async fn readable(&self) -> io::Result<()> {
         self.0.readable().await
     }
 
-    /// Tries to read data from the stream into the provided buffer, returning how
-    /// many bytes were read.
+    /// 尝试把 stream 中的数据读入提供的缓冲区，并返回读取的字节数。
     ///
-    /// Receives any pending data from the socket but does not wait for new data
-    /// to arrive. On success, returns the number of bytes read. Because
-    /// `try_read()` is non-blocking, the buffer does not have to be stored by
-    /// the async task and can exist entirely on the stack.
+    /// 本方法只读取 socket 中已经到达的数据，不会等待新数据。由于 `try_read()` 是
+    /// 非阻塞调用，缓冲区不需要被 future 保存，可以完全位于当前栈帧。
     ///
-    /// Usually, [`readable()`] or [`ready()`] is used with this function.
+    /// 通常先等待 [`readable()`] 或 [`ready()`]，再调用本方法消耗 readiness。
     ///
     /// [`readable()`]: Self::readable()
     /// [`ready()`]: Self::ready()
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully read, `Ok(n)` is returned, where `n` is the
-    /// number of bytes read. If `n` is `0`, then it can indicate one of two scenarios:
+    /// 成功读取时返回 `Ok(n)`，其中 `n` 是读取的字节数。`n == 0` 表示以下两种情况之一：
     ///
-    /// 1. The stream's read half is closed and will no longer yield data.
-    /// 2. The specified buffer was 0 bytes in length.
+    /// 1. stream 的读半部已经关闭，不会再产生数据。
+    /// 2. 调用者传入的缓冲区长度为 0。
     ///
-    /// If the stream is not ready to read data,
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 如果 stream 当前没有可读数据，返回 `Err(io::ErrorKind::WouldBlock)`，并清理已缓存的读
+    /// readiness。
     pub fn try_read(&self, buf: &mut [u8]) -> io::Result<usize> {
         self.0.try_read(buf)
     }
 
-    /// Tries to read data from the stream into the provided buffers, returning
-    /// how many bytes were read.
+    /// 尝试把 stream 中的数据读入一组缓冲区，并返回读取的总字节数。
     ///
-    /// Data is copied to fill each buffer in order, with the final buffer
-    /// written to possibly being only partially filled. This method behaves
-    /// equivalently to a single call to [`try_read()`] with concatenated
-    /// buffers.
+    /// 数据会按顺序填充每个缓冲区，最后一个被写入的缓冲区可能只填充一部分。语义等价于把这些
+    /// buffer 拼接后调用一次 [`try_read()`]。
     ///
-    /// Receives any pending data from the socket but does not wait for new data
-    /// to arrive. On success, returns the number of bytes read. Because
-    /// `try_read_vectored()` is non-blocking, the buffer does not have to be
-    /// stored by the async task and can exist entirely on the stack.
+    /// 本方法只读取已经到达的数据，不会等待新数据。由于 `try_read_vectored()` 是非阻塞调用，
+    /// 缓冲区数组不需要被 future 保存，可以完全位于当前栈帧。
     ///
-    /// Usually, [`readable()`] or [`ready()`] is used with this function.
+    /// 通常先等待 [`readable()`] 或 [`ready()`]，再调用本方法消耗 readiness。
     ///
     /// [`try_read()`]: Self::try_read()
     /// [`readable()`]: Self::readable()
     /// [`ready()`]: Self::ready()
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully read, `Ok(n)` is returned, where `n` is the
-    /// number of bytes read. `Ok(0)` indicates the stream's read half is closed
-    /// and will no longer yield data. If the stream is not ready to read data
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 成功读取时返回 `Ok(n)`，其中 `n` 是读取的字节数。`Ok(0)` 表示 stream 的读半部已经关闭，
+    /// 不会再产生数据。如果 stream 当前没有可读数据，返回
+    /// `Err(io::ErrorKind::WouldBlock)`。
     pub fn try_read_vectored(&self, bufs: &mut [io::IoSliceMut<'_>]) -> io::Result<usize> {
         self.0.try_read_vectored(bufs)
     }
 
     cfg_io_util! {
-        /// Tries to read data from the stream into the provided buffer, advancing the
-        /// buffer's internal cursor, returning how many bytes were read.
+        /// 尝试把 stream 中的数据读入实现 [`BufMut`] 的缓冲区，推进缓冲区内部游标，并返回读取的字节数。
         ///
-        /// Receives any pending data from the socket but does not wait for new data
-        /// to arrive. On success, returns the number of bytes read. Because
-        /// `try_read_buf()` is non-blocking, the buffer does not have to be stored by
-        /// the async task and can exist entirely on the stack.
+        /// 本方法只读取已经到达的数据，不会等待新数据。由于 `try_read_buf()` 是非阻塞调用，缓冲区
+        /// 不需要被 future 保存，可以完全位于当前栈帧。
         ///
-        /// Usually, [`readable()`] or [`ready()`] is used with this function.
+        /// 通常先等待 [`readable()`] 或 [`ready()`]，再调用本方法消耗 readiness。
         ///
         /// [`readable()`]: Self::readable()
         /// [`ready()`]: Self::ready()
         ///
-        /// # Return
+        /// # 返回值
         ///
-        /// If data is successfully read, `Ok(n)` is returned, where `n` is the
-        /// number of bytes read. `Ok(0)` indicates the stream's read half is closed
-        /// and will no longer yield data. If the stream is not ready to read data
-        /// `Err(io::ErrorKind::WouldBlock)` is returned.
+        /// 成功读取时返回 `Ok(n)`，其中 `n` 是读取的字节数。`Ok(0)` 表示 stream 的读半部已经关闭，
+        /// 不会再产生数据。如果 stream 当前没有可读数据，返回
+        /// `Err(io::ErrorKind::WouldBlock)`。
         pub fn try_read_buf<B: BufMut>(&self, buf: &mut B) -> io::Result<usize> {
             self.0.try_read_buf(buf)
         }
     }
 
-    /// Returns the remote address that this stream is connected to.
+    /// 返回该 stream 当前连接的远端地址。
     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
         self.0.peer_addr()
     }
 
-    /// Returns the local address that this stream is bound to.
+    /// 返回该 stream 当前绑定的本地地址。
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.0.local_addr()
     }
 }
 
 impl WriteHalf<'_> {
-    /// Waits for any of the requested ready states.
+    /// 等待任意一个请求的 readiness 状态出现。
     ///
-    /// This function is usually paired with [`try_write()`]. It can be used instead
-    /// of [`writable()`] to check the returned ready set for [`Ready::WRITABLE`]
-    /// and [`Ready::WRITE_CLOSED`] events.
+    /// 本方法通常与 [`try_write()`] 搭配使用。相比 [`writable()`]，它会返回完整的
+    /// [`Ready`] 集合，因此调用者可以同时检查 [`Ready::WRITABLE`] 和
+    /// [`Ready::WRITE_CLOSED`]。
     ///
-    /// The function may complete without the socket being ready. This is a
-    /// false-positive and attempting an operation will return with
-    /// `io::ErrorKind::WouldBlock`. The function can also return with an empty
-    /// [`Ready`] set, so you should always check the returned value and possibly
-    /// wait again if the requested states are not set.
+    /// readiness 是边沿触发缓存，可能出现假阳性：本方法完成后实际 I/O 仍可能返回
+    /// `io::ErrorKind::WouldBlock`。它也可能返回空的 [`Ready`] 集合，所以调用者应始终
+    /// 检查返回值；如果目标状态未置位，需要再次等待。
     ///
-    /// This function is equivalent to [`TcpStream::ready`].
+    /// 本方法等价于在底层 [`TcpStream::ready`] 上等待。
     ///
     /// [`try_write()`]: Self::try_write
     /// [`writable()`]: Self::writable
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. Once a readiness event occurs, the method
-    /// will continue to return immediately until the readiness event is
-    /// consumed by an attempt to read or write that fails with `WouldBlock` or
-    /// `Poll::Pending`.
+    /// 本方法是取消安全的。一旦 readiness 事件被缓存，在一次读写尝试因
+    /// `WouldBlock` 或 `Poll::Pending` 清除该事件之前，后续调用都会立即返回。
     pub async fn ready(&self, interest: Interest) -> io::Result<Ready> {
         self.0.ready(interest).await
     }
 
-    /// Waits for the socket to become writable.
+    /// 等待 socket 变为可写。
     ///
-    /// This function is equivalent to `ready(Interest::WRITABLE)` and is usually
-    /// paired with `try_write()`.
+    /// 本方法等价于 `ready(Interest::WRITABLE)`，通常与 `try_write()` 搭配使用。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. Once a readiness event occurs, the method
-    /// will continue to return immediately until the readiness event is
-    /// consumed by an attempt to write that fails with `WouldBlock` or
-    /// `Poll::Pending`.
+    /// 本方法是取消安全的。一旦可写事件被缓存，在一次写入尝试因 `WouldBlock`
+    /// 或 `Poll::Pending` 清除该事件之前，后续调用都会立即返回。
     pub async fn writable(&self) -> io::Result<()> {
         self.0.writable().await
     }
 
-    /// Tries to write a buffer to the stream, returning how many bytes were
-    /// written.
+    /// 尝试把一个缓冲区写入 stream，并返回写入的字节数。
     ///
-    /// The function will attempt to write the entire contents of `buf`, but
-    /// only part of the buffer may be written.
+    /// 本方法会尝试写入 `buf` 的全部内容，但底层 socket 可能只接受其中一部分。
     ///
-    /// This function is usually paired with `writable()`.
+    /// 通常先等待 `writable()`，再调用本方法消耗写 readiness。
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully written, `Ok(n)` is returned, where `n` is the
-    /// number of bytes written. If the stream is not ready to write data,
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 成功写入时返回 `Ok(n)`，其中 `n` 是写入的字节数。如果 stream 当前不可写，返回
+    /// `Err(io::ErrorKind::WouldBlock)`，并清理已缓存的写 readiness。
     pub fn try_write(&self, buf: &[u8]) -> io::Result<usize> {
         self.0.try_write(buf)
     }
 
-    /// Tries to write several buffers to the stream, returning how many bytes
-    /// were written.
+    /// 尝试把一组缓冲区写入 stream，并返回写入的总字节数。
     ///
-    /// Data is written from each buffer in order, with the final buffer read
-    /// from possible being only partially consumed. This method behaves
-    /// equivalently to a single call to [`try_write()`] with concatenated
-    /// buffers.
+    /// 数据会按顺序从每个缓冲区写出，最后一个被读取的缓冲区可能只消耗一部分。语义等价于把这些
+    /// buffer 拼接后调用一次 [`try_write()`]。
     ///
-    /// This function is usually paired with `writable()`.
+    /// 通常先等待 `writable()`，再调用本方法消耗写 readiness。
     ///
     /// [`try_write()`]: Self::try_write()
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully written, `Ok(n)` is returned, where `n` is the
-    /// number of bytes written. If the stream is not ready to write data,
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 成功写入时返回 `Ok(n)`，其中 `n` 是写入的字节数。如果 stream 当前不可写，返回
+    /// `Err(io::ErrorKind::WouldBlock)`。
     pub fn try_write_vectored(&self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
         self.0.try_write_vectored(bufs)
     }
 
-    /// Returns the remote address that this stream is connected to.
+    /// 返回该 stream 当前连接的远端地址。
     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
         self.0.peer_addr()
     }
 
-    /// Returns the local address that this stream is bound to.
+    /// 返回该 stream 当前绑定的本地地址。
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.0.local_addr()
     }
@@ -400,11 +364,11 @@ impl AsyncWrite for WriteHalf<'_> {
 
     #[inline]
     fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        // tcp flush is a no-op
+        // TCP 没有用户态刷新缓冲区，flush 对底层 socket 是空操作。
         Poll::Ready(Ok(()))
     }
 
-    // `poll_shutdown` on a write half shutdowns the stream in the "write" direction.
+    // 写半部上的 `poll_shutdown` 只关闭 stream 的写方向。
     fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.0.shutdown_std(Shutdown::Write).into()
     }

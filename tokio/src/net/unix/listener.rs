@@ -16,23 +16,31 @@ use std::path::Path;
 use std::task::{ready, Context, Poll};
 
 cfg_net_unix! {
-    /// A Unix socket which can accept connections from other Unix sockets.
+    /// 可以接受其它 Unix socket 连接的监听 socket。
     ///
-    /// You can accept a new connection by using the [`accept`](`UnixListener::accept`) method.
+    /// `UnixListener` 持有已经绑定并进入监听状态的 Unix domain socket，并通过 Tokio
+    /// 的 I/O driver 等待可读 readiness。内核 accept 队列中出现新连接时，
+    /// [`accept`](`UnixListener::accept`) 会构造对应的 [`UnixStream`]，并返回对端地址。
     ///
-    /// A `UnixListener` can be turned into a `Stream` with [`UnixListenerStream`].
+    /// 需要把监听器作为 `Stream` 使用时，可以通过 [`UnixListenerStream`] 适配。适配器不会
+    /// 改变底层 socket 的所有权语义：监听器被丢弃后，系统 socket 会关闭，路径名 socket
+    /// 文件是否保留由操作系统和调用方负责。
     ///
     /// [`UnixListenerStream`]: https://docs.rs/tokio-stream/0.1/tokio_stream/wrappers/struct.UnixListenerStream.html
+    /// [`UnixStream`]: crate::net::UnixStream
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// Note that accepting a connection can lead to various errors and not all
-    /// of them are necessarily fatal ‒ for example having too many open file
-    /// descriptors or the other side closing the connection while it waits in
-    /// an accept queue. These would terminate the stream if not handled in any
-    /// way.
+    /// `accept` 可能返回多种 I/O 错误，这些错误不一定都表示监听器已经不可用。例如：
     ///
-    /// # Examples
+    /// * 进程暂时耗尽文件描述符。
+    /// * 对端在连接仍排队等待 `accept` 时关闭。
+    /// * 平台 Unix socket 实现返回瞬时错误。
+    ///
+    /// 因此把 `UnixListener` 转成 stream 后，调用方通常应显式决定哪些错误需要重试、
+    /// 记录或终止服务，而不是把所有错误都当成监听循环的永久失败。
+    ///
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UnixListener;
@@ -62,22 +70,26 @@ impl UnixListener {
         Ok(UnixListener { io })
     }
 
-    /// Creates a new `UnixListener` bound to the specified path.
+    /// 创建并绑定一个新的 `UnixListener`。
     ///
-    /// # Panics
+    /// `path` 会传给操作系统的 Unix socket 地址构造逻辑。Linux 和 Android 上，路径字节以
+    /// `NUL` 开头时会被解释为 abstract socket 名称；其它平台只支持路径名 socket。绑定成功后
+    /// listener 会注册到当前 Tokio runtime 的 I/O driver。
     ///
-    /// This function panics if it is not called from within a runtime with
-    /// IO enabled.
+    /// # Panic
     ///
-    /// The runtime is usually set implicitly when this function is called
-    /// from a future driven by a tokio runtime, otherwise runtime can be set
-    /// explicitly with [`Runtime::enter`](crate::runtime::Runtime::enter) function.
+    /// 如果当前线程没有进入启用了 I/O 的 Tokio runtime，本函数会 panic。
+    ///
+    /// 在 Tokio runtime 驱动的 future 中调用时，运行时上下文通常已经隐式设置；在其它线程
+    /// 中调用时，需要先使用 [`Runtime::enter`](crate::runtime::Runtime::enter) 显式进入
+    /// 对应 runtime。
     #[track_caller]
     pub fn bind<P>(path: P) -> io::Result<UnixListener>
     where
         P: AsRef<Path>,
     {
-        // For now, we handle abstract socket paths on linux here.
+        // Linux/Android 的 abstract socket 地址不能通过普通路径名表示，这里把以 NUL
+        // 开头的路径字节转换成平台扩展地址。
         #[cfg(any(target_os = "linux", target_os = "android"))]
         let addr = {
             let os_str_bytes = path.as_ref().as_os_str().as_bytes();
@@ -95,25 +107,24 @@ impl UnixListener {
         Ok(UnixListener { io })
     }
 
-    /// Creates new [`UnixListener`] from a [`std::os::unix::net::UnixListener`].
+    /// 从已有的 [`std::os::unix::net::UnixListener`] 创建 Tokio [`UnixListener`]。
     ///
-    /// This function is intended to be used to wrap a `UnixListener` from the
-    /// standard library in the Tokio equivalent.
+    /// 这个入口适合先用标准库或平台 API 完成 socket 创建、绑定和选项配置，再把监听器交给
+    /// Tokio 运行时驱动。转换不会重新绑定地址，也不会修改 backlog；它只负责把已有 listener
+    /// 注册到当前运行时的 I/O driver。
     ///
-    /// # Notes
+    /// # 前置条件
     ///
-    /// The caller is responsible for ensuring that the listener is in
-    /// non-blocking mode. Otherwise all I/O operations on the listener
-    /// will block the thread, which will cause unexpected behavior.
-    /// Non-blocking mode can be set using [`set_nonblocking`].
+    /// 调用方必须保证传入的 listener 已经处于 nonblocking 模式。否则任意一次 accept 都可能
+    /// 阻塞运行时工作线程，导致同一线程上的其它任务无法推进。可以使用 [`set_nonblocking`]
+    /// 设置该模式。
     ///
-    /// Passing a listener in blocking mode is always erroneous,
-    /// and the behavior in that case may change in the future.
-    /// For example, it could panic.
+    /// 传入 blocking listener 始终是错误用法；未来版本可能把这种情况改为 panic 或其它更早暴露的
+    /// 失败形式。
     ///
     /// [`set_nonblocking`]: std::os::unix::net::UnixListener::set_nonblocking
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UnixListener;
@@ -128,14 +139,13 @@ impl UnixListener {
     /// # }
     /// ```
     ///
-    /// # Panics
+    /// # Panic
     ///
-    /// This function panics if it is not called from within a runtime with
-    /// IO enabled.
+    /// 如果当前线程没有进入启用了 I/O 的 Tokio runtime，本函数会 panic。
     ///
-    /// The runtime is usually set implicitly when this function is called
-    /// from a future driven by a tokio runtime, otherwise runtime can be set
-    /// explicitly with [`Runtime::enter`](crate::runtime::Runtime::enter) function.
+    /// 在 Tokio runtime 驱动的 future 中调用时，运行时上下文通常已经隐式设置；在其它线程
+    /// 中调用时，需要先使用 [`Runtime::enter`](crate::runtime::Runtime::enter) 显式进入
+    /// 对应 runtime。
     #[track_caller]
     pub fn from_std(listener: net::UnixListener) -> io::Result<UnixListener> {
         check_socket_for_blocking(&listener)?;
@@ -145,12 +155,13 @@ impl UnixListener {
         Ok(UnixListener { io })
     }
 
-    /// Turns a [`tokio::net::UnixListener`] into a [`std::os::unix::net::UnixListener`].
+    /// 将 [`tokio::net::UnixListener`] 转回 [`std::os::unix::net::UnixListener`]。
     ///
-    /// The returned [`std::os::unix::net::UnixListener`] will have nonblocking mode
-    /// set as `true`. Use [`set_nonblocking`] to change the blocking mode if needed.
+    /// 转换会移出底层文件描述符并注销 Tokio 的 I/O registration。返回的标准库 listener
+    /// 仍保持 nonblocking 模式；如果后续要在同步代码中使用，需要按需调用 [`set_nonblocking`]
+    /// 调整。调用本函数后，原 Tokio listener 的异步 readiness 状态和已注册 waker 都不再可用。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```rust,no_run
     /// # use std::error::Error;
@@ -172,24 +183,29 @@ impl UnixListener {
             .map(|raw_fd| unsafe { net::UnixListener::from_raw_fd(raw_fd) })
     }
 
-    /// Returns the local socket address of this listener.
+    /// 返回该 listener 当前绑定的本地 socket 地址。
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.io.local_addr().map(SocketAddr)
     }
 
-    /// Returns the value of the `SO_ERROR` option.
+    /// 读取并清除该 listener 的 `SO_ERROR` 选项。
+    ///
+    /// 操作系统会在读取后清除已记录错误，因此多次调用不一定返回同一个错误。
     pub fn take_error(&self) -> io::Result<Option<io::Error>> {
         self.io.take_error()
     }
 
-    /// Accepts a new incoming connection to this listener.
+    /// 从监听器接受一个新的入站 Unix stream 连接。
     ///
-    /// # Cancel safety
+    /// 当内核 accept 队列为空时，future 会等待 listener 的可读 readiness；当连接可被接受时，
+    /// 返回对应的 [`UnixStream`] 和对端地址。返回的 stream 已注册到当前运行时的 I/O driver，
+    /// 后续读写遵循 Tokio 的 readiness 与 `WouldBlock` 清理规则。
     ///
-    /// This method is cancel safe. If the method is used as the event in a
-    /// [`tokio::select!`](crate::select) statement and some other branch
-    /// completes first, then it is guaranteed that no new connections were
-    /// accepted by this method.
+    /// # 取消安全性
+    ///
+    /// 该方法是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的某个分支参与竞争，
+    /// 且其它分支先完成，则可以保证这个调用没有从 accept 队列中取走连接。已经由内核排队的
+    /// 连接仍留给后续 `accept` 调用处理。
     pub async fn accept(&self) -> io::Result<(UnixStream, SocketAddr)> {
         let (mio, addr) = self
             .io
@@ -202,12 +218,11 @@ impl UnixListener {
         Ok((stream, addr))
     }
 
-    /// Polls to accept a new incoming connection to this listener.
+    /// 轮询接受一个新的入站连接。
     ///
-    /// If there is no connection to accept, `Poll::Pending` is returned and the
-    /// current task will be notified by a waker.  Note that on multiple calls
-    /// to `poll_accept`, only the `Waker` from the `Context` passed to the most
-    /// recent call is scheduled to receive a wakeup.
+    /// 这是 [`accept`](Self::accept) 的底层 poll 入口。没有连接可接受时会注册当前
+    /// `Context` 中的 `Waker` 并返回 `Poll::Pending`；如果后续多次调用 `poll_accept`，
+    /// 只有最近一次调用提供的 `Waker` 会被安排唤醒。
     pub fn poll_accept(&self, cx: &mut Context<'_>) -> Poll<io::Result<(UnixStream, SocketAddr)>> {
         let (sock, addr) = ready!(self.io.registration().poll_read_io(cx, || self.io.accept()))?;
         let addr = SocketAddr(addr);
@@ -219,10 +234,9 @@ impl UnixListener {
 impl TryFrom<std::os::unix::net::UnixListener> for UnixListener {
     type Error = io::Error;
 
-    /// Consumes stream, returning the tokio I/O object.
+    /// 消耗标准库 listener，返回对应的 Tokio I/O 对象。
     ///
-    /// This is equivalent to
-    /// [`UnixListener::from_std(stream)`](UnixListener::from_std).
+    /// 这等价于调用 [`UnixListener::from_std(stream)`](UnixListener::from_std)。
     fn try_from(stream: std::os::unix::net::UnixListener) -> io::Result<Self> {
         Self::from_std(stream)
     }

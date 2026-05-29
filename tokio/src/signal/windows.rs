@@ -1,9 +1,8 @@
-//! Windows-specific types for signal handling.
+//! Windows 平台专用的信号处理类型。
 //!
-//! This module is only defined on Windows and allows receiving "ctrl-c",
-//! "ctrl-break", "ctrl-logoff", "ctrl-shutdown", and "ctrl-close"
-//! notifications. These events are listened for via the `SetConsoleCtrlHandler`
-//! function which receives the corresponding `windows_sys` event type.
+//! 该模块只在 Windows 平台定义，用于接收 `"ctrl-c"`、`"ctrl-break"`、`"ctrl-logoff"`、
+//! `"ctrl-shutdown"` 和 `"ctrl-close"` 通知。这些事件由 `SetConsoleCtrlHandler` 注册的控制台
+//! handler 接收，并映射为对应的 `windows_sys` 事件类型。
 
 #![cfg(any(windows, docsrs))]
 #![cfg_attr(docsrs, doc(cfg(all(windows, feature = "signal"))))]
@@ -16,25 +15,24 @@ use std::task::{Context, Poll};
 #[path = "windows/sys.rs"]
 mod imp;
 
-// For building documentation on Unix machines when the `docsrs` flag is set.
+// 在 Unix 机器上启用 `docsrs` 时，用 stub 模块生成 Windows API 文档。
 #[cfg(not(windows))]
 #[path = "windows/stub.rs"]
 mod imp;
 
-/// Creates a new listener which receives "ctrl-c" notifications sent to the
-/// process.
+/// 创建一个监听器，接收发送到当前进程的 `"ctrl-c"` 通知。
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```rust,no_run
 /// use tokio::signal::windows::ctrl_c;
 ///
 /// #[tokio::main]
 /// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-///     // A listener of CTRL-C events.
+///     // CTRL-C 事件监听器。
 ///     let mut signal = ctrl_c()?;
 ///
-///     // Print whenever a CTRL-C event is received.
+///     // 每次收到 CTRL-C 事件时打印。
 ///     for countdown in (0..3).rev() {
 ///         signal.recv().await;
 ///         println!("got CTRL-C. {} more to exit", countdown);
@@ -49,17 +47,14 @@ pub fn ctrl_c() -> io::Result<CtrlC> {
     })
 }
 
-/// Represents a listener which receives "ctrl-c" notifications sent to the process
-/// via `SetConsoleCtrlHandler`.
+/// 表示一个通过 `SetConsoleCtrlHandler` 接收当前进程 `"ctrl-c"` 通知的监听器。
 ///
-/// This event can be turned into a `Stream` using [`CtrlCStream`].
+/// 可以通过 [`CtrlCStream`] 把该事件监听器转换为 `Stream`。
 ///
 /// [`CtrlCStream`]: https://docs.rs/tokio-stream/latest/tokio_stream/wrappers/struct.CtrlCStream.html
 ///
-/// A notification to this process notifies *all* receivers for
-/// this event. Moreover, the notifications **are coalesced** if they aren't processed
-/// quickly enough. This means that if two notifications are received back-to-back,
-/// then the listener may only receive one item about the two notifications.
+/// 发送到当前进程的一次通知会唤醒该事件的 *所有* 接收者。如果通知到达速度快于处理速度，它们会被
+/// **合并**：连续收到两次通知时，某个监听器可能只观察到一次事件项。
 #[must_use = "listeners do nothing unless polled"]
 #[derive(Debug)]
 pub struct CtrlC {
@@ -67,12 +62,12 @@ pub struct CtrlC {
 }
 
 impl CtrlC {
-    /// Receives the next signal notification event.
+    /// 接收下一次信号通知事件。
     ///
-    /// Although this returns `Option<()>`, it will never actually return `None`.
-    /// This was accidentally exposed and would be a breaking change to be removed.
+    /// 虽然返回类型是 `Option<()>`，但实际不会返回 `None`。该返回类型已经成为公开 API 的一部分，
+    /// 移除会造成破坏性变更。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```rust,no_run
     /// use tokio::signal::windows::ctrl_c;
@@ -81,7 +76,7 @@ impl CtrlC {
     /// async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ///     let mut signal = ctrl_c()?;
     ///
-    ///     // Print whenever a CTRL-C event is received.
+    ///     // 每次收到 CTRL-C 事件时打印。
     ///     for countdown in (0..3).rev() {
     ///         signal.recv().await;
     ///         println!("got CTRL-C. {} more to exit", countdown);
@@ -95,15 +90,14 @@ impl CtrlC {
         Some(())
     }
 
-    /// Polls to receive the next signal notification event, outside of an
-    /// `async` context.
+    /// 在 `async` 上下文之外以手动 poll 的方式接收下一次信号通知事件。
     ///
-    /// Although this returns `Option<()>`, it will never actually return `None`.
-    /// This was accidentally exposed and would be a breaking change to be removed.
+    /// 虽然返回类型是 `Option<()>`，但实际不会返回 `None`。该返回类型已经成为公开 API 的一部分，
+    /// 移除会造成破坏性变更。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Polling from a manually implemented future
+    /// 从手写 `Future` 中 poll：
     ///
     /// ```rust,no_run
     /// use std::pin::Pin;
@@ -129,17 +123,14 @@ impl CtrlC {
     }
 }
 
-/// Represents a listener which receives "ctrl-break" notifications sent to the process
-/// via `SetConsoleCtrlHandler`.
+/// 表示一个通过 `SetConsoleCtrlHandler` 接收当前进程 `"ctrl-break"` 通知的监听器。
 ///
-/// This listener can be turned into a `Stream` using [`CtrlBreakStream`].
+/// 可以通过 [`CtrlBreakStream`] 把该监听器转换为 `Stream`。
 ///
 /// [`CtrlBreakStream`]: https://docs.rs/tokio-stream/latest/tokio_stream/wrappers/struct.CtrlBreakStream.html
 ///
-/// A notification to this process notifies *all* receivers for
-/// this event. Moreover, the notifications **are coalesced** if they aren't processed
-/// quickly enough. This means that if two notifications are received back-to-back,
-/// then the listener may only receive one item about the two notifications.
+/// 发送到当前进程的一次通知会唤醒该事件的 *所有* 接收者。如果通知到达速度快于处理速度，它们会被
+/// **合并**：连续收到两次通知时，某个监听器可能只观察到一次事件项。
 #[must_use = "listeners do nothing unless polled"]
 #[derive(Debug)]
 pub struct CtrlBreak {
@@ -147,22 +138,22 @@ pub struct CtrlBreak {
 }
 
 impl CtrlBreak {
-    /// Receives the next signal notification event.
+    /// 接收下一次信号通知事件。
     ///
-    /// Although this returns `Option<()>`, it will never actually return `None`.
-    /// This was accidentally exposed and would be a breaking change to be removed.
+    /// 虽然返回类型是 `Option<()>`，但实际不会返回 `None`。该返回类型已经成为公开 API 的一部分，
+    /// 移除会造成破坏性变更。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```rust,no_run
     /// use tokio::signal::windows::ctrl_break;
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    ///     // A listener of CTRL-BREAK events.
+    ///     // CTRL-BREAK 事件监听器。
     ///     let mut signal = ctrl_break()?;
     ///
-    ///     // Print whenever a CTRL-BREAK event is received.
+    ///     // 每次收到 CTRL-BREAK 事件时打印。
     ///     loop {
     ///         signal.recv().await;
     ///         println!("got signal CTRL-BREAK");
@@ -174,15 +165,14 @@ impl CtrlBreak {
         Some(())
     }
 
-    /// Polls to receive the next signal notification event, outside of an
-    /// `async` context.
+    /// 在 `async` 上下文之外以手动 poll 的方式接收下一次信号通知事件。
     ///
-    /// Although this returns `Option<()>`, it will never actually return `None`.
-    /// This was accidentally exposed and would be a breaking change to be removed.
+    /// 虽然返回类型是 `Option<()>`，但实际不会返回 `None`。该返回类型已经成为公开 API 的一部分，
+    /// 移除会造成破坏性变更。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Polling from a manually implemented future
+    /// 从手写 `Future` 中 poll：
     ///
     /// ```rust,no_run
     /// use std::pin::Pin;
@@ -208,20 +198,19 @@ impl CtrlBreak {
     }
 }
 
-/// Creates a new listener which receives "ctrl-break" notifications sent to the
-/// process.
+/// 创建一个监听器，接收发送到当前进程的 `"ctrl-break"` 通知。
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```rust,no_run
 /// use tokio::signal::windows::ctrl_break;
 ///
 /// #[tokio::main]
 /// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-///     // A listener of CTRL-BREAK events.
+///     // CTRL-BREAK 事件监听器。
 ///     let mut signal = ctrl_break()?;
 ///
-///     // Print whenever a CTRL-BREAK event is received.
+///     // 每次收到 CTRL-BREAK 事件时打印。
 ///     loop {
 ///         signal.recv().await;
 ///         println!("got signal CTRL-BREAK");
@@ -234,20 +223,19 @@ pub fn ctrl_break() -> io::Result<CtrlBreak> {
     })
 }
 
-/// Creates a new listener which receives "ctrl-close" notifications sent to the
-/// process.
+/// 创建一个监听器，接收发送到当前进程的 `"ctrl-close"` 通知。
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```rust,no_run
 /// use tokio::signal::windows::ctrl_close;
 ///
 /// #[tokio::main]
 /// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-///     // A listener of CTRL-CLOSE events.
+///     // CTRL-CLOSE 事件监听器。
 ///     let mut signal = ctrl_close()?;
 ///
-///     // Print whenever a CTRL-CLOSE event is received.
+///     // 每次收到 CTRL-CLOSE 事件时打印。
 ///     for countdown in (0..3).rev() {
 ///         signal.recv().await;
 ///         println!("got CTRL-CLOSE. {} more to exit", countdown);
@@ -262,13 +250,10 @@ pub fn ctrl_close() -> io::Result<CtrlClose> {
     })
 }
 
-/// Represents a listener which receives "ctrl-close" notifications sent to the process
-/// via `SetConsoleCtrlHandler`.
+/// 表示一个通过 `SetConsoleCtrlHandler` 接收当前进程 `"ctrl-close"` 通知的监听器。
 ///
-/// A notification to this process notifies *all* listeners listening for
-/// this event. Moreover, the notifications **are coalesced** if they aren't processed
-/// quickly enough. This means that if two notifications are received back-to-back,
-/// then the listener may only receive one item about the two notifications.
+/// 发送到当前进程的一次通知会唤醒正在监听该事件的 *所有* 监听器。如果通知到达速度快于处理速度，
+/// 它们会被 **合并**：连续收到两次通知时，某个监听器可能只观察到一次事件项。
 #[must_use = "listeners do nothing unless polled"]
 #[derive(Debug)]
 pub struct CtrlClose {
@@ -276,22 +261,22 @@ pub struct CtrlClose {
 }
 
 impl CtrlClose {
-    /// Receives the next signal notification event.
+    /// 接收下一次信号通知事件。
     ///
-    /// Although this returns `Option<()>`, it will never actually return `None`.
-    /// This was accidentally exposed and would be a breaking change to be removed.
+    /// 虽然返回类型是 `Option<()>`，但实际不会返回 `None`。该返回类型已经成为公开 API 的一部分，
+    /// 移除会造成破坏性变更。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```rust,no_run
     /// use tokio::signal::windows::ctrl_close;
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    ///     // A listener of CTRL-CLOSE events.
+    ///     // CTRL-CLOSE 事件监听器。
     ///     let mut signal = ctrl_close()?;
     ///
-    ///     // Print whenever a CTRL-CLOSE event is received.
+    ///     // 每次收到 CTRL-CLOSE 事件时打印。
     ///     signal.recv().await;
     ///     println!("got CTRL-CLOSE. Cleaning up before exiting");
     ///
@@ -303,15 +288,14 @@ impl CtrlClose {
         Some(())
     }
 
-    /// Polls to receive the next signal notification event, outside of an
-    /// `async` context.
+    /// 在 `async` 上下文之外以手动 poll 的方式接收下一次信号通知事件。
     ///
-    /// Although this returns `Option<()>`, it will never actually return `None`.
-    /// This was accidentally exposed and would be a breaking change to be removed.
+    /// 虽然返回类型是 `Option<()>`，但实际不会返回 `None`。该返回类型已经成为公开 API 的一部分，
+    /// 移除会造成破坏性变更。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Polling from a manually implemented future
+    /// 从手写 `Future` 中 poll：
     ///
     /// ```rust,no_run
     /// use std::pin::Pin;
@@ -337,17 +321,16 @@ impl CtrlClose {
     }
 }
 
-/// Creates a new listener which receives "ctrl-shutdown" notifications sent to the
-/// process.
+/// 创建一个监听器，接收发送到当前进程的 `"ctrl-shutdown"` 通知。
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```rust,no_run
 /// use tokio::signal::windows::ctrl_shutdown;
 ///
 /// #[tokio::main]
 /// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-///     // A listener of CTRL-SHUTDOWN events.
+///     // CTRL-SHUTDOWN 事件监听器。
 ///     let mut signal = ctrl_shutdown()?;
 ///
 ///     signal.recv().await;
@@ -362,13 +345,10 @@ pub fn ctrl_shutdown() -> io::Result<CtrlShutdown> {
     })
 }
 
-/// Represents a listener which receives "ctrl-shutdown" notifications sent to the process
-/// via `SetConsoleCtrlHandler`.
+/// 表示一个通过 `SetConsoleCtrlHandler` 接收当前进程 `"ctrl-shutdown"` 通知的监听器。
 ///
-/// A notification to this process notifies *all* listeners listening for
-/// this event. Moreover, the notifications **are coalesced** if they aren't processed
-/// quickly enough. This means that if two notifications are received back-to-back,
-/// then the listener may only receive one item about the two notifications.
+/// 发送到当前进程的一次通知会唤醒正在监听该事件的 *所有* 监听器。如果通知到达速度快于处理速度，
+/// 它们会被 **合并**：连续收到两次通知时，某个监听器可能只观察到一次事件项。
 #[must_use = "listeners do nothing unless polled"]
 #[derive(Debug)]
 pub struct CtrlShutdown {
@@ -376,22 +356,22 @@ pub struct CtrlShutdown {
 }
 
 impl CtrlShutdown {
-    /// Receives the next signal notification event.
+    /// 接收下一次信号通知事件。
     ///
-    /// Although this returns `Option<()>`, it will never actually return `None`.
-    /// This was accidentally exposed and would be a breaking change to be removed.
+    /// 虽然返回类型是 `Option<()>`，但实际不会返回 `None`。该返回类型已经成为公开 API 的一部分，
+    /// 移除会造成破坏性变更。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```rust,no_run
     /// use tokio::signal::windows::ctrl_shutdown;
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    ///     // A listener of CTRL-SHUTDOWN events.
+    ///     // CTRL-SHUTDOWN 事件监听器。
     ///     let mut signal = ctrl_shutdown()?;
     ///
-    ///     // Print whenever a CTRL-SHUTDOWN event is received.
+    ///     // 每次收到 CTRL-SHUTDOWN 事件时打印。
     ///     signal.recv().await;
     ///     println!("got CTRL-SHUTDOWN. Cleaning up before exiting");
     ///
@@ -403,15 +383,14 @@ impl CtrlShutdown {
         Some(())
     }
 
-    /// Polls to receive the next signal notification event, outside of an
-    /// `async` context.
+    /// 在 `async` 上下文之外以手动 poll 的方式接收下一次信号通知事件。
     ///
-    /// Although this returns `Option<()>`, it will never actually return `None`.
-    /// This was accidentally exposed and would be a breaking change to be removed.
+    /// 虽然返回类型是 `Option<()>`，但实际不会返回 `None`。该返回类型已经成为公开 API 的一部分，
+    /// 移除会造成破坏性变更。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Polling from a manually implemented future
+    /// 从手写 `Future` 中 poll：
     ///
     /// ```rust,no_run
     /// use std::pin::Pin;
@@ -437,17 +416,16 @@ impl CtrlShutdown {
     }
 }
 
-/// Creates a new listener which receives "ctrl-logoff" notifications sent to the
-/// process.
+/// 创建一个监听器，接收发送到当前进程的 `"ctrl-logoff"` 通知。
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```rust,no_run
 /// use tokio::signal::windows::ctrl_logoff;
 ///
 /// #[tokio::main]
 /// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-///     // A listener of CTRL-LOGOFF events.
+///     // CTRL-LOGOFF 事件监听器。
 ///     let mut signal = ctrl_logoff()?;
 ///
 ///     signal.recv().await;
@@ -462,13 +440,10 @@ pub fn ctrl_logoff() -> io::Result<CtrlLogoff> {
     })
 }
 
-/// Represents a listener which receives "ctrl-logoff" notifications sent to the process
-/// via `SetConsoleCtrlHandler`.
+/// 表示一个通过 `SetConsoleCtrlHandler` 接收当前进程 `"ctrl-logoff"` 通知的监听器。
 ///
-/// A notification to this process notifies *all* listeners listening for
-/// this event. Moreover, the notifications **are coalesced** if they aren't processed
-/// quickly enough. This means that if two notifications are received back-to-back,
-/// then the listener may only receive one item about the two notifications.
+/// 发送到当前进程的一次通知会唤醒正在监听该事件的 *所有* 监听器。如果通知到达速度快于处理速度，
+/// 它们会被 **合并**：连续收到两次通知时，某个监听器可能只观察到一次事件项。
 #[must_use = "listeners do nothing unless polled"]
 #[derive(Debug)]
 pub struct CtrlLogoff {
@@ -476,22 +451,22 @@ pub struct CtrlLogoff {
 }
 
 impl CtrlLogoff {
-    /// Receives the next signal notification event.
+    /// 接收下一次信号通知事件。
     ///
-    /// Although this returns `Option<()>`, it will never actually return `None`.
-    /// This was accidentally exposed and would be a breaking change to be removed.
+    /// 虽然返回类型是 `Option<()>`，但实际不会返回 `None`。该返回类型已经成为公开 API 的一部分，
+    /// 移除会造成破坏性变更。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```rust,no_run
     /// use tokio::signal::windows::ctrl_logoff;
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    ///     // An listener of CTRL-LOGOFF events.
+    ///     // CTRL-LOGOFF 事件监听器。
     ///     let mut signal = ctrl_logoff()?;
     ///
-    ///     // Print whenever a CTRL-LOGOFF event is received.
+    ///     // 每次收到 CTRL-LOGOFF 事件时打印。
     ///     signal.recv().await;
     ///     println!("got CTRL-LOGOFF. Cleaning up before exiting");
     ///
@@ -503,15 +478,14 @@ impl CtrlLogoff {
         Some(())
     }
 
-    /// Polls to receive the next signal notification event, outside of an
-    /// `async` context.
+    /// 在 `async` 上下文之外以手动 poll 的方式接收下一次信号通知事件。
     ///
-    /// Although this returns `Option<()>`, it will never actually return `None`.
-    /// This was accidentally exposed and would be a breaking change to be removed.
+    /// 虽然返回类型是 `Option<()>`，但实际不会返回 `None`。该返回类型已经成为公开 API 的一部分，
+    /// 移除会造成破坏性变更。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Polling from a manually implemented future
+    /// 从手写 `Future` 中 poll：
     ///
     /// ```rust,no_run
     /// use std::pin::Pin;

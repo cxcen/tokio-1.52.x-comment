@@ -20,7 +20,7 @@ cfg_net! {
     /// 自定义 resolver、超时或 DNSSEC 等策略。需要完整 DNS 控制面时，应使用专门的
     /// DNS 库，并把得到的 `SocketAddr` 传给 Tokio。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// 解析一个 DNS 条目：
     ///

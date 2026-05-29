@@ -1,4 +1,4 @@
-//! Tokio support for [Windows named pipes].
+//! Tokio 对 [Windows named pipes] 的支持。
 //!
 //! [Windows named pipes]: https://docs.microsoft.com/en-us/windows/win32/ipc/named-pipes
 
@@ -40,20 +40,16 @@ mod doc {
 
 use self::doc::*;
 
-/// A [Windows named pipe] server.
+/// [Windows named pipe] 服务端。
 ///
-/// Accepting client connections involves creating a server with
-/// [`ServerOptions::create`] and waiting for clients to connect using
-/// [`NamedPipeServer::connect`].
+/// 接受客户端连接需要先用 [`ServerOptions::create`] 创建服务端，再用 [`NamedPipeServer::connect`]
+/// 等待客户端连接。
 ///
-/// To avoid having clients sporadically fail with
-/// [`std::io::ErrorKind::NotFound`] when they connect to a server, we must
-/// ensure that at least one server instance is available at all times. This
-/// means that the typical listen loop for a server is a bit involved, because
-/// we have to ensure that we never drop a server accidentally while a client
-/// might connect.
+/// 为避免客户端连接服务端时偶发地以 [`std::io::ErrorKind::NotFound`] 失败，必须始终确保至少有一个
+/// 服务端实例可用。这意味着服务端典型监听循环会稍复杂一些，因为必须确保在客户端可能连接时不会意外丢弃
+/// 服务端。
 ///
-/// So a correctly implemented server looks like this:
+/// 正确实现的服务端通常如下：
 ///
 /// ```no_run
 /// use std::io;
@@ -62,41 +58,35 @@ use self::doc::*;
 /// const PIPE_NAME: &str = r"\\.\pipe\named-pipe-idiomatic-server";
 ///
 /// # #[tokio::main] async fn main() -> std::io::Result<()> {
-/// // The first server needs to be constructed early so that clients can
-/// // be correctly connected. Otherwise calling .wait will cause the client to
-/// // error.
+/// // 第一个服务端需要尽早构造，客户端才能正确连接；否则调用 .wait 会导致客户端出错。
 /// //
-/// // Here we also make use of `first_pipe_instance`, which will ensure that
-/// // there are no other servers up and running already.
+/// // 这里也使用 `first_pipe_instance`，确保当前没有其它服务端已经运行。
 /// let mut server = ServerOptions::new()
 ///     .first_pipe_instance(true)
 ///     .create(PIPE_NAME)?;
 ///
-/// // Spawn the server loop.
+/// // 启动服务端循环。
 /// let server = tokio::spawn(async move {
 ///     loop {
-///         // Wait for a client to connect.
+///         // 等待客户端连接。
 ///         server.connect().await?;
 ///         let connected_client = server;
 ///
-///         // Construct the next server to be connected before sending the one
-///         // we already have of onto a task. This ensures that the server
-///         // isn't closed (after it's done in the task) before a new one is
-///         // available. Otherwise the client might error with
-///         // `io::ErrorKind::NotFound`.
+///         // 在把已有连接交给任务前，先构造下一个可连接的服务端。这样可以确保任务完成关闭当前
+///         // 服务端前，新的服务端已经可用；否则客户端可能以 `io::ErrorKind::NotFound` 报错。
 ///         server = ServerOptions::new().create(PIPE_NAME)?;
 ///
 ///         let client = tokio::spawn(async move {
 ///             /* use the connected client */
 /// #           Ok::<_, std::io::Error>(())
 ///         });
-/// #       if true { break } // needed for type inference to work
+/// #       if true { break } // 类型推断需要
 ///     }
 ///
 ///     Ok::<_, io::Error>(())
 /// });
 ///
-/// /* do something else not server related here */
+/// /* 在这里做其它与服务端无关的事情 */
 /// # Ok(()) }
 /// ```
 ///
@@ -107,21 +97,17 @@ pub struct NamedPipeServer {
 }
 
 impl NamedPipeServer {
-    /// Constructs a new named pipe server from the specified raw handle.
+    /// 从指定原始句柄构造新的 named pipe 服务端。
     ///
-    /// This function will consume ownership of the handle given, passing
-    /// responsibility for closing the handle to the returned object.
+    /// 本函数会消耗给定句柄的所有权，并把关闭句柄的责任转交给返回对象。
     ///
-    /// This function is also unsafe as the primitives currently returned have
-    /// the contract that they are the sole owner of the file descriptor they
-    /// are wrapping. Usage of this function could accidentally allow violating
-    /// this contract which can cause memory unsafety in code that relies on it
-    /// being true.
+    /// 本函数也是 unsafe 的，因为当前返回的原语约定自身是所包装文件描述符的唯一所有者。使用本函数
+    /// 可能意外违反该约定，从而让依赖该约定的代码出现内存安全问题。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This errors if called outside of a [Tokio Runtime], or in a runtime that
-    /// has not [enabled I/O], or if any OS-specific I/O errors occur.
+    /// 如果在 [Tokio Runtime] 之外调用，或在未 [enabled I/O] 的 runtime 中调用，或发生任何 OS 特定
+    /// I/O 错误，本函数会返回错误。
     ///
     /// [Tokio Runtime]: crate::runtime::Runtime
     /// [enabled I/O]: crate::runtime::Builder::enable_io
@@ -133,8 +119,7 @@ impl NamedPipeServer {
         })
     }
 
-    /// Retrieves information about the named pipe the server is associated
-    /// with.
+    /// 获取该服务端关联的 named pipe 信息。
     ///
     /// ```no_run
     /// use tokio::net::windows::named_pipe::{PipeEnd, PipeMode, ServerOptions};
@@ -155,25 +140,23 @@ impl NamedPipeServer {
     /// # Ok(()) }
     /// ```
     pub fn info(&self) -> io::Result<PipeInfo> {
-        // Safety: we're ensuring the lifetime of the named pipe.
+        // 安全性：这里确保了 named pipe 的生命周期。
         unsafe { named_pipe_info(self.io.as_raw_handle()) }
     }
 
-    /// Enables a named pipe server process to wait for a client process to
-    /// connect to an instance of a named pipe. A client process connects by
-    /// creating a named pipe with the same name.
+    /// 允许 named pipe 服务端进程等待客户端进程连接到 named pipe 实例。客户端进程通过创建同名
+    /// named pipe 来连接。
     ///
-    /// This corresponds to the [`ConnectNamedPipe`] system call.
+    /// 这对应 [`ConnectNamedPipe`] 系统调用。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancellation safe in the sense that if it is used as the
-    /// event in a [`select!`](crate::select) statement and some other branch
-    /// completes first, then no connection events have been lost.
+    /// 本方法是取消安全的。如果它作为 [`select!`](crate::select) 的某个分支参与竞争，且其它分支
+    /// 先完成，则不会丢失连接事件。
     ///
     /// [`ConnectNamedPipe`]: https://docs.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-connectnamedpipe
     ///
-    /// # Example
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::windows::named_pipe::ServerOptions;
@@ -201,8 +184,7 @@ impl NamedPipeServer {
         }
     }
 
-    /// Disconnects the server end of a named pipe instance from a client
-    /// process.
+    /// 断开 named pipe 实例的服务端端点与客户端进程的连接。
     ///
     /// ```
     /// use tokio::io::AsyncWriteExt;
@@ -234,22 +216,18 @@ impl NamedPipeServer {
         self.io.disconnect()
     }
 
-    /// Waits for any of the requested ready states.
+    /// 等待任意请求的 readiness 状态。
     ///
-    /// This function is usually paired with `try_read()` or `try_write()`. It
-    /// can be used to concurrently read / write to the same pipe on a single
-    /// task without splitting the pipe.
+    /// 本函数通常与 `try_read()` 或 `try_write()` 搭配使用。它可以在不拆分 pipe 的情况下，
+    /// 在同一个任务中并发地对同一个 pipe 执行读写。
     ///
-    /// The function may complete without the pipe being ready. This is a
-    /// false-positive and attempting an operation will return with
-    /// `io::ErrorKind::WouldBlock`. The function can also return with an empty
-    /// [`Ready`] set, so you should always check the returned value and possibly
-    /// wait again if the requested states are not set.
+    /// 本函数可能在 pipe 尚未就绪时完成。这是假阳性，尝试操作会返回
+    /// `io::ErrorKind::WouldBlock`。本函数也可能返回空的 [`Ready`] 集合，因此调用方应始终检查
+    /// 返回值；如果请求的状态没有设置，可能需要再次等待。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Concurrently read and write to the pipe on the same task without
-    /// splitting.
+    /// 在不拆分 pipe 的情况下，在同一个任务中并发读写。
     ///
     /// ```no_run
     /// use tokio::io::Interest;
@@ -269,8 +247,7 @@ impl NamedPipeServer {
     ///
     ///         if ready.is_readable() {
     ///             let mut data = vec![0; 1024];
-    ///             // Try to read data, this may still fail with `WouldBlock`
-    ///             // if the readiness event is a false positive.
+    ///             // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///             match server.try_read(&mut data) {
     ///                 Ok(n) => {
     ///                     println!("read {} bytes", n);
@@ -285,8 +262,7 @@ impl NamedPipeServer {
     ///         }
     ///
     ///         if ready.is_writable() {
-    ///             // Try to write data, this may still fail with `WouldBlock`
-    ///             // if the readiness event is a false positive.
+    ///             // 尝试写入数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///             match server.try_write(b"hello world") {
     ///                 Ok(n) => {
     ///                     println!("write {} bytes", n);
@@ -307,12 +283,11 @@ impl NamedPipeServer {
         Ok(event.ready)
     }
 
-    /// Waits for the pipe to become readable.
+    /// 等待 pipe 变为可读。
     ///
-    /// This function is equivalent to `ready(Interest::READABLE)` and is usually
-    /// paired with `try_read()`.
+    /// 本函数等价于 `ready(Interest::READABLE)`，通常与 `try_read()` 搭配使用。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::windows::named_pipe;
@@ -329,11 +304,10 @@ impl NamedPipeServer {
     ///     let mut msg = vec![0; 1024];
     ///
     ///     loop {
-    ///         // Wait for the pipe to be readable
+    ///         // 等待 pipe 变为可读
     ///         server.readable().await?;
     ///
-    ///         // Try to read data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match server.try_read(&mut msg) {
     ///             Ok(n) => {
     ///                 msg.truncate(n);
@@ -357,63 +331,54 @@ impl NamedPipeServer {
         Ok(())
     }
 
-    /// Polls for read readiness.
+    /// 轮询读取 readiness。
     ///
-    /// If the pipe is not currently ready for reading, this method will
-    /// store a clone of the `Waker` from the provided `Context`. When the pipe
-    /// becomes ready for reading, `Waker::wake` will be called on the waker.
+    /// 如果 pipe 当前尚不可读，本方法会保存所提供 `Context` 中 `Waker` 的克隆。pipe 变为可读时，
+    /// 会在该 waker 上调用 `Waker::wake`。
     ///
-    /// Note that on multiple calls to `poll_read_ready` or `poll_read`, only
-    /// the `Waker` from the `Context` passed to the most recent call is
-    /// scheduled to receive a wakeup. (However, `poll_write_ready` retains a
-    /// second, independent waker.)
+    /// 多次调用 `poll_read_ready` 或 `poll_read` 时，只有最近一次调用传入的 `Context` 中的
+    /// `Waker` 会被安排唤醒。（不过，`poll_write_ready` 会保留第二个独立 waker。）
     ///
-    /// This function is intended for cases where creating and pinning a future
-    /// via [`readable`] is not feasible. Where possible, using [`readable`] is
-    /// preferred, as this supports polling from multiple tasks at once.
+    /// 本函数适用于无法通过 [`readable`] 创建并固定 future 的场景。只要可行，应优先使用
+    /// [`readable`]，因为它支持同时从多个任务轮询。
     ///
-    /// # Return value
+    /// # 返回值
     ///
-    /// The function returns:
+    /// 本函数返回：
     ///
-    /// * `Poll::Pending` if the pipe is not ready for reading.
-    /// * `Poll::Ready(Ok(()))` if the pipe is ready for reading.
-    /// * `Poll::Ready(Err(e))` if an error is encountered.
+    /// * pipe 尚不可读时返回 `Poll::Pending`。
+    /// * pipe 可读时返回 `Poll::Ready(Ok(()))`。
+    /// * 遇到错误时返回 `Poll::Ready(Err(e))`。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This function may encounter any standard I/O error except `WouldBlock`.
+    /// 本函数可能遇到除 `WouldBlock` 之外的任何标准 I/O 错误。
     ///
     /// [`readable`]: method@Self::readable
     pub fn poll_read_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.io.registration().poll_read_ready(cx).map_ok(|_| ())
     }
 
-    /// Tries to read data from the pipe into the provided buffer, returning how
-    /// many bytes were read.
+    /// 尝试把 pipe 中的数据读入提供的缓冲区，并返回读取字节数。
     ///
-    /// Receives any pending data from the pipe but does not wait for new data
-    /// to arrive. On success, returns the number of bytes read. Because
-    /// `try_read()` is non-blocking, the buffer does not have to be stored by
-    /// the async task and can exist entirely on the stack.
+    /// 接收 pipe 中所有待处理数据，但不等待新数据到达。成功时返回读取的字节数。由于 `try_read()`
+    /// 是非阻塞的，缓冲区不必保存进异步任务状态，可以完全位于栈上。
     ///
-    /// Usually, [`readable()`] or [`ready()`] is used with this function.
+    /// 本函数通常与 [`readable()`] 或 [`ready()`] 搭配使用。
     ///
     /// [`readable()`]: NamedPipeServer::readable()
     /// [`ready()`]: NamedPipeServer::ready()
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully read, `Ok(n)` is returned, where `n` is the
-    /// number of bytes read. If `n` is `0`, then it can indicate one of two scenarios:
+    /// 如果成功读取数据，返回 `Ok(n)`，其中 `n` 是读取的字节数。如果 `n` 为 `0`，可能表示两种情况之一：
     ///
-    /// 1. The pipe's read half is closed and will no longer yield data.
-    /// 2. The specified buffer was 0 bytes in length.
+    /// 1. pipe 的读取半部已关闭，不会再产出数据。
+    /// 2. 指定缓冲区长度为 0 字节。
     ///
-    /// If the pipe is not ready to read data,
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 如果 pipe 尚未准备好读取数据，返回 `Err(io::ErrorKind::WouldBlock)`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::windows::named_pipe;
@@ -428,15 +393,13 @@ impl NamedPipeServer {
     ///         .create(PIPE_NAME)?;
     ///
     ///     loop {
-    ///         // Wait for the pipe to be readable
+    ///         // 等待 pipe 变为可读
     ///         server.readable().await?;
     ///
-    ///         // Creating the buffer **after** the `await` prevents it from
-    ///         // being stored in the async task.
+    ///         // 在 `await` 之后创建缓冲区，避免它被保存进异步任务状态。
     ///         let mut buf = [0; 4096];
     ///
-    ///         // Try to read data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match server.try_read(&mut buf) {
     ///             Ok(0) => break,
     ///             Ok(n) => {
@@ -460,33 +423,26 @@ impl NamedPipeServer {
             .try_io(Interest::READABLE, || (&*self.io).read(buf))
     }
 
-    /// Tries to read data from the pipe into the provided buffers, returning
-    /// how many bytes were read.
+    /// 尝试把 pipe 中的数据读入提供的多个缓冲区，并返回读取字节数。
     ///
-    /// Data is copied to fill each buffer in order, with the final buffer
-    /// written to possibly being only partially filled. This method behaves
-    /// equivalently to a single call to [`try_read()`] with concatenated
-    /// buffers.
+    /// 数据会按顺序拷贝并填充每个缓冲区，最后写入的缓冲区可能只被部分填充。本方法的行为等价于把
+    /// 缓冲区拼接后单次调用 [`try_read()`]。
     ///
-    /// Receives any pending data from the pipe but does not wait for new data
-    /// to arrive. On success, returns the number of bytes read. Because
-    /// `try_read_vectored()` is non-blocking, the buffer does not have to be
-    /// stored by the async task and can exist entirely on the stack.
+    /// 接收 pipe 中所有待处理数据，但不等待新数据到达。成功时返回读取的字节数。由于
+    /// `try_read_vectored()` 是非阻塞的，缓冲区不必保存进异步任务状态，可以完全位于栈上。
     ///
-    /// Usually, [`readable()`] or [`ready()`] is used with this function.
+    /// 本函数通常与 [`readable()`] 或 [`ready()`] 搭配使用。
     ///
     /// [`try_read()`]: NamedPipeServer::try_read()
     /// [`readable()`]: NamedPipeServer::readable()
     /// [`ready()`]: NamedPipeServer::ready()
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully read, `Ok(n)` is returned, where `n` is the
-    /// number of bytes read. `Ok(0)` indicates the pipe's read half is closed
-    /// and will no longer yield data. If the pipe is not ready to read data
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 如果成功读取数据，返回 `Ok(n)`，其中 `n` 是读取的字节数。`Ok(0)` 表示 pipe 的读取半部已关闭，
+    /// 不会再产出数据。如果 pipe 尚未准备好读取数据，返回 `Err(io::ErrorKind::WouldBlock)`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::windows::named_pipe;
@@ -501,11 +457,10 @@ impl NamedPipeServer {
     ///         .create(PIPE_NAME)?;
     ///
     ///     loop {
-    ///         // Wait for the pipe to be readable
+    ///         // 等待 pipe 变为可读
     ///         server.readable().await?;
     ///
-    ///         // Creating the buffer **after** the `await` prevents it from
-    ///         // being stored in the async task.
+    ///         // 在 `await` 之后创建缓冲区，避免它被保存进异步任务状态。
     ///         let mut buf_a = [0; 512];
     ///         let mut buf_b = [0; 1024];
     ///         let mut bufs = [
@@ -513,8 +468,7 @@ impl NamedPipeServer {
     ///             IoSliceMut::new(&mut buf_b),
     ///         ];
     ///
-    ///         // Try to read data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match server.try_read_vectored(&mut bufs) {
     ///             Ok(0) => break,
     ///             Ok(n) => {
@@ -539,27 +493,22 @@ impl NamedPipeServer {
     }
 
     cfg_io_util! {
-        /// Tries to read data from the stream into the provided buffer, advancing the
-        /// buffer's internal cursor, returning how many bytes were read.
+        /// 尝试把数据读入提供的缓冲区，推进内部游标，并返回读取字节数。
         ///
-        /// Receives any pending data from the pipe but does not wait for new data
-        /// to arrive. On success, returns the number of bytes read. Because
-        /// `try_read_buf()` is non-blocking, the buffer does not have to be stored by
-        /// the async task and can exist entirely on the stack.
+        /// 接收 pipe 中所有待处理数据，但不等待新数据到达。成功时返回读取的字节数。由于
+        /// `try_read_buf()` 是非阻塞的，缓冲区不必保存进异步任务状态，可以完全位于栈上。
         ///
-        /// Usually, [`readable()`] or [`ready()`] is used with this function.
+        /// 本函数通常与 [`readable()`] 或 [`ready()`] 搭配使用。
         ///
         /// [`readable()`]: NamedPipeServer::readable()
         /// [`ready()`]: NamedPipeServer::ready()
         ///
-        /// # Return
+        /// # 返回值
         ///
-        /// If data is successfully read, `Ok(n)` is returned, where `n` is the
-        /// number of bytes read. `Ok(0)` indicates the stream's read half is closed
-        /// and will no longer yield data. If the stream is not ready to read data
-        /// `Err(io::ErrorKind::WouldBlock)` is returned.
+        /// 如果成功读取数据，返回 `Ok(n)`，其中 `n` 是读取的字节数。`Ok(0)` 表示 pipe 的读取半部已关闭，
+        /// 不会再产出数据。如果 pipe 尚未准备好读取数据，返回 `Err(io::ErrorKind::WouldBlock)`。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// use tokio::net::windows::named_pipe;
@@ -573,13 +522,12 @@ impl NamedPipeServer {
         ///     let server = named_pipe::ServerOptions::new().create(PIPE_NAME)?;
         ///
         ///     loop {
-        ///         // Wait for the pipe to be readable
+        ///         // 等待 pipe 变为可读
         ///         server.readable().await?;
         ///
         ///         let mut buf = Vec::with_capacity(4096);
         ///
-        ///         // Try to read data, this may still fail with `WouldBlock`
-        ///         // if the readiness event is a false positive.
+        ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
         ///         match server.try_read_buf(&mut buf) {
         ///             Ok(0) => break,
         ///             Ok(n) => {
@@ -605,8 +553,7 @@ impl NamedPipeServer {
                 let dst =
                     unsafe { &mut *(dst as *mut _ as *mut [std::mem::MaybeUninit<u8>] as *mut [u8]) };
 
-                // Safety: We trust `NamedPipeServer::read` to have filled up `n` bytes in the
-                // buffer.
+                // 安全性：`NamedPipeServer::read` 成功返回的 `n` 表示内核已经初始化了前 `n` 个字节。
                 let n = (&*self.io).read(dst)?;
 
                 unsafe {
@@ -618,12 +565,11 @@ impl NamedPipeServer {
         }
     }
 
-    /// Waits for the pipe to become writable.
+    /// 等待 pipe 变为可写。
     ///
-    /// This function is equivalent to `ready(Interest::WRITABLE)` and is usually
-    /// paired with `try_write()`.
+    /// 本函数等价于 `ready(Interest::WRITABLE)`，通常与 `try_write()` 搭配使用。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::windows::named_pipe;
@@ -638,11 +584,10 @@ impl NamedPipeServer {
     ///         .create(PIPE_NAME)?;
     ///
     ///     loop {
-    ///         // Wait for the pipe to be writable
+    ///         // 等待 pipe 变为可写
     ///         server.writable().await?;
     ///
-    ///         // Try to write data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试写入数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match server.try_write(b"hello world") {
     ///             Ok(n) => {
     ///                 break;
@@ -664,53 +609,46 @@ impl NamedPipeServer {
         Ok(())
     }
 
-    /// Polls for write readiness.
+    /// 轮询写入 readiness。
     ///
-    /// If the pipe is not currently ready for writing, this method will
-    /// store a clone of the `Waker` from the provided `Context`. When the pipe
-    /// becomes ready for writing, `Waker::wake` will be called on the waker.
+    /// 如果 pipe 当前尚不可写，本方法会保存所提供 `Context` 中 `Waker` 的克隆。pipe 变为可写时，
+    /// 会在该 waker 上调用 `Waker::wake`。
     ///
-    /// Note that on multiple calls to `poll_write_ready` or `poll_write`, only
-    /// the `Waker` from the `Context` passed to the most recent call is
-    /// scheduled to receive a wakeup. (However, `poll_read_ready` retains a
-    /// second, independent waker.)
+    /// 多次调用 `poll_write_ready` 或 `poll_write` 时，只有最近一次调用传入的 `Context` 中的
+    /// `Waker` 会被安排唤醒。（不过，`poll_read_ready` 会保留第二个独立 waker。）
     ///
-    /// This function is intended for cases where creating and pinning a future
-    /// via [`writable`] is not feasible. Where possible, using [`writable`] is
-    /// preferred, as this supports polling from multiple tasks at once.
+    /// 本函数适用于无法通过 [`writable`] 创建并固定 future 的场景。只要可行，应优先使用
+    /// [`writable`]，因为它支持同时从多个任务轮询。
     ///
-    /// # Return value
+    /// # 返回值
     ///
-    /// The function returns:
+    /// 本函数返回：
     ///
-    /// * `Poll::Pending` if the pipe is not ready for writing.
-    /// * `Poll::Ready(Ok(()))` if the pipe is ready for writing.
-    /// * `Poll::Ready(Err(e))` if an error is encountered.
+    /// * pipe 尚不可写时返回 `Poll::Pending`。
+    /// * pipe 可写时返回 `Poll::Ready(Ok(()))`。
+    /// * 遇到错误时返回 `Poll::Ready(Err(e))`。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This function may encounter any standard I/O error except `WouldBlock`.
+    /// 本函数可能遇到除 `WouldBlock` 之外的任何标准 I/O 错误。
     ///
     /// [`writable`]: method@Self::writable
     pub fn poll_write_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.io.registration().poll_write_ready(cx).map_ok(|_| ())
     }
 
-    /// Tries to write a buffer to the pipe, returning how many bytes were
-    /// written.
+    /// 尝试向 pipe 写入一个缓冲区，并返回写入字节数。
     ///
-    /// The function will attempt to write the entire contents of `buf`, but
-    /// only part of the buffer may be written.
+    /// 本函数会尝试写入 `buf` 的全部内容，但可能只写入缓冲区的一部分。
     ///
-    /// This function is usually paired with `writable()`.
+    /// 本函数通常与 `writable()` 搭配使用。
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully written, `Ok(n)` is returned, where `n` is the
-    /// number of bytes written. If the pipe is not ready to write data,
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 如果成功写入数据，返回 `Ok(n)`，其中 `n` 是写入的字节数。如果 pipe 尚未准备好写入数据，
+    /// 返回 `Err(io::ErrorKind::WouldBlock)`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::windows::named_pipe;
@@ -725,11 +663,10 @@ impl NamedPipeServer {
     ///         .create(PIPE_NAME)?;
     ///
     ///     loop {
-    ///         // Wait for the pipe to be writable
+    ///         // 等待 pipe 变为可写
     ///         server.writable().await?;
     ///
-    ///         // Try to write data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试写入数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match server.try_write(b"hello world") {
     ///             Ok(n) => {
     ///                 break;
@@ -752,25 +689,21 @@ impl NamedPipeServer {
             .try_io(Interest::WRITABLE, || (&*self.io).write(buf))
     }
 
-    /// Tries to write several buffers to the pipe, returning how many bytes
-    /// were written.
+    /// 尝试向 pipe 写入多个缓冲区，并返回写入字节数。
     ///
-    /// Data is written from each buffer in order, with the final buffer read
-    /// from possible being only partially consumed. This method behaves
-    /// equivalently to a single call to [`try_write()`] with concatenated
-    /// buffers.
+    /// 数据会按顺序从每个缓冲区写入，最后读取的缓冲区可能只被部分消耗。本方法的行为等价于把缓冲区
+    /// 拼接后单次调用 [`try_write()`]。
     ///
-    /// This function is usually paired with `writable()`.
+    /// 本函数通常与 `writable()` 搭配使用。
     ///
     /// [`try_write()`]: NamedPipeServer::try_write()
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully written, `Ok(n)` is returned, where `n` is the
-    /// number of bytes written. If the pipe is not ready to write data,
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 如果成功写入数据，返回 `Ok(n)`，其中 `n` 是写入的字节数。如果 pipe 尚未准备好写入数据，
+    /// 返回 `Err(io::ErrorKind::WouldBlock)`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::windows::named_pipe;
@@ -787,11 +720,10 @@ impl NamedPipeServer {
     ///     let bufs = [io::IoSlice::new(b"hello "), io::IoSlice::new(b"world")];
     ///
     ///     loop {
-    ///         // Wait for the pipe to be writable
+    ///         // 等待 pipe 变为可写
     ///         server.writable().await?;
     ///
-    ///         // Try to write data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试写入数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match server.try_write_vectored(&bufs) {
     ///             Ok(n) => {
     ///                 break;
@@ -814,34 +746,24 @@ impl NamedPipeServer {
             .try_io(Interest::WRITABLE, || (&*self.io).write_vectored(buf))
     }
 
-    /// Tries to read or write from the pipe using a user-provided IO operation.
+    /// 使用调用方提供的 I/O 操作尝试读写 pipe。
     ///
-    /// If the pipe is ready, the provided closure is called. The closure
-    /// should attempt to perform IO operation from the pipe by manually
-    /// calling the appropriate syscall. If the operation fails because the
-    /// pipe is not actually ready, then the closure should return a
-    /// `WouldBlock` error and the readiness flag is cleared. The return value
-    /// of the closure is then returned by `try_io`.
+    /// 如果 pipe 已就绪，传入的闭包会被调用。闭包应手动执行相应的系统调用。如果操作因为 pipe
+    /// 实际并未就绪而失败，闭包应返回 `WouldBlock`；Tokio 随后会清除 readiness 标志。
+    /// 闭包的返回值会作为 `try_io` 的返回值。
     ///
-    /// If the pipe is not ready, then the closure is not called
-    /// and a `WouldBlock` error is returned.
+    /// 如果 pipe 未就绪，闭包不会被调用，并直接返回 `WouldBlock`。
     ///
-    /// The closure should only return a `WouldBlock` error if it has performed
-    /// an IO operation on the pipe that failed due to the pipe not being
-    /// ready. Returning a `WouldBlock` error in any other situation will
-    /// incorrectly clear the readiness flag, which can cause the pipe to
-    /// behave incorrectly.
+    /// 闭包只有在已经执行 I/O 操作且该操作因 pipe 未就绪失败时，才应返回 `WouldBlock`。
+    /// 在其它情况下返回 `WouldBlock` 会错误清除 readiness 标志，导致 pipe 行为异常。
     ///
-    /// The closure should not perform the IO operation using any of the
-    /// methods defined on the Tokio `NamedPipeServer` type, as this will mess with
-    /// the readiness flag and can cause the pipe to behave incorrectly.
+    /// 闭包不应调用 Tokio `NamedPipeServer` 上定义的 I/O 方法来执行操作，因为这些方法也会操作
+    /// readiness 标志，可能与外层 `try_io` 互相干扰。
     ///
-    /// This method is not intended to be used with combined interests.
-    /// The closure should perform only one type of IO operation, so it should not
-    /// require more than one ready state. This method may panic or sleep forever
-    /// if it is called with a combined interest.
+    /// 本方法不适合与组合 `Interest` 一起使用。闭包应只执行一种 I/O 操作，因此不应依赖多个
+    /// ready 状态；如果传入组合 interest，本方法可能 panic 或永久等待。
     ///
-    /// Usually, [`readable()`], [`writable()`] or [`ready()`] is used with this function.
+    /// 通常会先通过 [`readable()`]、[`writable()`] 或 [`ready()`] 等待 readiness，再使用本函数。
     ///
     /// [`readable()`]: NamedPipeServer::readable()
     /// [`writable()`]: NamedPipeServer::writable()
@@ -854,31 +776,20 @@ impl NamedPipeServer {
         self.io.registration().try_io(interest, f)
     }
 
-    /// Reads or writes from the pipe using a user-provided IO operation.
+    /// 使用调用方提供的 I/O 操作异步读写 pipe。
     ///
-    /// The readiness of the pipe is awaited and when the pipe is ready,
-    /// the provided closure is called. The closure should attempt to perform
-    /// IO operation on the pipe by manually calling the appropriate syscall.
-    /// If the operation fails because the pipe is not actually ready,
-    /// then the closure should return a `WouldBlock` error. In such case the
-    /// readiness flag is cleared and the pipe readiness is awaited again.
-    /// This loop is repeated until the closure returns an `Ok` or an error
-    /// other than `WouldBlock`.
+    /// 本方法会等待 pipe 就绪；就绪后调用传入闭包。闭包应手动执行相应的系统调用。如果操作因为
+    /// pipe 实际并未就绪而失败，闭包应返回 `WouldBlock`；Tokio 随后会清除 readiness 标志并
+    /// 重新等待。这个过程会重复，直到闭包返回 `Ok` 或 `WouldBlock` 以外的错误。
     ///
-    /// The closure should only return a `WouldBlock` error if it has performed
-    /// an IO operation on the pipe that failed due to the pipe not being
-    /// ready. Returning a `WouldBlock` error in any other situation will
-    /// incorrectly clear the readiness flag, which can cause the pipe to
-    /// behave incorrectly.
+    /// 闭包只有在已经执行 I/O 操作且该操作因 pipe 未就绪失败时，才应返回 `WouldBlock`。
+    /// 在其它情况下返回 `WouldBlock` 会错误清除 readiness 标志，导致 pipe 行为异常。
     ///
-    /// The closure should not perform the IO operation using any of the methods
-    /// defined on the Tokio `NamedPipeServer` type, as this will mess with the
-    /// readiness flag and can cause the pipe to behave incorrectly.
+    /// 闭包不应调用 Tokio `NamedPipeServer` 上定义的 I/O 方法来执行操作，因为这些方法也会操作
+    /// readiness 标志，可能与外层 `async_io` 互相干扰。
     ///
-    /// This method is not intended to be used with combined interests.
-    /// The closure should perform only one type of IO operation, so it should not
-    /// require more than one ready state. This method may panic or sleep forever
-    /// if it is called with a combined interest.
+    /// 本方法不适合与组合 `Interest` 一起使用。闭包应只执行一种 I/O 操作，因此不应依赖多个
+    /// ready 状态；如果传入组合 interest，本方法可能 panic 或永久等待。
     pub async fn async_io<R>(
         &self,
         interest: Interest,
@@ -936,18 +847,16 @@ impl AsHandle for NamedPipeServer {
     }
 }
 
-/// A [Windows named pipe] client.
+/// [Windows named pipe] 客户端。
 ///
-/// Constructed using [`ClientOptions::open`].
+/// 使用 [`ClientOptions::open`] 构造。
 ///
-/// Connecting a client correctly involves a few steps. When connecting through
-/// [`ClientOptions::open`], it might error indicating one of two things:
+/// 正确连接客户端涉及几个步骤。通过 [`ClientOptions::open`] 连接时，错误可能表示两种情况之一：
 ///
-/// * [`std::io::ErrorKind::NotFound`] - There is no server available.
-/// * [`ERROR_PIPE_BUSY`] - There is a server available, but it is busy. Sleep
-///   for a while and try again.
+/// * [`std::io::ErrorKind::NotFound`] - 没有可用服务端。
+/// * [`ERROR_PIPE_BUSY`] - 有可用服务端，但它正忙。等待一会儿再重试。
 ///
-/// So a correctly implemented client looks like this:
+/// 正确实现的客户端通常如下：
 ///
 /// ```no_run
 /// use std::time::Duration;
@@ -968,7 +877,7 @@ impl AsHandle for NamedPipeServer {
 ///     time::sleep(Duration::from_millis(50)).await;
 /// };
 ///
-/// /* use the connected client */
+/// /* 使用已连接的客户端 */
 /// # Ok(()) }
 /// ```
 ///
@@ -980,21 +889,17 @@ pub struct NamedPipeClient {
 }
 
 impl NamedPipeClient {
-    /// Constructs a new named pipe client from the specified raw handle.
+    /// 从指定原始句柄构造新的 named pipe 客户端。
     ///
-    /// This function will consume ownership of the handle given, passing
-    /// responsibility for closing the handle to the returned object.
+    /// 本函数会消耗给定句柄的所有权，并把关闭句柄的责任转交给返回对象。
     ///
-    /// This function is also unsafe as the primitives currently returned have
-    /// the contract that they are the sole owner of the file descriptor they
-    /// are wrapping. Usage of this function could accidentally allow violating
-    /// this contract which can cause memory unsafety in code that relies on it
-    /// being true.
+    /// 本函数也是 unsafe 的，因为当前返回的原语约定自身是所包装文件描述符的唯一所有者。使用本函数
+    /// 可能意外违反该约定，从而让依赖该约定的代码出现内存安全问题。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This errors if called outside of a [Tokio Runtime], or in a runtime that
-    /// has not [enabled I/O], or if any OS-specific I/O errors occur.
+    /// 如果在 [Tokio Runtime] 之外调用，或在未 [enabled I/O] 的 runtime 中调用，或发生任何 OS 特定
+    /// I/O 错误，本函数会返回错误。
     ///
     /// [Tokio Runtime]: crate::runtime::Runtime
     /// [enabled I/O]: crate::runtime::Builder::enable_io
@@ -1006,8 +911,7 @@ impl NamedPipeClient {
         })
     }
 
-    /// Retrieves information about the named pipe the client is associated
-    /// with.
+    /// 获取该客户端关联的 named pipe 信息。
     ///
     /// ```no_run
     /// use tokio::net::windows::named_pipe::{ClientOptions, PipeEnd, PipeMode};
@@ -1026,26 +930,22 @@ impl NamedPipeClient {
     /// # Ok(()) }
     /// ```
     pub fn info(&self) -> io::Result<PipeInfo> {
-        // Safety: we're ensuring the lifetime of the named pipe.
+        // 安全性：这里确保了 named pipe 的生命周期。
         unsafe { named_pipe_info(self.io.as_raw_handle()) }
     }
 
-    /// Waits for any of the requested ready states.
+    /// 等待任意请求的 readiness 状态。
     ///
-    /// This function is usually paired with `try_read()` or `try_write()`. It
-    /// can be used to concurrently read / write to the same pipe on a single
-    /// task without splitting the pipe.
+    /// 本函数通常与 `try_read()` 或 `try_write()` 搭配使用。它可以在不拆分 pipe 的情况下，
+    /// 在同一个任务中并发地对同一个 pipe 执行读写。
     ///
-    /// The function may complete without the pipe being ready. This is a
-    /// false-positive and attempting an operation will return with
-    /// `io::ErrorKind::WouldBlock`. The function can also return with an empty
-    /// [`Ready`] set, so you should always check the returned value and possibly
-    /// wait again if the requested states are not set.
+    /// 本函数可能在 pipe 尚未就绪时完成。这是假阳性，尝试操作会返回
+    /// `io::ErrorKind::WouldBlock`。本函数也可能返回空的 [`Ready`] 集合，因此调用方应始终检查
+    /// 返回值；如果请求的状态没有设置，可能需要再次等待。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Concurrently read and write to the pipe on the same task without
-    /// splitting.
+    /// 在不拆分 pipe 的情况下，在同一个任务中并发读写。
     ///
     /// ```no_run
     /// use tokio::io::Interest;
@@ -1064,8 +964,7 @@ impl NamedPipeClient {
     ///
     ///         if ready.is_readable() {
     ///             let mut data = vec![0; 1024];
-    ///             // Try to read data, this may still fail with `WouldBlock`
-    ///             // if the readiness event is a false positive.
+    ///             // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///             match client.try_read(&mut data) {
     ///                 Ok(n) => {
     ///                     println!("read {} bytes", n);
@@ -1080,8 +979,7 @@ impl NamedPipeClient {
     ///         }
     ///
     ///         if ready.is_writable() {
-    ///             // Try to write data, this may still fail with `WouldBlock`
-    ///             // if the readiness event is a false positive.
+    ///             // 尝试写入数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///             match client.try_write(b"hello world") {
     ///                 Ok(n) => {
     ///                     println!("write {} bytes", n);
@@ -1102,12 +1000,11 @@ impl NamedPipeClient {
         Ok(event.ready)
     }
 
-    /// Waits for the pipe to become readable.
+    /// 等待 pipe 变为可读。
     ///
-    /// This function is equivalent to `ready(Interest::READABLE)` and is usually
-    /// paired with `try_read()`.
+    /// 本函数等价于 `ready(Interest::READABLE)`，通常与 `try_read()` 搭配使用。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::windows::named_pipe;
@@ -1123,11 +1020,10 @@ impl NamedPipeClient {
     ///     let mut msg = vec![0; 1024];
     ///
     ///     loop {
-    ///         // Wait for the pipe to be readable
+    ///         // 等待 pipe 变为可读
     ///         client.readable().await?;
     ///
-    ///         // Try to read data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match client.try_read(&mut msg) {
     ///             Ok(n) => {
     ///                 msg.truncate(n);
@@ -1151,63 +1047,54 @@ impl NamedPipeClient {
         Ok(())
     }
 
-    /// Polls for read readiness.
+    /// 轮询读取 readiness。
     ///
-    /// If the pipe is not currently ready for reading, this method will
-    /// store a clone of the `Waker` from the provided `Context`. When the pipe
-    /// becomes ready for reading, `Waker::wake` will be called on the waker.
+    /// 如果 pipe 当前尚不可读，本方法会保存所提供 `Context` 中 `Waker` 的克隆。pipe 变为可读时，
+    /// 会在该 waker 上调用 `Waker::wake`。
     ///
-    /// Note that on multiple calls to `poll_read_ready` or `poll_read`, only
-    /// the `Waker` from the `Context` passed to the most recent call is
-    /// scheduled to receive a wakeup. (However, `poll_write_ready` retains a
-    /// second, independent waker.)
+    /// 多次调用 `poll_read_ready` 或 `poll_read` 时，只有最近一次调用传入的 `Context` 中的
+    /// `Waker` 会被安排唤醒。（不过，`poll_write_ready` 会保留第二个独立 waker。）
     ///
-    /// This function is intended for cases where creating and pinning a future
-    /// via [`readable`] is not feasible. Where possible, using [`readable`] is
-    /// preferred, as this supports polling from multiple tasks at once.
+    /// 本函数适用于无法通过 [`readable`] 创建并固定 future 的场景。只要可行，应优先使用
+    /// [`readable`]，因为它支持同时从多个任务轮询。
     ///
-    /// # Return value
+    /// # 返回值
     ///
-    /// The function returns:
+    /// 本函数返回：
     ///
-    /// * `Poll::Pending` if the pipe is not ready for reading.
-    /// * `Poll::Ready(Ok(()))` if the pipe is ready for reading.
-    /// * `Poll::Ready(Err(e))` if an error is encountered.
+    /// * pipe 尚不可读时返回 `Poll::Pending`。
+    /// * pipe 可读时返回 `Poll::Ready(Ok(()))`。
+    /// * 遇到错误时返回 `Poll::Ready(Err(e))`。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This function may encounter any standard I/O error except `WouldBlock`.
+    /// 本函数可能遇到除 `WouldBlock` 之外的任何标准 I/O 错误。
     ///
     /// [`readable`]: method@Self::readable
     pub fn poll_read_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.io.registration().poll_read_ready(cx).map_ok(|_| ())
     }
 
-    /// Tries to read data from the pipe into the provided buffer, returning how
-    /// many bytes were read.
+    /// 尝试把 pipe 中的数据读入提供的缓冲区，并返回读取字节数。
     ///
-    /// Receives any pending data from the pipe but does not wait for new data
-    /// to arrive. On success, returns the number of bytes read. Because
-    /// `try_read()` is non-blocking, the buffer does not have to be stored by
-    /// the async task and can exist entirely on the stack.
+    /// 接收 pipe 中所有待处理数据，但不等待新数据到达。成功时返回读取的字节数。由于 `try_read()`
+    /// 是非阻塞的，缓冲区不必保存进异步任务状态，可以完全位于栈上。
     ///
-    /// Usually, [`readable()`] or [`ready()`] is used with this function.
+    /// 本函数通常与 [`readable()`] 或 [`ready()`] 搭配使用。
     ///
     /// [`readable()`]: NamedPipeClient::readable()
     /// [`ready()`]: NamedPipeClient::ready()
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully read, `Ok(n)` is returned, where `n` is the
-    /// number of bytes read. If `n` is `0`, then it can indicate one of two scenarios:
+    /// 如果成功读取数据，返回 `Ok(n)`，其中 `n` 是读取的字节数。如果 `n` 为 `0`，可能表示两种情况之一：
     ///
-    /// 1. The pipe's read half is closed and will no longer yield data.
-    /// 2. The specified buffer was 0 bytes in length.
+    /// 1. pipe 的读取半部已关闭，不会再产出数据。
+    /// 2. 指定缓冲区长度为 0 字节。
     ///
-    /// If the pipe is not ready to read data,
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 如果 pipe 尚未准备好读取数据，返回 `Err(io::ErrorKind::WouldBlock)`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::windows::named_pipe;
@@ -1221,15 +1108,13 @@ impl NamedPipeClient {
     ///     let client = named_pipe::ClientOptions::new().open(PIPE_NAME)?;
     ///
     ///     loop {
-    ///         // Wait for the pipe to be readable
+    ///         // 等待 pipe 变为可读
     ///         client.readable().await?;
     ///
-    ///         // Creating the buffer **after** the `await` prevents it from
-    ///         // being stored in the async task.
+    ///         // 在 `await` 之后创建缓冲区，避免它被保存进异步任务状态。
     ///         let mut buf = [0; 4096];
     ///
-    ///         // Try to read data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match client.try_read(&mut buf) {
     ///             Ok(0) => break,
     ///             Ok(n) => {
@@ -1253,33 +1138,26 @@ impl NamedPipeClient {
             .try_io(Interest::READABLE, || (&*self.io).read(buf))
     }
 
-    /// Tries to read data from the pipe into the provided buffers, returning
-    /// how many bytes were read.
+    /// 尝试把 pipe 中的数据读入提供的多个缓冲区，并返回读取字节数。
     ///
-    /// Data is copied to fill each buffer in order, with the final buffer
-    /// written to possibly being only partially filled. This method behaves
-    /// equivalently to a single call to [`try_read()`] with concatenated
-    /// buffers.
+    /// 数据会按顺序拷贝并填充每个缓冲区，最后写入的缓冲区可能只被部分填充。本方法的行为等价于把
+    /// 缓冲区拼接后单次调用 [`try_read()`]。
     ///
-    /// Receives any pending data from the pipe but does not wait for new data
-    /// to arrive. On success, returns the number of bytes read. Because
-    /// `try_read_vectored()` is non-blocking, the buffer does not have to be
-    /// stored by the async task and can exist entirely on the stack.
+    /// 接收 pipe 中所有待处理数据，但不等待新数据到达。成功时返回读取的字节数。由于
+    /// `try_read_vectored()` 是非阻塞的，缓冲区不必保存进异步任务状态，可以完全位于栈上。
     ///
-    /// Usually, [`readable()`] or [`ready()`] is used with this function.
+    /// 本函数通常与 [`readable()`] 或 [`ready()`] 搭配使用。
     ///
     /// [`try_read()`]: NamedPipeClient::try_read()
     /// [`readable()`]: NamedPipeClient::readable()
     /// [`ready()`]: NamedPipeClient::ready()
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully read, `Ok(n)` is returned, where `n` is the
-    /// number of bytes read. `Ok(0)` indicates the pipe's read half is closed
-    /// and will no longer yield data. If the pipe is not ready to read data
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 如果成功读取数据，返回 `Ok(n)`，其中 `n` 是读取的字节数。`Ok(0)` 表示 pipe 的读取半部已关闭，
+    /// 不会再产出数据。如果 pipe 尚未准备好读取数据，返回 `Err(io::ErrorKind::WouldBlock)`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::windows::named_pipe;
@@ -1293,11 +1171,10 @@ impl NamedPipeClient {
     ///     let client = named_pipe::ClientOptions::new().open(PIPE_NAME)?;
     ///
     ///     loop {
-    ///         // Wait for the pipe to be readable
+    ///         // 等待 pipe 变为可读
     ///         client.readable().await?;
     ///
-    ///         // Creating the buffer **after** the `await` prevents it from
-    ///         // being stored in the async task.
+    ///         // 在 `await` 之后创建缓冲区，避免它被保存进异步任务状态。
     ///         let mut buf_a = [0; 512];
     ///         let mut buf_b = [0; 1024];
     ///         let mut bufs = [
@@ -1305,8 +1182,7 @@ impl NamedPipeClient {
     ///             IoSliceMut::new(&mut buf_b),
     ///         ];
     ///
-    ///         // Try to read data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match client.try_read_vectored(&mut bufs) {
     ///             Ok(0) => break,
     ///             Ok(n) => {
@@ -1331,27 +1207,22 @@ impl NamedPipeClient {
     }
 
     cfg_io_util! {
-        /// Tries to read data from the stream into the provided buffer, advancing the
-        /// buffer's internal cursor, returning how many bytes were read.
+        /// 尝试把数据读入提供的缓冲区，推进内部游标，并返回读取字节数。
         ///
-        /// Receives any pending data from the pipe but does not wait for new data
-        /// to arrive. On success, returns the number of bytes read. Because
-        /// `try_read_buf()` is non-blocking, the buffer does not have to be stored by
-        /// the async task and can exist entirely on the stack.
+        /// 接收 pipe 中所有待处理数据，但不等待新数据到达。成功时返回读取的字节数。由于
+        /// `try_read_buf()` 是非阻塞的，缓冲区不必保存进异步任务状态，可以完全位于栈上。
         ///
-        /// Usually, [`readable()`] or [`ready()`] is used with this function.
+        /// 本函数通常与 [`readable()`] 或 [`ready()`] 搭配使用。
         ///
         /// [`readable()`]: NamedPipeClient::readable()
         /// [`ready()`]: NamedPipeClient::ready()
         ///
-        /// # Return
+        /// # 返回值
         ///
-        /// If data is successfully read, `Ok(n)` is returned, where `n` is the
-        /// number of bytes read. `Ok(0)` indicates the stream's read half is closed
-        /// and will no longer yield data. If the stream is not ready to read data
-        /// `Err(io::ErrorKind::WouldBlock)` is returned.
+        /// 如果成功读取数据，返回 `Ok(n)`，其中 `n` 是读取的字节数。`Ok(0)` 表示 pipe 的读取半部已关闭，
+        /// 不会再产出数据。如果 pipe 尚未准备好读取数据，返回 `Err(io::ErrorKind::WouldBlock)`。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// use tokio::net::windows::named_pipe;
@@ -1365,13 +1236,12 @@ impl NamedPipeClient {
         ///     let client = named_pipe::ClientOptions::new().open(PIPE_NAME)?;
         ///
         ///     loop {
-        ///         // Wait for the pipe to be readable
+        ///         // 等待 pipe 变为可读
         ///         client.readable().await?;
         ///
         ///         let mut buf = Vec::with_capacity(4096);
         ///
-        ///         // Try to read data, this may still fail with `WouldBlock`
-        ///         // if the readiness event is a false positive.
+        ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
         ///         match client.try_read_buf(&mut buf) {
         ///             Ok(0) => break,
         ///             Ok(n) => {
@@ -1397,8 +1267,7 @@ impl NamedPipeClient {
                 let dst =
                     unsafe { &mut *(dst as *mut _ as *mut [std::mem::MaybeUninit<u8>] as *mut [u8]) };
 
-                // Safety: We trust `NamedPipeClient::read` to have filled up `n` bytes in the
-                // buffer.
+                // 安全性：`NamedPipeClient::read` 成功返回的 `n` 表示内核已经初始化了前 `n` 个字节。
                 let n = (&*self.io).read(dst)?;
 
                 unsafe {
@@ -1410,12 +1279,11 @@ impl NamedPipeClient {
         }
     }
 
-    /// Waits for the pipe to become writable.
+    /// 等待 pipe 变为可写。
     ///
-    /// This function is equivalent to `ready(Interest::WRITABLE)` and is usually
-    /// paired with `try_write()`.
+    /// 本函数等价于 `ready(Interest::WRITABLE)`，通常与 `try_write()` 搭配使用。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::windows::named_pipe;
@@ -1429,11 +1297,10 @@ impl NamedPipeClient {
     ///     let client = named_pipe::ClientOptions::new().open(PIPE_NAME)?;
     ///
     ///     loop {
-    ///         // Wait for the pipe to be writable
+    ///         // 等待 pipe 变为可写
     ///         client.writable().await?;
     ///
-    ///         // Try to write data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试写入数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match client.try_write(b"hello world") {
     ///             Ok(n) => {
     ///                 break;
@@ -1455,53 +1322,46 @@ impl NamedPipeClient {
         Ok(())
     }
 
-    /// Polls for write readiness.
+    /// 轮询写入 readiness。
     ///
-    /// If the pipe is not currently ready for writing, this method will
-    /// store a clone of the `Waker` from the provided `Context`. When the pipe
-    /// becomes ready for writing, `Waker::wake` will be called on the waker.
+    /// 如果 pipe 当前尚不可写，本方法会保存所提供 `Context` 中 `Waker` 的克隆。pipe 变为可写时，
+    /// 会在该 waker 上调用 `Waker::wake`。
     ///
-    /// Note that on multiple calls to `poll_write_ready` or `poll_write`, only
-    /// the `Waker` from the `Context` passed to the most recent call is
-    /// scheduled to receive a wakeup. (However, `poll_read_ready` retains a
-    /// second, independent waker.)
+    /// 多次调用 `poll_write_ready` 或 `poll_write` 时，只有最近一次调用传入的 `Context` 中的
+    /// `Waker` 会被安排唤醒。（不过，`poll_read_ready` 会保留第二个独立 waker。）
     ///
-    /// This function is intended for cases where creating and pinning a future
-    /// via [`writable`] is not feasible. Where possible, using [`writable`] is
-    /// preferred, as this supports polling from multiple tasks at once.
+    /// 本函数适用于无法通过 [`writable`] 创建并固定 future 的场景。只要可行，应优先使用
+    /// [`writable`]，因为它支持同时从多个任务轮询。
     ///
-    /// # Return value
+    /// # 返回值
     ///
-    /// The function returns:
+    /// 本函数返回：
     ///
-    /// * `Poll::Pending` if the pipe is not ready for writing.
-    /// * `Poll::Ready(Ok(()))` if the pipe is ready for writing.
-    /// * `Poll::Ready(Err(e))` if an error is encountered.
+    /// * pipe 尚不可写时返回 `Poll::Pending`。
+    /// * pipe 可写时返回 `Poll::Ready(Ok(()))`。
+    /// * 遇到错误时返回 `Poll::Ready(Err(e))`。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This function may encounter any standard I/O error except `WouldBlock`.
+    /// 本函数可能遇到除 `WouldBlock` 之外的任何标准 I/O 错误。
     ///
     /// [`writable`]: method@Self::writable
     pub fn poll_write_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.io.registration().poll_write_ready(cx).map_ok(|_| ())
     }
 
-    /// Tries to write a buffer to the pipe, returning how many bytes were
-    /// written.
+    /// 尝试向 pipe 写入一个缓冲区，并返回写入字节数。
     ///
-    /// The function will attempt to write the entire contents of `buf`, but
-    /// only part of the buffer may be written.
+    /// 本函数会尝试写入 `buf` 的全部内容，但可能只写入缓冲区的一部分。
     ///
-    /// This function is usually paired with `writable()`.
+    /// 本函数通常与 `writable()` 搭配使用。
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully written, `Ok(n)` is returned, where `n` is the
-    /// number of bytes written. If the pipe is not ready to write data,
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 如果成功写入数据，返回 `Ok(n)`，其中 `n` 是写入的字节数。如果 pipe 尚未准备好写入数据，
+    /// 返回 `Err(io::ErrorKind::WouldBlock)`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::windows::named_pipe;
@@ -1515,11 +1375,10 @@ impl NamedPipeClient {
     ///     let client = named_pipe::ClientOptions::new().open(PIPE_NAME)?;
     ///
     ///     loop {
-    ///         // Wait for the pipe to be writable
+    ///         // 等待 pipe 变为可写
     ///         client.writable().await?;
     ///
-    ///         // Try to write data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试写入数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match client.try_write(b"hello world") {
     ///             Ok(n) => {
     ///                 break;
@@ -1542,25 +1401,21 @@ impl NamedPipeClient {
             .try_io(Interest::WRITABLE, || (&*self.io).write(buf))
     }
 
-    /// Tries to write several buffers to the pipe, returning how many bytes
-    /// were written.
+    /// 尝试向 pipe 写入多个缓冲区，并返回写入字节数。
     ///
-    /// Data is written from each buffer in order, with the final buffer read
-    /// from possible being only partially consumed. This method behaves
-    /// equivalently to a single call to [`try_write()`] with concatenated
-    /// buffers.
+    /// 数据会按顺序从每个缓冲区写入，最后读取的缓冲区可能只被部分消耗。本方法的行为等价于把缓冲区
+    /// 拼接后单次调用 [`try_write()`]。
     ///
-    /// This function is usually paired with `writable()`.
+    /// 本函数通常与 `writable()` 搭配使用。
     ///
     /// [`try_write()`]: NamedPipeClient::try_write()
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully written, `Ok(n)` is returned, where `n` is the
-    /// number of bytes written. If the pipe is not ready to write data,
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 如果成功写入数据，返回 `Ok(n)`，其中 `n` 是写入的字节数。如果 pipe 尚未准备好写入数据，
+    /// 返回 `Err(io::ErrorKind::WouldBlock)`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::windows::named_pipe;
@@ -1576,11 +1431,10 @@ impl NamedPipeClient {
     ///     let bufs = [io::IoSlice::new(b"hello "), io::IoSlice::new(b"world")];
     ///
     ///     loop {
-    ///         // Wait for the pipe to be writable
+    ///         // 等待 pipe 变为可写
     ///         client.writable().await?;
     ///
-    ///         // Try to write data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试写入数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match client.try_write_vectored(&bufs) {
     ///             Ok(n) => {
     ///                 break;
@@ -1603,34 +1457,24 @@ impl NamedPipeClient {
             .try_io(Interest::WRITABLE, || (&*self.io).write_vectored(buf))
     }
 
-    /// Tries to read or write from the pipe using a user-provided IO operation.
+    /// 使用调用方提供的 I/O 操作尝试读写 pipe。
     ///
-    /// If the pipe is ready, the provided closure is called. The closure
-    /// should attempt to perform IO operation from the pipe by manually
-    /// calling the appropriate syscall. If the operation fails because the
-    /// pipe is not actually ready, then the closure should return a
-    /// `WouldBlock` error and the readiness flag is cleared. The return value
-    /// of the closure is then returned by `try_io`.
+    /// 如果 pipe 已就绪，传入的闭包会被调用。闭包应手动执行相应的系统调用。如果操作因为 pipe
+    /// 实际并未就绪而失败，闭包应返回 `WouldBlock`；Tokio 随后会清除 readiness 标志。
+    /// 闭包的返回值会作为 `try_io` 的返回值。
     ///
-    /// If the pipe is not ready, then the closure is not called
-    /// and a `WouldBlock` error is returned.
+    /// 如果 pipe 未就绪，闭包不会被调用，并直接返回 `WouldBlock`。
     ///
-    /// The closure should only return a `WouldBlock` error if it has performed
-    /// an IO operation on the pipe that failed due to the pipe not being
-    /// ready. Returning a `WouldBlock` error in any other situation will
-    /// incorrectly clear the readiness flag, which can cause the pipe to
-    /// behave incorrectly.
+    /// 闭包只有在已经执行 I/O 操作且该操作因 pipe 未就绪失败时，才应返回 `WouldBlock`。
+    /// 在其它情况下返回 `WouldBlock` 会错误清除 readiness 标志，导致 pipe 行为异常。
     ///
-    /// The closure should not perform the IO operation using any of the methods
-    /// defined on the Tokio `NamedPipeClient` type, as this will mess with the
-    /// readiness flag and can cause the pipe to behave incorrectly.
+    /// 闭包不应调用 Tokio `NamedPipeClient` 上定义的 I/O 方法来执行操作，因为这些方法也会操作
+    /// readiness 标志，可能与外层 `try_io` 互相干扰。
     ///
-    /// This method is not intended to be used with combined interests.
-    /// The closure should perform only one type of IO operation, so it should not
-    /// require more than one ready state. This method may panic or sleep forever
-    /// if it is called with a combined interest.
+    /// 本方法不适合与组合 `Interest` 一起使用。闭包应只执行一种 I/O 操作，因此不应依赖多个
+    /// ready 状态；如果传入组合 interest，本方法可能 panic 或永久等待。
     ///
-    /// Usually, [`readable()`], [`writable()`] or [`ready()`] is used with this function.
+    /// 通常会先通过 [`readable()`]、[`writable()`] 或 [`ready()`] 等待 readiness，再使用本函数。
     ///
     /// [`readable()`]: NamedPipeClient::readable()
     /// [`writable()`]: NamedPipeClient::writable()
@@ -1643,31 +1487,20 @@ impl NamedPipeClient {
         self.io.registration().try_io(interest, f)
     }
 
-    /// Reads or writes from the pipe using a user-provided IO operation.
+    /// 使用调用方提供的 I/O 操作异步读写 pipe。
     ///
-    /// The readiness of the pipe is awaited and when the pipe is ready,
-    /// the provided closure is called. The closure should attempt to perform
-    /// IO operation on the pipe by manually calling the appropriate syscall.
-    /// If the operation fails because the pipe is not actually ready,
-    /// then the closure should return a `WouldBlock` error. In such case the
-    /// readiness flag is cleared and the pipe readiness is awaited again.
-    /// This loop is repeated until the closure returns an `Ok` or an error
-    /// other than `WouldBlock`.
+    /// 本方法会等待 pipe 就绪；就绪后调用传入闭包。闭包应手动执行相应的系统调用。如果操作因为
+    /// pipe 实际并未就绪而失败，闭包应返回 `WouldBlock`；Tokio 随后会清除 readiness 标志并
+    /// 重新等待。这个过程会重复，直到闭包返回 `Ok` 或 `WouldBlock` 以外的错误。
     ///
-    /// The closure should only return a `WouldBlock` error if it has performed
-    /// an IO operation on the pipe that failed due to the pipe not being
-    /// ready. Returning a `WouldBlock` error in any other situation will
-    /// incorrectly clear the readiness flag, which can cause the pipe to
-    /// behave incorrectly.
+    /// 闭包只有在已经执行 I/O 操作且该操作因 pipe 未就绪失败时，才应返回 `WouldBlock`。
+    /// 在其它情况下返回 `WouldBlock` 会错误清除 readiness 标志，导致 pipe 行为异常。
     ///
-    /// The closure should not perform the IO operation using any of the methods
-    /// defined on the Tokio `NamedPipeClient` type, as this will mess with the
-    /// readiness flag and can cause the pipe to behave incorrectly.
+    /// 闭包不应调用 Tokio `NamedPipeClient` 上定义的 I/O 方法来执行操作，因为这些方法也会操作
+    /// readiness 标志，可能与外层 `async_io` 互相干扰。
     ///
-    /// This method is not intended to be used with combined interests.
-    /// The closure should perform only one type of IO operation, so it should not
-    /// require more than one ready state. This method may panic or sleep forever
-    /// if it is called with a combined interest.
+    /// 本方法不适合与组合 `Interest` 一起使用。闭包应只执行一种 I/O 操作，因此不应依赖多个
+    /// ready 状态；如果传入组合 interest，本方法可能 panic 或永久等待。
     pub async fn async_io<R>(
         &self,
         interest: Interest,
@@ -1725,9 +1558,8 @@ impl AsHandle for NamedPipeClient {
     }
 }
 
-/// A builder structure for construct a named pipe with named pipe-specific
-/// options. This is required to use for named pipe servers who wants to modify
-/// pipe-related options.
+/// 用于通过 named pipe 专用选项构造 named pipe 的构造器。服务端如果要修改 pipe 相关选项，
+/// 需要使用该构造器。
 ///
 /// See [`ServerOptions::create`].
 #[derive(Debug, Clone)]
@@ -1750,7 +1582,7 @@ pub struct ServerOptions {
 }
 
 impl ServerOptions {
-    /// Creates a new named pipe builder with the default settings.
+    /// 使用默认设置创建新的 named pipe 构造器。
     ///
     /// ```
     /// use tokio::net::windows::named_pipe::ServerOptions;
@@ -1778,12 +1610,11 @@ impl ServerOptions {
         }
     }
 
-    /// The pipe mode.
+    /// pipe 模式。
     ///
-    /// The default pipe mode is [`PipeMode::Byte`]. See [`PipeMode`] for
-    /// documentation of what each mode means.
+    /// 默认 pipe 模式为 [`PipeMode::Byte`]。每种模式的含义见 [`PipeMode`] 文档。
     ///
-    /// This corresponds to specifying `PIPE_TYPE_` and `PIPE_READMODE_` in  [`dwPipeMode`].
+    /// 这对应在 [`dwPipeMode`] 中指定 `PIPE_TYPE_` 和 `PIPE_READMODE_`。
     ///
     /// [`dwPipeMode`]: https://docs.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createnamedpipea
     pub fn pipe_mode(&mut self, pipe_mode: PipeMode) -> &mut Self {
@@ -1791,17 +1622,16 @@ impl ServerOptions {
         self
     }
 
-    /// The flow of data in the pipe goes from client to server only.
+    /// pipe 中的数据流只从客户端流向服务端。
     ///
-    /// This corresponds to setting [`PIPE_ACCESS_INBOUND`].
+    /// 这对应设置 [`PIPE_ACCESS_INBOUND`]。
     ///
     /// [`PIPE_ACCESS_INBOUND`]: https://docs.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createnamedpipea#pipe_access_inbound
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// Server side prevents connecting by denying inbound access, client errors
-    /// with [`std::io::ErrorKind::PermissionDenied`] when attempting to create
-    /// the connection.
+    /// 服务端通过拒绝入站访问来阻止连接，客户端尝试创建连接时会以
+    /// [`std::io::ErrorKind::PermissionDenied`] 报错。
     ///
     /// ```
     /// use std::io;
@@ -1822,8 +1652,7 @@ impl ServerOptions {
     /// # Ok(()) }
     /// ```
     ///
-    /// Disabling writing allows a client to connect, but errors with
-    /// [`std::io::ErrorKind::PermissionDenied`] if a write is attempted.
+    /// 禁用写入后，客户端仍可连接，但尝试写入时会以 [`std::io::ErrorKind::PermissionDenied`] 报错。
     ///
     /// ```
     /// use std::io;
@@ -1848,10 +1677,9 @@ impl ServerOptions {
     /// # Ok(()) }
     /// ```
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// A unidirectional named pipe that only supports server-to-client
-    /// communication.
+    /// 只支持服务端到客户端通信的单向 named pipe。
     ///
     /// ```
     /// use std::io;
@@ -1887,17 +1715,16 @@ impl ServerOptions {
         self
     }
 
-    /// The flow of data in the pipe goes from server to client only.
+    /// pipe 中的数据流只从服务端流向客户端。
     ///
-    /// This corresponds to setting [`PIPE_ACCESS_OUTBOUND`].
+    /// 这对应设置 [`PIPE_ACCESS_OUTBOUND`]。
     ///
     /// [`PIPE_ACCESS_OUTBOUND`]: https://docs.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createnamedpipea#pipe_access_outbound
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// Server side prevents connecting by denying outbound access, client
-    /// errors with [`std::io::ErrorKind::PermissionDenied`] when attempting to
-    /// create the connection.
+    /// 服务端通过拒绝出站访问来阻止连接，客户端尝试创建连接时会以
+    /// [`std::io::ErrorKind::PermissionDenied`] 报错。
     ///
     /// ```
     /// use std::io;
@@ -1918,8 +1745,7 @@ impl ServerOptions {
     /// # Ok(()) }
     /// ```
     ///
-    /// Disabling reading allows a client to connect, but attempting to read
-    /// will error with [`std::io::ErrorKind::PermissionDenied`].
+    /// 禁用读取后，客户端仍可连接，但尝试读取时会以 [`std::io::ErrorKind::PermissionDenied`] 报错。
     ///
     /// ```
     /// use std::io;
@@ -1945,10 +1771,9 @@ impl ServerOptions {
     /// # Ok(()) }
     /// ```
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// A unidirectional named pipe that only supports client-to-server
-    /// communication.
+    /// 只支持客户端到服务端通信的单向 named pipe。
     ///
     /// ```
     /// use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1985,23 +1810,18 @@ impl ServerOptions {
         self
     }
 
-    /// If you attempt to create multiple instances of a pipe with this flag
-    /// set, creation of the first server instance succeeds, but creation of any
-    /// subsequent instances will fail with
-    /// [`std::io::ErrorKind::PermissionDenied`].
+    /// 如果设置该标志后尝试创建同一 pipe 的多个实例，第一个服务端实例会创建成功，但后续实例都会以
+    /// [`std::io::ErrorKind::PermissionDenied`] 失败。
     ///
-    /// This option is intended to be used with servers that want to ensure that
-    /// they are the only process listening for clients on a given named pipe.
-    /// This is accomplished by enabling it for the first server instance
-    /// created in a process.
+    /// 该选项用于希望确保自身是指定 named pipe 上唯一监听客户端的进程的服务端。实现方式是在进程中创建
+    /// 第一个服务端实例时启用该选项。
     ///
-    /// This corresponds to setting [`FILE_FLAG_FIRST_PIPE_INSTANCE`].
+    /// 这对应设置 [`FILE_FLAG_FIRST_PIPE_INSTANCE`]。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// If this option is set and more than one instance of the server for a
-    /// given named pipe exists, calling [`create`] will fail with
-    /// [`std::io::ErrorKind::PermissionDenied`].
+    /// 如果设置该选项，且指定 named pipe 已存在多个服务端实例，则调用 [`create`] 会以
+    /// [`std::io::ErrorKind::PermissionDenied`] 失败。
     ///
     /// ```
     /// use std::io;
@@ -2014,7 +1834,7 @@ impl ServerOptions {
     ///     .first_pipe_instance(true)
     ///     .create(PIPE_NAME)?;
     ///
-    /// // Second server errs, since it's not the first instance.
+    /// // 第二个服务端会出错，因为它不是第一个实例。
     /// let e = ServerOptions::new()
     ///     .first_pipe_instance(true)
     ///     .create(PIPE_NAME)
@@ -2024,7 +1844,7 @@ impl ServerOptions {
     /// # Ok(()) }
     /// ```
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::io;
@@ -2041,7 +1861,7 @@ impl ServerOptions {
     /// assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
     /// drop(server);
     ///
-    /// // OK: since, we've closed the other instance.
+    /// // 可以成功：因为已经关闭了另一个实例。
     /// let _server2 = builder.create(PIPE_NAME)?;
     /// # Ok(()) }
     /// ```
@@ -2055,9 +1875,9 @@ impl ServerOptions {
 
     /// Requests permission to modify the pipe's discretionary access control list.
     ///
-    /// This corresponds to setting [`WRITE_DAC`] in dwOpenMode.
+    /// 这对应在 dwOpenMode 中设置 [`WRITE_DAC`]。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::{io, os::windows::prelude::AsRawHandle, ptr};
@@ -2137,7 +1957,7 @@ impl ServerOptions {
 
     /// Requests permission to modify the pipe's owner.
     ///
-    /// This corresponds to setting [`WRITE_OWNER`] in dwOpenMode.
+    /// 这对应在 dwOpenMode 中设置 [`WRITE_OWNER`]。
     ///
     /// [`WRITE_OWNER`]: https://docs.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createnamedpipea
     pub fn write_owner(&mut self, requested: bool) -> &mut Self {
@@ -2147,7 +1967,7 @@ impl ServerOptions {
 
     /// Requests permission to modify the pipe's system access control list.
     ///
-    /// This corresponds to setting [`ACCESS_SYSTEM_SECURITY`] in dwOpenMode.
+    /// 这对应在 dwOpenMode 中设置 [`ACCESS_SYSTEM_SECURITY`]。
     ///
     /// [`ACCESS_SYSTEM_SECURITY`]: https://docs.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createnamedpipea
     pub fn access_system_security(&mut self, requested: bool) -> &mut Self {
@@ -2155,10 +1975,9 @@ impl ServerOptions {
         self
     }
 
-    /// Indicates whether this server can accept remote clients or not. Remote
-    /// clients are disabled by default.
+    /// 指示该服务端是否可以接受远程客户端。默认禁用远程客户端。
     ///
-    /// This corresponds to setting [`PIPE_REJECT_REMOTE_CLIENTS`].
+    /// 这对应设置 [`PIPE_REJECT_REMOTE_CLIENTS`]。
     ///
     /// [`PIPE_REJECT_REMOTE_CLIENTS`]: https://docs.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createnamedpipea#pipe_reject_remote_clients
     pub fn reject_remote_clients(&mut self, reject: bool) -> &mut Self {
@@ -2166,20 +1985,16 @@ impl ServerOptions {
         self
     }
 
-    /// The maximum number of instances that can be created for this pipe. The
-    /// first instance of the pipe can specify this value; the same number must
-    /// be specified for other instances of the pipe. Acceptable values are in
-    /// the range 1 through 254. The default value is unlimited.
+    /// 该 pipe 可创建的最大实例数。pipe 的第一个实例可以指定该值；pipe 的其它实例必须指定相同数值。
+    /// 可接受范围是 1 到 254。默认值为不限制。
     ///
-    /// This corresponds to specifying [`nMaxInstances`].
+    /// 这对应指定 [`nMaxInstances`]。
     ///
     /// [`nMaxInstances`]: https://docs.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createnamedpipea
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// The same numbers of `max_instances` have to be used by all servers. Any
-    /// additional servers trying to be built which uses a mismatching value
-    /// might error.
+    /// 所有服务端都必须使用相同的 `max_instances` 数值。任何尝试使用不匹配数值构建的额外服务端都可能报错。
     ///
     /// ```
     /// use std::io;
@@ -2198,20 +2013,19 @@ impl ServerOptions {
     /// let s2 = server.create(PIPE_NAME)?;
     /// let c2 = ClientOptions::new().open(PIPE_NAME);
     ///
-    /// // Too many servers!
+    /// // 服务端过多！
     /// let e = server.create(PIPE_NAME).unwrap_err();
     /// assert_eq!(e.raw_os_error(), Some(ERROR_PIPE_BUSY as i32));
     ///
-    /// // Still too many servers even if we specify a higher value!
+    /// // 即使指定更高数值，服务端仍然过多！
     /// let e = server.max_instances(100).create(PIPE_NAME).unwrap_err();
     /// assert_eq!(e.raw_os_error(), Some(ERROR_PIPE_BUSY as i32));
     /// # Ok(()) }
     /// ```
     ///
-    /// # Panics
+    /// # Panic
     ///
-    /// This function will panic if more than 254 instances are specified. If
-    /// you do not wish to set an instance limit, leave it unspecified.
+    /// 如果指定超过 254 个实例，本函数会 panic。如果不希望设置实例限制，请保持未指定。
     ///
     /// ```should_panic
     /// use tokio::net::windows::named_pipe::ServerOptions;
@@ -2227,9 +2041,9 @@ impl ServerOptions {
         self
     }
 
-    /// The number of bytes to reserve for the output buffer.
+    /// 为输出缓冲区预留的字节数。
     ///
-    /// This corresponds to specifying [`nOutBufferSize`].
+    /// 这对应指定 [`nOutBufferSize`]。
     ///
     /// [`nOutBufferSize`]: https://docs.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createnamedpipea
     pub fn out_buffer_size(&mut self, buffer: u32) -> &mut Self {
@@ -2237,9 +2051,9 @@ impl ServerOptions {
         self
     }
 
-    /// The number of bytes to reserve for the input buffer.
+    /// 为输入缓冲区预留的字节数。
     ///
-    /// This corresponds to specifying [`nInBufferSize`].
+    /// 这对应指定 [`nInBufferSize`]。
     ///
     /// [`nInBufferSize`]: https://docs.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createnamedpipea
     pub fn in_buffer_size(&mut self, buffer: u32) -> &mut Self {
@@ -2247,21 +2061,21 @@ impl ServerOptions {
         self
     }
 
-    /// Creates the named pipe identified by `addr` for use as a server.
+    /// 创建由 `addr` 标识的 named pipe，供服务端使用。
     ///
-    /// This uses the [`CreateNamedPipe`] function.
+    /// 这里使用 [`CreateNamedPipe`] 函数。
     ///
     /// [`CreateNamedPipe`]: https://docs.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createnamedpipea
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This errors if called outside of a [Tokio Runtime], or in a runtime that
-    /// has not [enabled I/O], or if any OS-specific I/O errors occur.
+    /// 如果在 [Tokio Runtime] 之外调用，或在未 [enabled I/O] 的 runtime 中调用，或发生任何 OS 特定
+    /// I/O 错误，本函数会返回错误。
     ///
     /// [Tokio Runtime]: crate::runtime::Runtime
     /// [enabled I/O]: crate::runtime::Builder::enable_io
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::net::windows::named_pipe::ServerOptions;
@@ -2273,30 +2087,27 @@ impl ServerOptions {
     /// # Ok(()) }
     /// ```
     pub fn create(&self, addr: impl AsRef<OsStr>) -> io::Result<NamedPipeServer> {
-        // Safety: We're calling create_with_security_attributes_raw w/ a null
-        // pointer which disables it.
+        // 安全性：这里使用空指针调用 create_with_security_attributes_raw，从而禁用安全属性。
         unsafe { self.create_with_security_attributes_raw(addr, ptr::null_mut()) }
     }
 
-    /// Creates the named pipe identified by `addr` for use as a server.
+    /// 创建由 `addr` 标识的 named pipe，供服务端使用。
     ///
-    /// This is the same as [`create`] except that it supports providing the raw
-    /// pointer to a structure of [`SECURITY_ATTRIBUTES`] which will be passed
-    /// as the `lpSecurityAttributes` argument to [`CreateFile`].
+    /// 本方法与 [`create`] 相同，但支持提供指向 [`SECURITY_ATTRIBUTES`] 结构体的原始指针；
+    /// 该指针会作为 `lpSecurityAttributes` 参数传给 [`CreateFile`]。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This errors if called outside of a [Tokio Runtime], or in a runtime that
-    /// has not [enabled I/O], or if any OS-specific I/O errors occur.
+    /// 如果在 [Tokio Runtime] 之外调用，或在未 [enabled I/O] 的 runtime 中调用，或发生任何 OS 特定
+    /// I/O 错误，本函数会返回错误。
     ///
     /// [Tokio Runtime]: crate::runtime::Runtime
     /// [enabled I/O]: crate::runtime::Builder::enable_io
     ///
-    /// # Safety
+    /// # 安全性
     ///
-    /// The `attrs` argument must either be null or point at a valid instance of
-    /// the [`SECURITY_ATTRIBUTES`] structure. If the argument is null, the
-    /// behavior is identical to calling the [`create`] method.
+    /// `attrs` 参数必须为空，或指向 [`SECURITY_ATTRIBUTES`] 结构体的有效实例。如果参数为空，
+    /// 行为等同于调用 [`create`] 方法。
     ///
     /// [`create`]: ServerOptions::create
     /// [`CreateFile`]: https://docs.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew
@@ -2365,8 +2176,7 @@ impl ServerOptions {
     }
 }
 
-/// A builder suitable for building and interacting with named pipes from the
-/// client side.
+/// 适合从客户端侧构造和操作 named pipe 的构造器。
 ///
 /// See [`ClientOptions::open`].
 #[derive(Debug, Clone)]
@@ -2378,7 +2188,7 @@ pub struct ClientOptions {
 }
 
 impl ClientOptions {
-    /// Creates a new named pipe builder with the default settings.
+    /// 使用默认设置创建新的 named pipe 构造器。
     ///
     /// ```
     /// use tokio::net::windows::named_pipe::{ServerOptions, ClientOptions};
@@ -2386,7 +2196,7 @@ impl ClientOptions {
     /// const PIPE_NAME: &str = r"\\.\pipe\tokio-named-pipe-client-new";
     ///
     /// # #[tokio::main] async fn main() -> std::io::Result<()> {
-    /// // Server must be created in order for the client creation to succeed.
+    /// // 必须先创建服务端，客户端创建才会成功。
     /// let server = ServerOptions::new().create(PIPE_NAME)?;
     /// let client = ClientOptions::new().open(PIPE_NAME)?;
     /// # Ok(()) }
@@ -2401,9 +2211,9 @@ impl ClientOptions {
         }
     }
 
-    /// If the client supports reading data. This is enabled by default.
+    /// 客户端是否支持读取数据。默认启用。
     ///
-    /// This corresponds to setting [`GENERIC_READ`] in the call to [`CreateFile`].
+    /// 这对应在调用 [`CreateFile`] 时设置 [`GENERIC_READ`]。
     ///
     /// [`GENERIC_READ`]: https://docs.microsoft.com/en-us/windows/win32/secauthz/generic-access-rights
     /// [`CreateFile`]: https://docs.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew
@@ -2412,9 +2222,9 @@ impl ClientOptions {
         self
     }
 
-    /// If the created pipe supports writing data. This is enabled by default.
+    /// 创建的 pipe 是否支持写入数据。默认启用。
     ///
-    /// This corresponds to setting [`GENERIC_WRITE`] in the call to [`CreateFile`].
+    /// 这对应在调用 [`CreateFile`] 时设置 [`GENERIC_WRITE`]。
     ///
     /// [`GENERIC_WRITE`]: https://docs.microsoft.com/en-us/windows/win32/secauthz/generic-access-rights
     /// [`CreateFile`]: https://docs.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew
@@ -2423,69 +2233,56 @@ impl ClientOptions {
         self
     }
 
-    /// Sets qos flags which are combined with other flags and attributes in the
-    /// call to [`CreateFile`].
+    /// 设置 qos 标志；这些标志会在调用 [`CreateFile`] 时与其它标志和属性组合。
     ///
-    /// By default `security_qos_flags` is set to [`SECURITY_IDENTIFICATION`],
-    /// calling this function would override that value completely with the
-    /// argument specified.
+    /// 默认情况下，`security_qos_flags` 设置为 [`SECURITY_IDENTIFICATION`]；调用本函数会用指定参数
+    /// 完全覆盖该值。
     ///
-    /// When `security_qos_flags` is not set, a malicious program can gain the
-    /// elevated privileges of a privileged Rust process when it allows opening
-    /// user-specified paths, by tricking it into opening a named pipe. So
-    /// arguably `security_qos_flags` should also be set when opening arbitrary
-    /// paths. However the bits can then conflict with other flags, specifically
-    /// `FILE_FLAG_OPEN_NO_RECALL`.
+    /// 如果未设置 `security_qos_flags`，而特权 Rust 进程又允许打开用户指定路径，恶意程序可能诱导它
+    /// 打开 named pipe，从而获得该特权进程的提升权限。因此，打开任意路径时通常也应设置
+    /// `security_qos_flags`。不过这些位可能与其它标志冲突，尤其是 `FILE_FLAG_OPEN_NO_RECALL`。
     ///
-    /// For information about possible values, see [Impersonation Levels] on the
-    /// Windows Dev Center site. The `SECURITY_SQOS_PRESENT` flag is set
-    /// automatically when using this method.
+    /// 可能取值的信息见 Windows Dev Center 站点上的 [Impersonation Levels]。使用本方法时会自动设置
+    /// `SECURITY_SQOS_PRESENT` 标志。
     ///
     /// [`CreateFile`]: https://docs.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilea
     /// [`SECURITY_IDENTIFICATION`]: https://docs.rs/windows-sys/latest/windows_sys/Win32/Storage/FileSystem/constant.SECURITY_IDENTIFICATION.html
     /// [Impersonation Levels]: https://docs.microsoft.com/en-us/windows/win32/api/winnt/ne-winnt-security_impersonation_level
     pub fn security_qos_flags(&mut self, flags: u32) -> &mut Self {
-        // See: https://github.com/rust-lang/rust/pull/58216
+        // 参见：https://github.com/rust-lang/rust/pull/58216
         self.security_qos_flags = flags | windows_sys::SECURITY_SQOS_PRESENT;
         self
     }
 
-    /// The pipe mode.
+    /// pipe 模式。
     ///
-    /// The default pipe mode is [`PipeMode::Byte`]. See [`PipeMode`] for
-    /// documentation of what each mode means.
+    /// 默认 pipe 模式为 [`PipeMode::Byte`]。每种模式的含义见 [`PipeMode`] 文档。
     pub fn pipe_mode(&mut self, pipe_mode: PipeMode) -> &mut Self {
         self.pipe_mode = pipe_mode;
         self
     }
 
-    /// Opens the named pipe identified by `addr`.
+    /// 打开由 `addr` 标识的 named pipe。
     ///
-    /// This opens the client using [`CreateFile`] with the
-    /// `dwCreationDisposition` option set to `OPEN_EXISTING`.
+    /// 这里使用 [`CreateFile`] 打开客户端，并将 `dwCreationDisposition` 选项设置为 `OPEN_EXISTING`。
     ///
     /// [`CreateFile`]: https://docs.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilea
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This errors if called outside of a [Tokio Runtime], or in a runtime that
-    /// has not [enabled I/O], or if any OS-specific I/O errors occur.
+    /// 如果在 [Tokio Runtime] 之外调用，或在未 [enabled I/O] 的 runtime 中调用，或发生任何 OS 特定
+    /// I/O 错误，本函数会返回错误。
     ///
-    /// There are a few errors you need to take into account when creating a
-    /// named pipe on the client side:
+    /// 在客户端侧创建 named pipe 时，需要考虑几个错误：
     ///
-    /// * [`std::io::ErrorKind::NotFound`] - This indicates that the named pipe
-    ///   does not exist. Presumably the server is not up.
-    /// * [`ERROR_PIPE_BUSY`] - This error is raised when the named pipe exists,
-    ///   but the server is not currently waiting for a connection. Please see the
-    ///   examples for how to check for this error.
+    /// * [`std::io::ErrorKind::NotFound`] - 表示 named pipe 不存在，通常是服务端尚未启动。
+    /// * [`ERROR_PIPE_BUSY`] - 表示 named pipe 存在，但服务端当前未等待连接。如何检查该错误见示例。
     ///
     /// [`ERROR_PIPE_BUSY`]: https://docs.rs/windows-sys/latest/windows_sys/Win32/Foundation/constant.ERROR_PIPE_BUSY.html
     /// [enabled I/O]: crate::runtime::Builder::enable_io
     /// [Tokio Runtime]: crate::runtime::Runtime
     ///
-    /// A connect loop that waits until a pipe becomes available looks like
-    /// this:
+    /// 等待 pipe 可用的连接循环如下：
     ///
     /// ```no_run
     /// use std::time::Duration;
@@ -2506,26 +2303,23 @@ impl ClientOptions {
     ///     time::sleep(Duration::from_millis(50)).await;
     /// };
     ///
-    /// // use the connected client.
+    /// // 使用已连接的客户端。
     /// # Ok(()) }
     /// ```
     pub fn open(&self, addr: impl AsRef<OsStr>) -> io::Result<NamedPipeClient> {
-        // Safety: We're calling open_with_security_attributes_raw w/ a null
-        // pointer which disables it.
+        // 安全性：这里使用空指针调用 open_with_security_attributes_raw，从而禁用安全属性。
         unsafe { self.open_with_security_attributes_raw(addr, ptr::null_mut()) }
     }
 
-    /// Opens the named pipe identified by `addr`.
+    /// 打开由 `addr` 标识的 named pipe。
     ///
-    /// This is the same as [`open`] except that it supports providing the raw
-    /// pointer to a structure of [`SECURITY_ATTRIBUTES`] which will be passed
-    /// as the `lpSecurityAttributes` argument to [`CreateFile`].
+    /// 本方法与 [`open`] 相同，但支持提供指向 [`SECURITY_ATTRIBUTES`] 结构体的原始指针；
+    /// 该指针会作为 `lpSecurityAttributes` 参数传给 [`CreateFile`]。
     ///
-    /// # Safety
+    /// # 安全性
     ///
-    /// The `attrs` argument must either be null or point at a valid instance of
-    /// the [`SECURITY_ATTRIBUTES`] structure. If the argument is null, the
-    /// behavior is identical to calling the [`open`] method.
+    /// `attrs` 参数必须为空，或指向 [`SECURITY_ATTRIBUTES`] 结构体的有效实例。如果参数为空，
+    /// 行为等同于调用 [`open`] 方法。
     ///
     /// [`open`]: ClientOptions::open
     /// [`CreateFile`]: https://docs.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew
@@ -2548,10 +2342,8 @@ impl ClientOptions {
             access
         };
 
-        // NB: We could use a platform specialized `OpenOptions` here, but since
-        // we have access to windows_sys it ultimately doesn't hurt to use
-        // `CreateFile` explicitly since it allows the use of our already
-        // well-structured wide `addr` to pass into CreateFileW.
+        // 注意：这里可以使用平台专用的 `OpenOptions`，但既然已经能访问 windows_sys，显式使用
+        // `CreateFile` 也没有坏处，因为它允许把已经构造好的宽字符 `addr` 传给 CreateFileW。
         let h = unsafe {
             windows_sys::CreateFileW(
                 addr.as_ptr(),
@@ -2587,23 +2379,20 @@ impl ClientOptions {
     }
 }
 
-/// The pipe mode of a named pipe.
+/// named pipe 的 pipe 模式。
 ///
 /// Set through [`ServerOptions::pipe_mode`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PipeMode {
-    /// Data is written to the pipe as a stream of bytes. The pipe does not
-    /// distinguish bytes written during different write operations.
+    /// 数据会作为字节流写入 pipe。pipe 不区分不同写入操作期间写入的字节。
     ///
     /// Corresponds to [`PIPE_TYPE_BYTE`].
     ///
     /// [`PIPE_TYPE_BYTE`]: https://docs.rs/windows-sys/latest/windows_sys/Win32/System/Pipes/constant.PIPE_TYPE_BYTE.html
     Byte,
-    /// Data is written to the pipe as a stream of messages. The pipe treats the
-    /// bytes written during each write operation as a message unit. Any reading
-    /// on a named pipe returns [`ERROR_MORE_DATA`] when a message is not read
-    /// completely.
+    /// 数据会作为消息流写入 pipe。pipe 将每次写入操作期间写入的字节视为一个消息单元。在 named pipe
+    /// 上读取时，如果消息没有被完整读取，会返回 [`ERROR_MORE_DATA`]。
     ///
     /// Corresponds to [`PIPE_TYPE_MESSAGE`].
     ///
@@ -2612,17 +2401,17 @@ pub enum PipeMode {
     Message,
 }
 
-/// Indicates the end of a named pipe.
+/// 指示 named pipe 的端点。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PipeEnd {
-    /// The named pipe refers to the client end of a named pipe instance.
+    /// 该 named pipe 指向 named pipe 实例的客户端端点。
     ///
     /// Corresponds to [`PIPE_CLIENT_END`].
     ///
     /// [`PIPE_CLIENT_END`]: https://docs.rs/windows-sys/latest/windows_sys/Win32/System/Pipes/constant.PIPE_CLIENT_END.html
     Client,
-    /// The named pipe refers to the server end of a named pipe instance.
+    /// 该 named pipe 指向 named pipe 实例的服务端端点。
     ///
     /// Corresponds to [`PIPE_SERVER_END`].
     ///
@@ -2630,25 +2419,25 @@ pub enum PipeEnd {
     Server,
 }
 
-/// Information about a named pipe.
+/// named pipe 的信息。
 ///
-/// Constructed through [`NamedPipeServer::info`] or [`NamedPipeClient::info`].
+/// 通过 [`NamedPipeServer::info`] 或 [`NamedPipeClient::info`] 构造。
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct PipeInfo {
-    /// Indicates the mode of a named pipe.
+    /// 指示 named pipe 的模式。
     pub mode: PipeMode,
-    /// Indicates the end of a named pipe.
+    /// 指示 named pipe 的端点。
     pub end: PipeEnd,
-    /// The maximum number of instances that can be created for this pipe.
+    /// 该 pipe 可创建的最大实例数。
     pub max_instances: u32,
-    /// The number of bytes to reserve for the output buffer.
+    /// 为输出缓冲区预留的字节数。
     pub out_buffer_size: u32,
-    /// The number of bytes to reserve for the input buffer.
+    /// 为输入缓冲区预留的字节数。
     pub in_buffer_size: u32,
 }
 
-/// Encodes an address so that it is a null-terminated wide string.
+/// 将地址编码为以 null 结尾的宽字符串。
 fn encode_addr(addr: impl AsRef<OsStr>) -> Box<[u16]> {
     let len = addr.as_ref().encode_wide().count();
     let mut vec = Vec::with_capacity(len + 1);
@@ -2657,7 +2446,7 @@ fn encode_addr(addr: impl AsRef<OsStr>) -> Box<[u16]> {
     vec.into_boxed_slice()
 }
 
-/// Internal function to get the info out of a raw named pipe.
+/// 从原始 named pipe 读取信息的内部函数。
 unsafe fn named_pipe_info(handle: RawHandle) -> io::Result<PipeInfo> {
     let mut flags = 0;
     let mut out_buffer_size = 0;

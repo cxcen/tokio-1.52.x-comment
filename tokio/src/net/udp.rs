@@ -12,37 +12,32 @@ cfg_io_util! {
 }
 
 cfg_net! {
-    /// A UDP socket.
+    /// UDP socket。
     ///
-    /// UDP is "connectionless", unlike TCP. Meaning, regardless of what address you've bound to, a `UdpSocket`
-    /// is free to communicate with many different remotes. In tokio there are basically two main ways to use `UdpSocket`:
+    /// UDP 与 TCP 不同，是无连接协议。无论 `UdpSocket` 绑定到哪个本地地址，它都可以与多个远端
+    /// 地址交换 datagram。在 Tokio 中主要有两种使用方式：
     ///
-    /// * one to many: [`bind`](`UdpSocket::bind`) and use [`send_to`](`UdpSocket::send_to`)
-    ///   and [`recv_from`](`UdpSocket::recv_from`) to communicate with many different addresses
-    /// * one to one: [`connect`](`UdpSocket::connect`) and associate with a single address, using [`send`](`UdpSocket::send`)
-    ///   and [`recv`](`UdpSocket::recv`) to communicate only with that remote address
+    /// * 一对多：调用 [`bind`](`UdpSocket::bind`) 绑定本地地址，再用
+    ///   [`send_to`](`UdpSocket::send_to`) 和 [`recv_from`](`UdpSocket::recv_from`) 与不同远端通信。
+    /// * 一对一：调用 [`connect`](`UdpSocket::connect`) 关联单个远端地址，再用
+    ///   [`send`](`UdpSocket::send`) 和 [`recv`](`UdpSocket::recv`) 只与该远端通信。
     ///
-    /// This type does not provide a `split` method, because this functionality
-    /// can be achieved by instead wrapping the socket in an [`Arc`]. Note that
-    /// you do not need a `Mutex` to share the `UdpSocket` — an `Arc<UdpSocket>`
-    /// is enough. This is because all of the methods take `&self` instead of
-    /// `&mut self`. Once you have wrapped it in an `Arc`, you can call
-    /// `.clone()` on the `Arc<UdpSocket>` to get multiple shared handles to the
-    /// same socket. An example of such usage can be found further down.
+    /// 该类型不提供 `split` 方法，因为所有 I/O 方法都接收 `&self`，可以直接把 socket 放入
+    /// [`Arc`] 后在多个任务间共享，不需要额外 `Mutex`。多个 `Arc<UdpSocket>` clone 指向同一个
+    /// readiness registration，读写方向各自维护独立 waker。
     ///
     /// [`Arc`]: std::sync::Arc
     ///
-    /// # Streams
+    /// # Stream 适配
     ///
-    /// If you need to listen over UDP and produce a [`Stream`], you can look
-    /// at [`UdpFramed`].
+    /// 如果需要把 UDP 接收包装成 [`Stream`]，可以使用 [`UdpFramed`]。
     ///
     /// [`UdpFramed`]: https://docs.rs/tokio-util/latest/tokio_util/udp/struct.UdpFramed.html
     /// [`Stream`]: https://docs.rs/futures/0.3/futures/stream/trait.Stream.html
     ///
-    /// # Example: one to many (bind)
+    /// # 示例：一对多（bind）
     ///
-    /// Using `bind` we can create a simple echo server that sends and recv's with many different clients:
+    /// 使用 `bind` 可以创建一个简单 echo server，与多个客户端收发 datagram：
     /// ```no_run
     /// use tokio::net::UdpSocket;
     /// use std::io;
@@ -61,9 +56,9 @@ cfg_net! {
     /// }
     /// ```
     ///
-    /// # Example: one to one (connect)
+    /// # 示例：一对一（connect）
     ///
-    /// Or using `connect` we can echo with a single remote address using `send` and `recv`:
+    /// 使用 `connect` 可以把 socket 关联到单个远端，再通过 `send` 和 `recv` 与该远端通信：
     /// ```no_run
     /// use tokio::net::UdpSocket;
     /// use std::io;
@@ -85,12 +80,10 @@ cfg_net! {
     /// }
     /// ```
     ///
-    /// # Example: Splitting with `Arc`
+    /// # 示例：用 `Arc` 共享
     ///
-    /// Because `send_to` and `recv_from` take `&self`. It's perfectly alright
-    /// to use an `Arc<UdpSocket>` and share the references to multiple tasks.
-    /// Here is a similar "echo" example that supports concurrent
-    /// sending/receiving:
+    /// 因为 `send_to` 和 `recv_from` 都接收 `&self`，可以用 `Arc<UdpSocket>` 在多个任务间共享
+    /// 同一个 socket。下面是支持并发收发的 echo 示例：
     ///
     /// ```no_run
     /// use tokio::{net::UdpSocket, sync::mpsc};
@@ -125,14 +118,13 @@ cfg_net! {
 }
 
 impl UdpSocket {
-    /// This function will create a new UDP socket and attempt to bind it to
-    /// the `addr` provided.
+    /// 创建新的 UDP socket，并尝试绑定到 `addr`。
     ///
-    /// Binding with a port number of 0 will request that the OS assigns a port
-    /// to this listener. The port allocated can be queried via the `local_addr`
-    /// method.
+    /// `addr` 会通过 [`ToSocketAddrs`] 解析；如果解析得到多个地址，Tokio 会按顺序逐个尝试绑定，
+    /// 直到某个地址成功。端口号为 `0` 时表示请求操作系统分配临时端口，实际端口可通过
+    /// [`local_addr`](Self::local_addr) 查询。
     ///
-    /// # Example
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UdpSocket;
@@ -140,9 +132,9 @@ impl UdpSocket {
     ///
     /// #[tokio::main]
     /// async fn main() -> io::Result<()> {
-    /// #   if cfg!(miri) { return Ok(()); } // No `socket` in miri.
+    /// #   if cfg!(miri) { return Ok(()); } // Miri 不支持 `socket`。
     ///     let sock = UdpSocket::bind("0.0.0.0:8080").await?;
-    ///     // use `sock`
+    ///     // 使用 `sock`
     /// #   let _ = sock;
     ///     Ok(())
     /// }
@@ -177,37 +169,32 @@ impl UdpSocket {
         Ok(UdpSocket { io })
     }
 
-    /// Creates new `UdpSocket` from a previously bound `std::net::UdpSocket`.
+    /// 从已经绑定的 [`std::net::UdpSocket`] 创建 Tokio `UdpSocket`。
     ///
-    /// This function is intended to be used to wrap a UDP socket from the
-    /// standard library in the Tokio equivalent.
+    /// 这个入口适合先用标准库、`socket2` 或平台 API 完成 socket 创建、绑定和选项配置，再把 socket
+    /// 交给 Tokio 运行时驱动。
     ///
-    /// This can be used in conjunction with `socket2`'s `Socket` interface to
-    /// configure a socket before it's handed off, such as setting options like
-    /// `reuse_address` or binding to multiple addresses.
+    /// 常见用法是配合 `socket2::Socket` 设置 `reuse_address`、多播、buffer 大小或其它 Tokio
+    /// 默认构造器没有暴露的选项，然后再调用本函数完成异步化。
     ///
-    /// # Notes
+    /// # 前置条件
     ///
-    /// The caller is responsible for ensuring that the socket is in
-    /// non-blocking mode. Otherwise all I/O operations on the socket
-    /// will block the thread, which will cause unexpected behavior.
-    /// Non-blocking mode can be set using [`set_nonblocking`].
+    /// 调用方必须保证传入的 socket 已经处于 nonblocking 模式。否则任意 I/O 操作都可能阻塞运行时
+    /// 工作线程，导致同一线程上的其它任务无法推进。可以使用 [`set_nonblocking`] 设置该模式。
     ///
-    /// Passing a listener in blocking mode is always erroneous,
-    /// and the behavior in that case may change in the future.
-    /// For example, it could panic.
+    /// 传入 blocking socket 始终是错误用法；未来版本可能把这种情况改为 panic 或其它更早暴露的
+    /// 失败形式。
     ///
     /// [`set_nonblocking`]: std::net::UdpSocket::set_nonblocking
     ///
-    /// # Panics
+    /// # Panic
     ///
-    /// This function panics if thread-local runtime is not set.
+    /// 如果当前线程没有进入 Tokio runtime，本函数会 panic。
     ///
-    /// The runtime is usually set implicitly when this function is called
-    /// from a future driven by a tokio runtime, otherwise runtime can be set
-    /// explicitly with [`Runtime::enter`](crate::runtime::Runtime::enter) function.
+    /// 在 Tokio runtime 驱动的 future 中调用时，运行时上下文通常已经隐式设置；在其它线程中调用时，
+    /// 需要先使用 [`Runtime::enter`](crate::runtime::Runtime::enter) 显式进入对应 runtime。
     ///
-    /// # Example
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UdpSocket;
@@ -219,7 +206,7 @@ impl UdpSocket {
     /// let std_sock = std::net::UdpSocket::bind(addr)?;
     /// std_sock.set_nonblocking(true)?;
     /// let sock = UdpSocket::from_std(std_sock)?;
-    /// // use `sock`
+    /// // 使用 `sock`
     /// # Ok(())
     /// # }
     /// ```
@@ -231,12 +218,12 @@ impl UdpSocket {
         UdpSocket::new(io)
     }
 
-    /// Turns a [`tokio::net::UdpSocket`] into a [`std::net::UdpSocket`].
+    /// 将 [`tokio::net::UdpSocket`] 转回 [`std::net::UdpSocket`]。
     ///
-    /// The returned [`std::net::UdpSocket`] will have nonblocking mode set as
-    /// `true`.  Use [`set_nonblocking`] to change the blocking mode if needed.
+    /// 转换会移出底层系统 socket 并注销 Tokio 的 I/O registration。返回的标准库 socket 仍保持
+    /// nonblocking 模式；如果后续要在同步代码中使用，需要按需调用 [`set_nonblocking`] 调整。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```rust,no_run
     /// use std::error::Error;
@@ -277,9 +264,9 @@ impl UdpSocket {
         socket2::SockRef::from(self)
     }
 
-    /// Returns the local address that this socket is bound to.
+    /// 返回该 socket 当前绑定的本地地址。
     ///
-    /// # Example
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UdpSocket;
@@ -289,7 +276,7 @@ impl UdpSocket {
     /// # async fn main() -> io::Result<()> {
     /// let addr = "0.0.0.0:8080".parse::<SocketAddr>().unwrap();
     /// let sock = UdpSocket::bind(addr).await?;
-    /// // the address the socket is bound to
+    /// // socket 绑定的地址
     /// let local_addr = sock.local_addr()?;
     /// # Ok(())
     /// # }
@@ -298,9 +285,9 @@ impl UdpSocket {
         self.io.local_addr()
     }
 
-    /// Returns the socket address of the remote peer this socket was connected to.
+    /// 返回该 socket 通过 `connect` 关联的远端地址。
     ///
-    /// # Example
+    /// # 示例
     ///
     /// ```
     /// use tokio::net::UdpSocket;
@@ -308,7 +295,7 @@ impl UdpSocket {
     /// # use std::{io, net::SocketAddr};
     /// # #[tokio::main]
     /// # async fn main() -> io::Result<()> {
-    /// # if cfg!(miri) { return Ok(()); } // No `socket` in miri.
+    /// # if cfg!(miri) { return Ok(()); } // Miri 不支持 `socket`。
     /// let addr = "0.0.0.0:8080".parse::<SocketAddr>().unwrap();
     /// let peer = "127.0.0.1:11100".parse::<SocketAddr>().unwrap();
     /// let sock = UdpSocket::bind(addr).await?;
@@ -321,11 +308,12 @@ impl UdpSocket {
         self.io.peer_addr()
     }
 
-    /// Connects the UDP socket setting the default destination for send() and
-    /// limiting packets that are read via `recv` from the address specified in
-    /// `addr`.
+    /// 连接 UDP socket，设置默认发送目标，并限制 `recv` 只接收来自该地址的包。
     ///
-    /// # Example
+    /// UDP 的 `connect` 不建立 TCP 那样的连接；它只是让内核记录默认远端地址，并在接收路径中过滤
+    /// 其它来源的 datagram。`addr` 解析出多个地址时，Tokio 会按顺序尝试，直到某个地址成功。
+    ///
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UdpSocket;
@@ -338,9 +326,9 @@ impl UdpSocket {
     /// let remote_addr = "127.0.0.1:59600".parse::<SocketAddr>().unwrap();
     /// sock.connect(remote_addr).await?;
     /// let mut buf = [0u8; 32];
-    /// // recv from remote_addr
+    /// // 从 `remote_addr` 接收
     /// let len = sock.recv(&mut buf).await?;
-    /// // send to remote_addr
+    /// // 发送到 `remote_addr`
     /// let _len = sock.send(&buf[..len]).await?;
     /// # Ok(())
     /// # }
@@ -364,29 +352,23 @@ impl UdpSocket {
         }))
     }
 
-    /// Waits for any of the requested ready states.
+    /// 等待任意一个请求的 readiness 状态出现。
     ///
-    /// This function is usually paired with `try_recv()` or `try_send()`. It
-    /// can be used to concurrently `recv` / `send` to the same socket on a single
-    /// task without splitting the socket.
+    /// 本方法通常与 `try_recv()` 或 `try_send()` 搭配使用。它也可用于在同一个任务中同时等待
+    /// 同一个 socket 的收发 readiness，而无需拆分 socket。
     ///
-    /// The function may complete without the socket being ready. This is a
-    /// false-positive and attempting an operation will return with
-    /// `io::ErrorKind::WouldBlock`. The function can also return with an empty
-    /// [`Ready`] set, so you should always check the returned value and possibly
-    /// wait again if the requested states are not set.
+    /// readiness 是边沿触发缓存，可能出现假阳性：本方法完成后实际 I/O 仍可能返回
+    /// `io::ErrorKind::WouldBlock`。它也可能返回空的 [`Ready`] 集合，所以调用者应始终检查返回值；
+    /// 如果目标状态未置位，需要再次等待。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. Once a readiness event occurs, the method
-    /// will continue to return immediately until the readiness event is
-    /// consumed by an attempt to read or write that fails with `WouldBlock` or
-    /// `Poll::Pending`.
+    /// 本方法是取消安全的。一旦 readiness 事件被缓存，在一次读写尝试因
+    /// `WouldBlock` 或 `Poll::Pending` 清除该事件之前，后续调用都会立即返回。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Concurrently receive from and send to the socket on the same task
-    /// without splitting.
+    /// 在同一个任务中并发等待 socket 的收发 readiness，无需拆分 socket。
     ///
     /// ```no_run
     /// use tokio::io::{self, Interest};
@@ -401,14 +383,13 @@ impl UdpSocket {
     ///         let ready = socket.ready(Interest::READABLE | Interest::WRITABLE).await?;
     ///
     ///         if ready.is_readable() {
-    ///             // The buffer is **not** included in the async task and will only exist
-    ///             // on the stack.
+    ///             // 缓冲区不会被保存进异步任务状态，只存在于当前栈帧。
     ///             let mut data = [0; 1024];
     ///             match socket.try_recv(&mut data[..]) {
     ///                 Ok(n) => {
     ///                     println!("received {:?}", &data[..n]);
     ///                 }
-    ///                 // False-positive, continue
+    ///                 // readiness 假阳性，继续等待。
     ///                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {}
     ///                 Err(e) => {
     ///                     return Err(e);
@@ -417,12 +398,12 @@ impl UdpSocket {
     ///         }
     ///
     ///         if ready.is_writable() {
-    ///             // Write some data
+    ///             // 写入一些数据。
     ///             match socket.try_send(b"hello world") {
     ///                 Ok(n) => {
     ///                     println!("sent {} bytes", n);
     ///                 }
-    ///                 // False-positive, continue
+    ///                 // readiness 假阳性，继续等待。
     ///                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {}
     ///                 Err(e) => {
     ///                     return Err(e);
@@ -437,23 +418,19 @@ impl UdpSocket {
         Ok(event.ready)
     }
 
-    /// Waits for the socket to become writable.
+    /// 等待 socket 变为可写。
     ///
-    /// This function is equivalent to `ready(Interest::WRITABLE)` and is
-    /// usually paired with `try_send()` or `try_send_to()`.
+    /// 本方法等价于 `ready(Interest::WRITABLE)`，通常与 `try_send()` 或 `try_send_to()` 搭配使用。
     ///
-    /// The function may complete without the socket being writable. This is a
-    /// false-positive and attempting a `try_send()` will return with
-    /// `io::ErrorKind::WouldBlock`.
+    /// 本方法可能在 socket 实际还不可写时完成。遇到这种 readiness 假阳性时，后续
+    /// `try_send()` 会返回 `io::ErrorKind::WouldBlock` 并清理已缓存的写 readiness。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. Once a readiness event occurs, the method
-    /// will continue to return immediately until the readiness event is
-    /// consumed by an attempt to write that fails with `WouldBlock` or
-    /// `Poll::Pending`.
+    /// 本方法是取消安全的。一旦可写事件被缓存，在一次写入尝试因 `WouldBlock`
+    /// 或 `Poll::Pending` 清除该事件之前，后续调用都会立即返回。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UdpSocket;
@@ -461,16 +438,15 @@ impl UdpSocket {
     ///
     /// #[tokio::main]
     /// async fn main() -> io::Result<()> {
-    ///     // Bind socket
+    ///     // 绑定 socket
     ///     let socket = UdpSocket::bind("127.0.0.1:8080").await?;
     ///     socket.connect("127.0.0.1:8081").await?;
     ///
     ///     loop {
-    ///         // Wait for the socket to be writable
+    ///         // 等待 socket 变为可写
     ///         socket.writable().await?;
     ///
-    ///         // Try to send data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试发送数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match socket.try_send(b"hello world") {
     ///             Ok(n) => {
     ///                 break;
@@ -492,64 +468,54 @@ impl UdpSocket {
         Ok(())
     }
 
-    /// Polls for write/send readiness.
+    /// 轮询写入/发送 readiness。
     ///
-    /// If the udp stream is not currently ready for sending, this method will
-    /// store a clone of the `Waker` from the provided `Context`. When the udp
-    /// stream becomes ready for sending, `Waker::wake` will be called on the
-    /// waker.
+    /// 如果 UDP socket 当前不可发送，本方法会保存传入 `Context` 中的 `Waker`。当 socket
+    /// 之后变为可发送时，该 waker 会被唤醒。
     ///
-    /// Note that on multiple calls to `poll_send_ready` or `poll_send`, only
-    /// the `Waker` from the `Context` passed to the most recent call is
-    /// scheduled to receive a wakeup. (However, `poll_recv_ready` retains a
-    /// second, independent waker.)
+    /// 多次调用 `poll_send_ready` 或 `poll_send` 时，只有最近一次调用传入的 `Context`
+    /// 中的 `Waker` 会被保留。接收方向保留独立的 waker，不受发送方向覆盖影响。
     ///
-    /// This function is intended for cases where creating and pinning a future
-    /// via [`writable`] is not feasible. Where possible, using [`writable`] is
-    /// preferred, as this supports polling from multiple tasks at once.
+    /// 本函数用于无法创建并 pin 住 [`writable`] future 的场景。只要可行，应优先使用
+    /// [`writable`]，因为它支持多个任务同时等待。
     ///
-    /// # Return value
+    /// # 返回值
     ///
-    /// The function returns:
+    /// 本函数返回：
     ///
-    /// * `Poll::Pending` if the udp stream is not ready for writing.
-    /// * `Poll::Ready(Ok(()))` if the udp stream is ready for writing.
-    /// * `Poll::Ready(Err(e))` if an error is encountered.
+    /// * UDP socket 当前不可发送时返回 `Poll::Pending`。
+    /// * UDP socket 可发送时返回 `Poll::Ready(Ok(()))`。
+    /// * 遇到错误时返回 `Poll::Ready(Err(e))`。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This function may encounter any standard I/O error except `WouldBlock`.
+    /// 本函数可能遇到除 `WouldBlock` 之外的任何标准 I/O 错误。
     ///
     /// [`writable`]: method@Self::writable
     pub fn poll_send_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.io.registration().poll_write_ready(cx).map_ok(|_| ())
     }
 
-    /// Sends data on the socket to the remote address that the socket is
-    /// connected to.
+    /// 向该 socket 已连接的远端地址发送数据。
     ///
-    /// The [`connect`] method will connect this socket to a remote address.
-    /// This method will fail if the socket is not connected.
+    /// [`connect`] 会为该 socket 设置远端地址；如果 socket 尚未连接，本方法会失败。
     ///
-    /// This method may fail with a [`ConnectionRefused`] error if the remote
-    /// address has replied with ICMP Unreachable to a previously sent packet.
-    /// However, this behavior depends on the OS.
+    /// 如果远端对之前发送的包回复了 ICMP Unreachable，本方法可能返回 [`ConnectionRefused`]；
+    /// 具体行为取决于操作系统。
     ///
     /// [`connect`]: method@Self::connect
     /// [`ConnectionRefused`]: std::io::ErrorKind::ConnectionRefused
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// On success, the number of bytes sent is returned, otherwise, the
-    /// encountered error is returned.
+    /// 成功时返回发送的字节数；失败时返回遇到的 I/O 错误。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. If `send` is used as the event in a
-    /// [`tokio::select!`](crate::select) statement and some other branch
-    /// completes first, then it is guaranteed that the message was not sent.
+    /// 本方法是取消安全的。如果 `send` 作为 [`tokio::select!`](crate::select) 的某个分支参与竞争，
+    /// 且其它分支先完成，则可以保证消息没有被发送。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::io;
@@ -557,11 +523,11 @@ impl UdpSocket {
     ///
     /// #[tokio::main]
     /// async fn main() -> io::Result<()> {
-    ///     // Bind socket
+    ///     // 绑定 socket
     ///     let socket = UdpSocket::bind("127.0.0.1:8080").await?;
     ///     socket.connect("127.0.0.1:8081").await?;
     ///
-    ///     // Send a message
+    ///     // 发送消息
     ///     socket.send(b"hello world").await?;
     ///
     ///     Ok(())
@@ -574,27 +540,24 @@ impl UdpSocket {
             .await
     }
 
-    /// Attempts to send data on the socket to the remote address to which it
-    /// was previously `connect`ed.
+    /// 尝试向该 socket 之前通过 `connect` 关联的远端地址发送数据。
     ///
-    /// The [`connect`] method will connect this socket to a remote address.
-    /// This method will fail if the socket is not connected.
+    /// [`connect`] 会为该 socket 设置远端地址；如果 socket 尚未连接，本方法会失败。
     ///
-    /// Note that on multiple calls to a `poll_*` method in the send direction,
-    /// only the `Waker` from the `Context` passed to the most recent call will
-    /// be scheduled to receive a wakeup.
+    /// 多次调用发送方向的 `poll_*` 方法时，只有最近一次调用传入的 `Context` 中的 `Waker`
+    /// 会被安排唤醒。
     ///
-    /// # Return value
+    /// # 返回值
     ///
-    /// The function returns:
+    /// 本函数返回：
     ///
-    /// * `Poll::Pending` if the socket is not available to write
-    /// * `Poll::Ready(Ok(n))` `n` is the number of bytes sent
-    /// * `Poll::Ready(Err(e))` if an error is encountered.
+    /// * socket 当前不可写时返回 `Poll::Pending`。
+    /// * 发送成功时返回 `Poll::Ready(Ok(n))`，其中 `n` 是发送的字节数。
+    /// * 遇到错误时返回 `Poll::Ready(Err(e))`。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This function may encounter any standard I/O error except `WouldBlock`.
+    /// 本函数可能遇到除 `WouldBlock` 之外的任何标准 I/O 错误。
     ///
     /// [`connect`]: method@Self::connect
     pub fn poll_send(&self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
@@ -603,19 +566,17 @@ impl UdpSocket {
             .poll_write_io(cx, || self.io.send(buf))
     }
 
-    /// Tries to send data on the socket to the remote address to which it is
-    /// connected.
+    /// 尝试向该 socket 已连接的远端地址发送数据。
     ///
-    /// When the socket buffer is full, `Err(io::ErrorKind::WouldBlock)` is
-    /// returned. This function is usually paired with `writable()`.
+    /// 当 socket 发送缓冲区已满时返回 `Err(io::ErrorKind::WouldBlock)`。本函数通常与
+    /// `writable()` 搭配使用。
     ///
-    /// # Returns
+    /// # 返回值
     ///
-    /// If successful, `Ok(n)` is returned, where `n` is the number of bytes
-    /// sent. If the socket is not ready to send data,
-    /// `Err(ErrorKind::WouldBlock)` is returned.
+    /// 成功时返回 `Ok(n)`，其中 `n` 是发送的字节数。如果 socket 当前不可发送，返回
+    /// `Err(ErrorKind::WouldBlock)`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UdpSocket;
@@ -623,18 +584,17 @@ impl UdpSocket {
     ///
     /// #[tokio::main]
     /// async fn main() -> io::Result<()> {
-    ///     // Bind a UDP socket
+    ///     // 绑定 UDP socket
     ///     let socket = UdpSocket::bind("127.0.0.1:8080").await?;
     ///
-    ///     // Connect to a peer
+    ///     // 连接到对端
     ///     socket.connect("127.0.0.1:8081").await?;
     ///
     ///     loop {
-    ///         // Wait for the socket to be writable
+    ///         // 等待 socket 变为可写
     ///         socket.writable().await?;
     ///
-    ///         // Try to send data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试发送数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match socket.try_send(b"hello world") {
     ///             Ok(n) => {
     ///                 break;
@@ -657,23 +617,19 @@ impl UdpSocket {
             .try_io(Interest::WRITABLE, || self.io.send(buf))
     }
 
-    /// Waits for the socket to become readable.
+    /// 等待 socket 变为可读。
     ///
-    /// This function is equivalent to `ready(Interest::READABLE)` and is usually
-    /// paired with `try_recv()`.
+    /// 本方法等价于 `ready(Interest::READABLE)`，通常与 `try_recv()` 搭配使用。
     ///
-    /// The function may complete without the socket being readable. This is a
-    /// false-positive and attempting a `try_recv()` will return with
-    /// `io::ErrorKind::WouldBlock`.
+    /// 本方法可能在 socket 实际还不可读时完成。遇到这种 readiness 假阳性时，后续
+    /// `try_recv()` 会返回 `io::ErrorKind::WouldBlock` 并清理已缓存的读 readiness。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. Once a readiness event occurs, the method
-    /// will continue to return immediately until the readiness event is
-    /// consumed by an attempt to read that fails with `WouldBlock` or
-    /// `Poll::Pending`.
+    /// 本方法是取消安全的。一旦可读事件被缓存，在一次读取尝试因 `WouldBlock`
+    /// 或 `Poll::Pending` 清除该事件之前，后续调用都会立即返回。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UdpSocket;
@@ -681,20 +637,18 @@ impl UdpSocket {
     ///
     /// #[tokio::main]
     /// async fn main() -> io::Result<()> {
-    ///     // Connect to a peer
+    ///     // 连接到对端
     ///     let socket = UdpSocket::bind("127.0.0.1:8080").await?;
     ///     socket.connect("127.0.0.1:8081").await?;
     ///
     ///     loop {
-    ///         // Wait for the socket to be readable
+    ///         // 等待 socket 变为可读
     ///         socket.readable().await?;
     ///
-    ///         // The buffer is **not** included in the async task and will
-    ///         // only exist on the stack.
+    ///         // 缓冲区不会被保存进异步任务状态，只存在于当前栈帧。
     ///         let mut buf = [0; 1024];
     ///
-    ///         // Try to recv data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试接收数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match socket.try_recv(&mut buf) {
     ///             Ok(n) => {
     ///                 println!("GOT {:?}", &buf[..n]);
@@ -717,55 +671,45 @@ impl UdpSocket {
         Ok(())
     }
 
-    /// Polls for read/receive readiness.
+    /// 轮询读取/接收 readiness。
     ///
-    /// If the udp stream is not currently ready for receiving, this method will
-    /// store a clone of the `Waker` from the provided `Context`. When the udp
-    /// socket becomes ready for reading, `Waker::wake` will be called on the
-    /// waker.
+    /// 如果 UDP socket 当前不可接收，本方法会保存传入 `Context` 中的 `Waker`。当 socket
+    /// 之后变为可接收时，该 waker 会被唤醒。
     ///
-    /// Note that on multiple calls to `poll_recv_ready`, `poll_recv` or
-    /// `poll_peek`, only the `Waker` from the `Context` passed to the most
-    /// recent call is scheduled to receive a wakeup. (However,
-    /// `poll_send_ready` retains a second, independent waker.)
+    /// 多次调用 `poll_recv_ready`、`poll_recv` 或 `poll_peek` 时，只有最近一次调用传入的
+    /// `Context` 中的 `Waker` 会被保留。发送方向保留独立的 waker，不受接收方向覆盖影响。
     ///
-    /// This function is intended for cases where creating and pinning a future
-    /// via [`readable`] is not feasible. Where possible, using [`readable`] is
-    /// preferred, as this supports polling from multiple tasks at once.
+    /// 本函数用于无法创建并 pin 住 [`readable`] future 的场景。只要可行，应优先使用
+    /// [`readable`]，因为它支持多个任务同时等待。
     ///
-    /// # Return value
+    /// # 返回值
     ///
-    /// The function returns:
+    /// 本函数返回：
     ///
-    /// * `Poll::Pending` if the udp stream is not ready for reading.
-    /// * `Poll::Ready(Ok(()))` if the udp stream is ready for reading.
-    /// * `Poll::Ready(Err(e))` if an error is encountered.
+    /// * UDP socket 当前不可接收时返回 `Poll::Pending`。
+    /// * UDP socket 可接收时返回 `Poll::Ready(Ok(()))`。
+    /// * 遇到错误时返回 `Poll::Ready(Err(e))`。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This function may encounter any standard I/O error except `WouldBlock`.
+    /// 本函数可能遇到除 `WouldBlock` 之外的任何标准 I/O 错误。
     ///
     /// [`readable`]: method@Self::readable
     pub fn poll_recv_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.io.registration().poll_read_ready(cx).map_ok(|_| ())
     }
 
-    /// Receives a single datagram message on the socket from the remote address
-    /// to which it is connected. On success, returns the number of bytes read.
+    /// 从该 socket 已连接的远端地址接收一个 datagram。
     ///
-    /// The function must be called with valid byte array `buf` of sufficient
-    /// size to hold the message bytes. If a message is too long to fit in the
-    /// supplied buffer, excess bytes may be discarded.
+    /// 成功时返回读取的字节数。调用方必须提供足够容纳消息的有效字节缓冲区 `buf`；如果消息长度
+    /// 超过缓冲区容量，超出的字节可能被操作系统丢弃。
     ///
-    /// The [`connect`] method will connect this socket to a remote address.
-    /// This method will fail if the socket is not connected.
+    /// [`connect`] 会为该 socket 设置远端地址；如果 socket 尚未连接，本方法会失败。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. If `recv` is used as the event in a
-    /// [`tokio::select!`](crate::select) statement and some other branch
-    /// completes first, it is guaranteed that no messages were received on this
-    /// socket.
+    /// 本方法是取消安全的。如果 `recv` 作为 [`tokio::select!`](crate::select) 的某个分支参与竞争，
+    /// 且其它分支先完成，则可以保证该 socket 没有接收消息。
     ///
     /// [`connect`]: method@Self::connect
     ///
@@ -794,33 +738,30 @@ impl UdpSocket {
             .await
     }
 
-    /// Attempts to receive a single datagram message on the socket from the remote
-    /// address to which it is `connect`ed.
+    /// 尝试从该 socket 已连接的远端地址接收一个 datagram。
     ///
-    /// The [`connect`] method will connect this socket to a remote address. This method
-    /// resolves to an error if the socket is not connected.
+    /// [`connect`] 会为该 socket 设置远端地址；如果 socket 尚未连接，本方法会返回错误。
     ///
-    /// Note that on multiple calls to a `poll_*` method in the `recv` direction, only the
-    /// `Waker` from the `Context` passed to the most recent call will be scheduled to
-    /// receive a wakeup.
+    /// 多次调用接收方向的 `poll_*` 方法时，只有最近一次调用传入的 `Context` 中的 `Waker`
+    /// 会被安排唤醒。
     ///
-    /// # Return value
+    /// # 返回值
     ///
-    /// The function returns:
+    /// 本函数返回：
     ///
-    /// * `Poll::Pending` if the socket is not ready to read
-    /// * `Poll::Ready(Ok(()))` reads data `ReadBuf` if the socket is ready
-    /// * `Poll::Ready(Err(e))` if an error is encountered.
+    /// * socket 当前不可读时返回 `Poll::Pending`。
+    /// * socket 可读且已把数据写入 `ReadBuf` 时返回 `Poll::Ready(Ok(()))`。
+    /// * 遇到错误时返回 `Poll::Ready(Err(e))`。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This function may encounter any standard I/O error except `WouldBlock`.
+    /// 本函数可能遇到除 `WouldBlock` 之外的任何标准 I/O 错误。
     ///
     /// [`connect`]: method@Self::connect
     pub fn poll_recv(&self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         #[allow(clippy::blocks_in_conditions)]
         let n = ready!(self.io.registration().poll_read_io(cx, || {
-            // Safety: will not read the maybe uninitialized bytes.
+            // 安全性：这里把 `ReadBuf` 的未初始化尾部交给 `recv` 写入；在系统调用成功前不会读取。
             let b = unsafe {
                 &mut *(buf.unfilled_mut() as *mut [std::mem::MaybeUninit<u8>] as *mut [u8])
             };
@@ -828,7 +769,7 @@ impl UdpSocket {
             self.io.recv(b)
         }))?;
 
-        // Safety: We trust `recv` to have filled up `n` bytes in the buffer.
+        // 安全性：`recv` 成功返回的 `n` 表示内核已经初始化了前 `n` 个字节。
         unsafe {
             buf.assume_init(n);
         }
@@ -836,18 +777,15 @@ impl UdpSocket {
         Poll::Ready(Ok(()))
     }
 
-    /// Tries to receive a single datagram message on the socket from the remote
-    /// address to which it is connected. On success, returns the number of
-    /// bytes read.
+    /// 尝试从该 socket 已连接的远端地址接收一个 datagram。
     ///
-    /// This method must be called with valid byte array `buf` of sufficient size
-    /// to hold the message bytes. If a message is too long to fit in the
-    /// supplied buffer, excess bytes may be discarded.
+    /// 成功时返回读取的字节数。调用方必须提供足够容纳消息的有效字节缓冲区 `buf`；如果消息长度
+    /// 超过缓冲区容量，超出的字节可能被操作系统丢弃。
     ///
-    /// When there is no pending data, `Err(io::ErrorKind::WouldBlock)` is
-    /// returned. This function is usually paired with `readable()`.
+    /// 没有待接收数据时返回 `Err(io::ErrorKind::WouldBlock)`。本函数通常与 `readable()`
+    /// 搭配使用。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UdpSocket;
@@ -855,20 +793,18 @@ impl UdpSocket {
     ///
     /// #[tokio::main]
     /// async fn main() -> io::Result<()> {
-    ///     // Connect to a peer
+    ///     // 连接到对端
     ///     let socket = UdpSocket::bind("127.0.0.1:8080").await?;
     ///     socket.connect("127.0.0.1:8081").await?;
     ///
     ///     loop {
-    ///         // Wait for the socket to be readable
+    ///         // 等待 socket 变为可读
     ///         socket.readable().await?;
     ///
-    ///         // The buffer is **not** included in the async task and will
-    ///         // only exist on the stack.
+    ///         // 缓冲区不会被保存进异步任务状态，只存在于当前栈帧。
     ///         let mut buf = [0; 1024];
     ///
-    ///         // Try to recv data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试接收数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match socket.try_recv(&mut buf) {
     ///             Ok(n) => {
     ///                 println!("GOT {:?}", &buf[..n]);
@@ -893,19 +829,17 @@ impl UdpSocket {
     }
 
     cfg_io_util! {
-        /// Tries to receive data from the stream into the provided buffer, advancing the
-        /// buffer's internal cursor, returning how many bytes were read.
+        /// 尝试把接收到的 datagram 写入实现 [`BufMut`] 的缓冲区，推进内部游标，并返回读取字节数。
         ///
-        /// This method must be called with valid byte array `buf` of sufficient size
-        /// to hold the message bytes. If a message is too long to fit in the
-        /// supplied buffer, excess bytes may be discarded.
+        /// 调用方必须提供足够容纳消息的缓冲区容量；如果消息长度超过缓冲区容量，超出的字节可能被
+        /// 操作系统丢弃。
         ///
-        /// This method can be used even if `buf` is uninitialized.
+        /// 即使 `buf` 的备用容量尚未初始化，也可以使用本方法。
         ///
-        /// When there is no pending data, `Err(io::ErrorKind::WouldBlock)` is
-        /// returned. This function is usually paired with `readable()`.
+        /// 没有待接收数据时返回 `Err(io::ErrorKind::WouldBlock)`。本函数通常与 `readable()`
+        /// 搭配使用。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// use tokio::net::UdpSocket;
@@ -913,18 +847,17 @@ impl UdpSocket {
         ///
         /// #[tokio::main]
         /// async fn main() -> io::Result<()> {
-        ///     // Connect to a peer
+        ///     // 连接到对端
         ///     let socket = UdpSocket::bind("127.0.0.1:8080").await?;
         ///     socket.connect("127.0.0.1:8081").await?;
         ///
         ///     loop {
-        ///         // Wait for the socket to be readable
+        ///         // 等待 socket 变为可读
         ///         socket.readable().await?;
         ///
         ///         let mut buf = Vec::with_capacity(1024);
         ///
-        ///         // Try to recv data, this may still fail with `WouldBlock`
-        ///         // if the readiness event is a false positive.
+        ///         // 尝试接收数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
         ///         match socket.try_recv_buf(&mut buf) {
         ///             Ok(n) => {
         ///                 println!("GOT {:?}", &buf[..n]);
@@ -950,8 +883,8 @@ impl UdpSocket {
 
                 let n = (*self.io).recv(dst)?;
 
-                // Safety: We trust `UdpSocket::recv` to have filled up `n` bytes in the
-                // buffer.
+                // 安全性：`dst` 指向 `BufMut` 暴露的未初始化备用容量；`recv` 成功返回的
+                // `n` 表示内核已经初始化了前 `n` 个字节。
                 unsafe {
                     buf.advance_mut(n);
                 }
@@ -960,17 +893,14 @@ impl UdpSocket {
             })
         }
 
-        /// Receives a single datagram message on the socket from the remote address
-        /// to which it is connected, advancing the buffer's internal cursor,
-        /// returning how many bytes were read.
+        /// 从已连接远端接收一个 datagram，推进缓冲区内部游标，并返回读取字节数。
         ///
-        /// This method must be called with valid byte array `buf` of sufficient size
-        /// to hold the message bytes. If a message is too long to fit in the
-        /// supplied buffer, excess bytes may be discarded.
+        /// 调用方必须提供足够容纳消息的缓冲区容量；如果消息长度超过缓冲区容量，超出的字节可能被
+        /// 操作系统丢弃。
         ///
-        /// This method can be used even if `buf` is uninitialized.
+        /// 即使 `buf` 的备用容量尚未初始化，也可以使用本方法。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// use tokio::net::UdpSocket;
@@ -978,7 +908,7 @@ impl UdpSocket {
         ///
         /// #[tokio::main]
         /// async fn main() -> io::Result<()> {
-        ///     // Connect to a peer
+        ///     // 连接到对端
         ///     let socket = UdpSocket::bind("127.0.0.1:8080").await?;
         ///     socket.connect("127.0.0.1:8081").await?;
         ///
@@ -1000,8 +930,8 @@ impl UdpSocket {
 
                 let n = (*self.io).recv(dst)?;
 
-                // Safety: We trust `UdpSocket::recv` to have filled up `n` bytes in the
-                // buffer.
+                // 安全性：`dst` 指向 `BufMut` 暴露的未初始化备用容量；`recv` 成功返回的
+                // `n` 表示内核已经初始化了前 `n` 个字节。
                 unsafe {
                     buf.advance_mut(n);
                 }
@@ -1011,28 +941,25 @@ impl UdpSocket {
             .await
         }
 
-        /// Tries to receive a single datagram message on the socket. On success,
-        /// returns the number of bytes read and the origin.
+        /// 尝试从 socket 接收一个 datagram，成功时返回读取字节数和来源地址。
         ///
-        /// This method must be called with valid byte array `buf` of sufficient size
-        /// to hold the message bytes. If a message is too long to fit in the
-        /// supplied buffer, excess bytes may be discarded.
+        /// 调用方必须提供足够容纳消息的缓冲区容量；如果消息长度超过缓冲区容量，超出的字节可能被
+        /// 操作系统丢弃。
         ///
-        /// This method can be used even if `buf` is uninitialized.
+        /// 即使 `buf` 的备用容量尚未初始化，也可以使用本方法。
         ///
-        /// When there is no pending data, `Err(io::ErrorKind::WouldBlock)` is
-        /// returned. This function is usually paired with `readable()`.
+        /// 没有待接收数据时返回 `Err(io::ErrorKind::WouldBlock)`。本函数通常与 `readable()`
+        /// 搭配使用。
         ///
-        /// # Notes
-        /// Note that the socket address **cannot** be implicitly trusted, because it is relatively
-        /// trivial to send a UDP datagram with a spoofed origin in a [packet injection attack].
-        /// Because UDP is stateless and does not validate the origin of a packet,
-        /// the attacker does not need to be able to intercept traffic in order to interfere.
-        /// It is important to be aware of this when designing your application-level protocol.
+        /// # 注意
+        ///
+        /// UDP datagram 的来源地址**不能**被隐式信任，因为在 [packet injection attack]
+        /// 中伪造来源地址相对容易。UDP 是无状态协议，不验证包来源；攻击者不需要拦截流量也可能
+        /// 干扰协议。设计应用层协议时必须显式处理来源认证或完整性校验。
         ///
         /// [packet injection attack]: https://en.wikipedia.org/wiki/Packet_injection
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// use tokio::net::UdpSocket;
@@ -1040,17 +967,16 @@ impl UdpSocket {
         ///
         /// #[tokio::main]
         /// async fn main() -> io::Result<()> {
-        ///     // Connect to a peer
+        ///     // 连接到对端
         ///     let socket = UdpSocket::bind("127.0.0.1:8080").await?;
         ///
         ///     loop {
-        ///         // Wait for the socket to be readable
+        ///         // 等待 socket 变为可读
         ///         socket.readable().await?;
         ///
         ///         let mut buf = Vec::with_capacity(1024);
         ///
-        ///         // Try to recv data, this may still fail with `WouldBlock`
-        ///         // if the readiness event is a false positive.
+        ///         // 尝试接收数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
         ///         match socket.try_recv_buf_from(&mut buf) {
         ///             Ok((n, _addr)) => {
         ///                 println!("GOT {:?}", &buf[..n]);
@@ -1076,8 +1002,8 @@ impl UdpSocket {
 
                 let (n, addr) = (*self.io).recv_from(dst)?;
 
-                // Safety: We trust `UdpSocket::recv_from` to have filled up `n` bytes in the
-                // buffer.
+                // 安全性：`dst` 指向 `BufMut` 暴露的未初始化备用容量；`recv_from` 成功返回的
+                // `n` 表示内核已经初始化了前 `n` 个字节。
                 unsafe {
                     buf.advance_mut(n);
                 }
@@ -1086,25 +1012,22 @@ impl UdpSocket {
             })
         }
 
-        /// Receives a single datagram message on the socket, advancing the
-        /// buffer's internal cursor, returning how many bytes were read and the origin.
+        /// 从 socket 接收一个 datagram，推进缓冲区内部游标，并返回读取字节数和来源地址。
         ///
-        /// This method must be called with valid byte array `buf` of sufficient size
-        /// to hold the message bytes. If a message is too long to fit in the
-        /// supplied buffer, excess bytes may be discarded.
+        /// 调用方必须提供足够容纳消息的缓冲区容量；如果消息长度超过缓冲区容量，超出的字节可能被
+        /// 操作系统丢弃。
         ///
-        /// This method can be used even if `buf` is uninitialized.
+        /// 即使 `buf` 的备用容量尚未初始化，也可以使用本方法。
         ///
-        /// # Notes
-        /// Note that the socket address **cannot** be implicitly trusted, because it is relatively
-        /// trivial to send a UDP datagram with a spoofed origin in a [packet injection attack].
-        /// Because UDP is stateless and does not validate the origin of a packet,
-        /// the attacker does not need to be able to intercept traffic in order to interfere.
-        /// It is important to be aware of this when designing your application-level protocol.
+        /// # 注意
+        ///
+        /// UDP datagram 的来源地址**不能**被隐式信任，因为在 [packet injection attack]
+        /// 中伪造来源地址相对容易。UDP 是无状态协议，不验证包来源；攻击者不需要拦截流量也可能
+        /// 干扰协议。设计应用层协议时必须显式处理来源认证或完整性校验。
         ///
         /// [packet injection attack]: https://en.wikipedia.org/wiki/Packet_injection
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// use tokio::net::UdpSocket;
@@ -1112,7 +1035,7 @@ impl UdpSocket {
         ///
         /// #[tokio::main]
         /// async fn main() -> io::Result<()> {
-        ///     // Connect to a peer
+        ///     // 连接到对端
         ///     let socket = UdpSocket::bind("127.0.0.1:8080").await?;
         ///     socket.connect("127.0.0.1:8081").await?;
         ///
@@ -1134,8 +1057,8 @@ impl UdpSocket {
 
                 let (n, addr) = (*self.io).recv_from(dst)?;
 
-                // Safety: We trust `UdpSocket::recv_from` to have filled up `n` bytes in the
-                // buffer.
+                // 安全性：`dst` 指向 `BufMut` 暴露的未初始化备用容量；`recv_from` 成功返回的
+                // `n` 表示内核已经初始化了前 `n` 个字节。
                 unsafe {
                     buf.advance_mut(n);
                 }
@@ -1146,27 +1069,22 @@ impl UdpSocket {
         }
     }
 
-    /// Sends data on the socket to the given address. On success, returns the
-    /// number of bytes written.
+    /// 向给定地址发送数据，成功时返回写入的字节数。
     ///
-    /// Address type can be any implementor of [`ToSocketAddrs`] trait. See its
-    /// documentation for concrete examples.
+    /// 地址类型可以是任何实现 [`ToSocketAddrs`] 的类型；具体示例见该 trait 文档。
     ///
-    /// It is possible for `addr` to yield multiple addresses, but `send_to`
-    /// will only send data to the first address yielded by `addr`.
+    /// `addr` 可能解析出多个地址，但 `send_to` 只会把数据发送给第一个地址。
     ///
-    /// This will return an error when the IP version of the local socket does
-    /// not match that returned from [`ToSocketAddrs`].
+    /// 如果本地 socket 的 IP 版本与 [`ToSocketAddrs`] 返回的目标地址不匹配，本方法会返回错误。
     ///
     /// [`ToSocketAddrs`]: crate::net::ToSocketAddrs
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. If `send_to` is used as the event in a
-    /// [`tokio::select!`](crate::select) statement and some other branch
-    /// completes first, then it is guaranteed that the message was not sent.
+    /// 本方法是取消安全的。如果 `send_to` 作为 [`tokio::select!`](crate::select) 的某个分支参与竞争，
+    /// 且其它分支先完成，则可以保证消息没有被发送。
     ///
-    /// # Example
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UdpSocket;
@@ -1194,23 +1112,22 @@ impl UdpSocket {
         }
     }
 
-    /// Attempts to send data on the socket to a given address.
+    /// 尝试向给定地址发送数据。
     ///
-    /// Note that on multiple calls to a `poll_*` method in the send direction, only the
-    /// `Waker` from the `Context` passed to the most recent call will be scheduled to
-    /// receive a wakeup.
+    /// 多次调用发送方向的 `poll_*` 方法时，只有最近一次调用传入的 `Context` 中的 `Waker`
+    /// 会被安排唤醒。
     ///
-    /// # Return value
+    /// # 返回值
     ///
-    /// The function returns:
+    /// 本函数返回：
     ///
-    /// * `Poll::Pending` if the socket is not ready to write
-    /// * `Poll::Ready(Ok(n))` `n` is the number of bytes sent.
-    /// * `Poll::Ready(Err(e))` if an error is encountered.
+    /// * socket 当前不可写时返回 `Poll::Pending`。
+    /// * 发送成功时返回 `Poll::Ready(Ok(n))`，其中 `n` 是发送的字节数。
+    /// * 遇到错误时返回 `Poll::Ready(Err(e))`。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This function may encounter any standard I/O error except `WouldBlock`.
+    /// 本函数可能遇到除 `WouldBlock` 之外的任何标准 I/O 错误。
     pub fn poll_send_to(
         &self,
         cx: &mut Context<'_>,
@@ -1222,22 +1139,20 @@ impl UdpSocket {
             .poll_write_io(cx, || self.io.send_to(buf, target))
     }
 
-    /// Tries to send data on the socket to the given address, but if the send is
-    /// blocked this will return right away.
+    /// 尝试向给定地址发送数据；如果发送会阻塞，则立即返回。
     ///
-    /// This function is usually paired with `writable()`.
+    /// 本函数通常与 `writable()` 搭配使用。
     ///
-    /// # Returns
+    /// # 返回值
     ///
-    /// If successful, returns the number of bytes sent
+    /// 成功时返回发送的字节数。
     ///
-    /// Users should ensure that when the remote cannot receive, the
-    /// [`ErrorKind::WouldBlock`] is properly handled. An error can also occur
-    /// if the IP version of the socket does not match that of `target`.
+    /// 调用方需要正确处理远端暂时无法接收时产生的 [`ErrorKind::WouldBlock`]。如果 socket 的 IP
+    /// 版本与 `target` 不匹配，也可能返回错误。
     ///
     /// [`ErrorKind::WouldBlock`]: std::io::ErrorKind::WouldBlock
     ///
-    /// # Example
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UdpSocket;
@@ -1259,7 +1174,7 @@ impl UdpSocket {
     ///                 break;
     ///             }
     ///             Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-    ///                 // Writable false positive.
+    ///                 // 可写 readiness 假阳性。
     ///                 continue;
     ///             }
     ///             Err(e) => return Err(e.into()),
@@ -1282,21 +1197,17 @@ impl UdpSocket {
             .await
     }
 
-    /// Receives a single datagram message on the socket. On success, returns
-    /// the number of bytes read and the origin.
+    /// 从 socket 接收一个 datagram，成功时返回读取字节数和来源地址。
     ///
-    /// The function must be called with valid byte array `buf` of sufficient
-    /// size to hold the message bytes. If a message is too long to fit in the
-    /// supplied buffer, excess bytes may be discarded.
+    /// 调用方必须提供足够容纳消息的有效字节缓冲区 `buf`；如果消息长度超过缓冲区容量，超出的字节
+    /// 可能被操作系统丢弃。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. If `recv_from` is used as the event in a
-    /// [`tokio::select!`](crate::select) statement and some other branch
-    /// completes first, it is guaranteed that no messages were received on this
-    /// socket.
+    /// 本方法是取消安全的。如果 `recv_from` 作为 [`tokio::select!`](crate::select) 的某个分支参与竞争，
+    /// 且其它分支先完成，则可以保证该 socket 没有接收消息。
     ///
-    /// # Example
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UdpSocket;
@@ -1315,12 +1226,11 @@ impl UdpSocket {
     /// }
     /// ```
     ///
-    /// # Notes
-    /// Note that the socket address **cannot** be implicitly trusted, because it is relatively
-    /// trivial to send a UDP datagram with a spoofed origin in a [packet injection attack].
-    /// Because UDP is stateless and does not validate the origin of a packet,
-    /// the attacker does not need to be able to intercept traffic in order to interfere.
-    /// It is important to be aware of this when designing your application-level protocol.
+    /// # 注意
+    ///
+    /// UDP datagram 的来源地址**不能**被隐式信任，因为在 [packet injection attack]
+    /// 中伪造来源地址相对容易。UDP 是无状态协议，不验证包来源；攻击者不需要拦截流量也可能
+    /// 干扰协议。设计应用层协议时必须显式处理来源认证或完整性校验。
     ///
     /// [packet injection attack]: https://en.wikipedia.org/wiki/Packet_injection
     pub async fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
@@ -1332,30 +1242,28 @@ impl UdpSocket {
             .await
     }
 
-    /// Attempts to receive a single datagram on the socket.
+    /// 尝试从 socket 接收一个 datagram。
     ///
-    /// Note that on multiple calls to a `poll_*` method in the `recv` direction, only the
-    /// `Waker` from the `Context` passed to the most recent call will be scheduled to
-    /// receive a wakeup.
+    /// 多次调用接收方向的 `poll_*` 方法时，只有最近一次调用传入的 `Context` 中的 `Waker`
+    /// 会被安排唤醒。
     ///
-    /// # Return value
+    /// # 返回值
     ///
-    /// The function returns:
+    /// 本函数返回：
     ///
-    /// * `Poll::Pending` if the socket is not ready to read
-    /// * `Poll::Ready(Ok(addr))` reads data from `addr` into `ReadBuf` if the socket is ready
-    /// * `Poll::Ready(Err(e))` if an error is encountered.
+    /// * socket 当前不可读时返回 `Poll::Pending`。
+    /// * socket 可读且已把来自 `addr` 的数据写入 `ReadBuf` 时返回 `Poll::Ready(Ok(addr))`。
+    /// * 遇到错误时返回 `Poll::Ready(Err(e))`。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This function may encounter any standard I/O error except `WouldBlock`.
+    /// 本函数可能遇到除 `WouldBlock` 之外的任何标准 I/O 错误。
     ///
-    /// # Notes
-    /// Note that the socket address **cannot** be implicitly trusted, because it is relatively
-    /// trivial to send a UDP datagram with a spoofed origin in a [packet injection attack].
-    /// Because UDP is stateless and does not validate the origin of a packet,
-    /// the attacker does not need to be able to intercept traffic in order to interfere.
-    /// It is important to be aware of this when designing your application-level protocol.
+    /// # 注意
+    ///
+    /// UDP datagram 的来源地址**不能**被隐式信任，因为在 [packet injection attack]
+    /// 中伪造来源地址相对容易。UDP 是无状态协议，不验证包来源；攻击者不需要拦截流量也可能
+    /// 干扰协议。设计应用层协议时必须显式处理来源认证或完整性校验。
     ///
     /// [packet injection attack]: https://en.wikipedia.org/wiki/Packet_injection
     pub fn poll_recv_from(
@@ -1365,7 +1273,7 @@ impl UdpSocket {
     ) -> Poll<io::Result<SocketAddr>> {
         #[allow(clippy::blocks_in_conditions)]
         let (n, addr) = ready!(self.io.registration().poll_read_io(cx, || {
-            // Safety: will not read the maybe uninitialized bytes.
+            // 安全性：这里把 `ReadBuf` 的未初始化尾部交给 `recv_from` 写入；在系统调用成功前不会读取。
             let b = unsafe {
                 &mut *(buf.unfilled_mut() as *mut [std::mem::MaybeUninit<u8>] as *mut [u8])
             };
@@ -1373,7 +1281,7 @@ impl UdpSocket {
             self.io.recv_from(b)
         }))?;
 
-        // Safety: We trust `recv` to have filled up `n` bytes in the buffer.
+        // 安全性：`recv_from` 成功返回的 `n` 表示内核已经初始化了前 `n` 个字节。
         unsafe {
             buf.assume_init(n);
         }
@@ -1381,27 +1289,23 @@ impl UdpSocket {
         Poll::Ready(Ok(addr))
     }
 
-    /// Tries to receive a single datagram message on the socket. On success,
-    /// returns the number of bytes read and the origin.
+    /// 尝试从 socket 接收一个 datagram，成功时返回读取字节数和来源地址。
     ///
-    /// This method must be called with valid byte array `buf` of sufficient size
-    /// to hold the message bytes. If a message is too long to fit in the
-    /// supplied buffer, excess bytes may be discarded.
+    /// 调用方必须提供足够容纳消息的有效字节缓冲区 `buf`；如果消息长度超过缓冲区容量，超出的字节
+    /// 可能被操作系统丢弃。
     ///
-    /// When there is no pending data, `Err(io::ErrorKind::WouldBlock)` is
-    /// returned. This function is usually paired with `readable()`.
+    /// 没有待接收数据时返回 `Err(io::ErrorKind::WouldBlock)`。本函数通常与 `readable()`
+    /// 搭配使用。
     ///
-    /// # Notes
+    /// # 注意
     ///
-    /// Note that the socket address **cannot** be implicitly trusted, because it is relatively
-    /// trivial to send a UDP datagram with a spoofed origin in a [packet injection attack].
-    /// Because UDP is stateless and does not validate the origin of a packet,
-    /// the attacker does not need to be able to intercept traffic in order to interfere.
-    /// It is important to be aware of this when designing your application-level protocol.
+    /// UDP datagram 的来源地址**不能**被隐式信任，因为在 [packet injection attack]
+    /// 中伪造来源地址相对容易。UDP 是无状态协议，不验证包来源；攻击者不需要拦截流量也可能
+    /// 干扰协议。设计应用层协议时必须显式处理来源认证或完整性校验。
     ///
     /// [packet injection attack]: https://en.wikipedia.org/wiki/Packet_injection
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UdpSocket;
@@ -1409,19 +1313,17 @@ impl UdpSocket {
     ///
     /// #[tokio::main]
     /// async fn main() -> io::Result<()> {
-    ///     // Connect to a peer
+    ///     // 连接到对端
     ///     let socket = UdpSocket::bind("127.0.0.1:8080").await?;
     ///
     ///     loop {
-    ///         // Wait for the socket to be readable
+    ///         // 等待 socket 变为可读
     ///         socket.readable().await?;
     ///
-    ///         // The buffer is **not** included in the async task and will
-    ///         // only exist on the stack.
+    ///         // 缓冲区不会被保存进异步任务状态，只存在于当前栈帧。
     ///         let mut buf = [0; 1024];
     ///
-    ///         // Try to recv data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试接收数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match socket.try_recv_from(&mut buf) {
     ///             Ok((n, _addr)) => {
     ///                 println!("GOT {:?}", &buf[..n]);
@@ -1445,34 +1347,24 @@ impl UdpSocket {
             .try_io(Interest::READABLE, || self.io.recv_from(buf))
     }
 
-    /// Tries to read or write from the socket using a user-provided IO operation.
+    /// 使用调用方提供的 I/O 操作尝试读写 socket。
     ///
-    /// If the socket is ready, the provided closure is called. The closure
-    /// should attempt to perform IO operation on the socket by manually
-    /// calling the appropriate syscall. If the operation fails because the
-    /// socket is not actually ready, then the closure should return a
-    /// `WouldBlock` error and the readiness flag is cleared. The return value
-    /// of the closure is then returned by `try_io`.
+    /// 如果 socket 已就绪，传入的闭包会被调用。闭包应手动执行相应的系统调用。如果操作因为
+    /// socket 实际并未就绪而失败，闭包应返回 `WouldBlock`；Tokio 随后会清除对应 readiness
+    /// 标志。闭包的返回值会作为 `try_io` 的返回值。
     ///
-    /// If the socket is not ready, then the closure is not called
-    /// and a `WouldBlock` error is returned.
+    /// 如果 socket 未就绪，闭包不会被调用，并直接返回 `WouldBlock`。
     ///
-    /// The closure should only return a `WouldBlock` error if it has performed
-    /// an IO operation on the socket that failed due to the socket not being
-    /// ready. Returning a `WouldBlock` error in any other situation will
-    /// incorrectly clear the readiness flag, which can cause the socket to
-    /// behave incorrectly.
+    /// 闭包只有在已经执行 I/O 操作且该操作因 socket 未就绪失败时，才应返回 `WouldBlock`。
+    /// 在其它情况下返回 `WouldBlock` 会错误清除 readiness 标志，导致 socket 行为异常。
     ///
-    /// The closure should not perform the IO operation using any of the methods
-    /// defined on the Tokio `UdpSocket` type, as this will mess with the
-    /// readiness flag and can cause the socket to behave incorrectly.
+    /// 闭包不应调用 Tokio `UdpSocket` 上定义的 I/O 方法来执行操作，因为这些方法也会操作
+    /// readiness 标志，可能与外层 `try_io` 互相干扰。
     ///
-    /// This method is not intended to be used with combined interests.
-    /// The closure should perform only one type of IO operation, so it should not
-    /// require more than one ready state. This method may panic or sleep forever
-    /// if it is called with a combined interest.
+    /// 本方法不适合与组合 `Interest` 一起使用。闭包应只执行一种 I/O 操作，因此不应依赖多个
+    /// ready 状态；如果传入组合 interest，本方法可能 panic 或永久等待。
     ///
-    /// Usually, [`readable()`], [`writable()`] or [`ready()`] is used with this function.
+    /// 通常会先通过 [`readable()`]、[`writable()`] 或 [`ready()`] 等待 readiness，再使用本函数。
     ///
     /// [`readable()`]: UdpSocket::readable()
     /// [`writable()`]: UdpSocket::writable()
@@ -1487,31 +1379,20 @@ impl UdpSocket {
             .try_io(interest, || self.io.try_io(f))
     }
 
-    /// Reads or writes from the socket using a user-provided IO operation.
+    /// 使用调用方提供的 I/O 操作异步读写 socket。
     ///
-    /// The readiness of the socket is awaited and when the socket is ready,
-    /// the provided closure is called. The closure should attempt to perform
-    /// IO operation on the socket by manually calling the appropriate syscall.
-    /// If the operation fails because the socket is not actually ready,
-    /// then the closure should return a `WouldBlock` error. In such case the
-    /// readiness flag is cleared and the socket readiness is awaited again.
-    /// This loop is repeated until the closure returns an `Ok` or an error
-    /// other than `WouldBlock`.
+    /// 本方法会等待 socket 就绪；就绪后调用传入闭包。闭包应手动执行相应的系统调用。如果操作因为
+    /// socket 实际并未就绪而失败，闭包应返回 `WouldBlock`；Tokio 随后会清除 readiness 标志并
+    /// 重新等待。这个过程会重复，直到闭包返回 `Ok` 或 `WouldBlock` 以外的错误。
     ///
-    /// The closure should only return a `WouldBlock` error if it has performed
-    /// an IO operation on the socket that failed due to the socket not being
-    /// ready. Returning a `WouldBlock` error in any other situation will
-    /// incorrectly clear the readiness flag, which can cause the socket to
-    /// behave incorrectly.
+    /// 闭包只有在已经执行 I/O 操作且该操作因 socket 未就绪失败时，才应返回 `WouldBlock`。
+    /// 在其它情况下返回 `WouldBlock` 会错误清除 readiness 标志，导致 socket 行为异常。
     ///
-    /// The closure should not perform the IO operation using any of the methods
-    /// defined on the Tokio `UdpSocket` type, as this will mess with the
-    /// readiness flag and can cause the socket to behave incorrectly.
+    /// 闭包不应调用 Tokio `UdpSocket` 上定义的 I/O 方法来执行操作，因为这些方法也会操作
+    /// readiness 标志，可能与外层 `async_io` 互相干扰。
     ///
-    /// This method is not intended to be used with combined interests.
-    /// The closure should perform only one type of IO operation, so it should not
-    /// require more than one ready state. This method may panic or sleep forever
-    /// if it is called with a combined interest.
+    /// 本方法不适合与组合 `Interest` 一起使用。闭包应只执行一种 I/O 操作，因此不应依赖多个
+    /// ready 状态；如果传入组合 interest，本方法可能 panic 或永久等待。
     pub async fn async_io<R>(
         &self,
         interest: Interest,
@@ -1523,29 +1404,24 @@ impl UdpSocket {
             .await
     }
 
-    /// Receives a single datagram from the connected address without removing it from the queue.
-    /// On success, returns the number of bytes read from whence the data came.
+    /// 从已连接地址窥视一个 datagram，但不从接收队列移除它。
     ///
-    /// # Notes
+    /// 成功时返回读取的字节数。连续调用会看到同一个队首 datagram，直到它被正常接收。
     ///
-    /// On Windows, if the data is larger than the buffer specified, the buffer
-    /// is filled with the first part of the data, and peek returns the error
-    /// `WSAEMSGSIZE(10040)`. The excess data is lost.
-    /// Make sure to always use a sufficiently large buffer to hold the
-    /// maximum UDP packet size, which can be up to 65536 bytes in size.
+    /// # 注意
     ///
-    /// MacOS will return an error if you pass a zero-sized buffer.
+    /// Windows 上，如果 datagram 大于提供的缓冲区，缓冲区会被填入数据前缀，peek 返回
+    /// `WSAEMSGSIZE(10040)`，多余数据会丢失。应使用足够大的缓冲区容纳最大 UDP 包，最大可达
+    /// 65536 字节。
     ///
-    /// If you're merely interested in learning the sender of the data at the head of the queue,
-    /// try [`peek_sender`].
+    /// macOS 上，传入零长度缓冲区会返回错误。
     ///
-    /// Note that the socket address **cannot** be implicitly trusted, because it is relatively
-    /// trivial to send a UDP datagram with a spoofed origin in a [packet injection attack].
-    /// Because UDP is stateless and does not validate the origin of a packet,
-    /// the attacker does not need to be able to intercept traffic in order to interfere.
-    /// It is important to be aware of this when designing your application-level protocol.
+    /// 如果只关心队首数据的发送者，请使用 [`peek_sender`]。
     ///
-    /// # Examples
+    /// UDP datagram 的来源地址**不能**被隐式信任，因为在 [packet injection attack] 中伪造来源地址
+    /// 相对容易。UDP 是无状态协议，不验证包来源；攻击者不需要拦截流量也可能干扰协议。
+    ///
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UdpSocket;
@@ -1573,49 +1449,42 @@ impl UdpSocket {
             .await
     }
 
-    /// Receives data from the connected address, without removing it from the input queue.
+    /// 从已连接地址窥视数据，但不从输入队列移除。
     ///
-    /// # Notes
+    /// # 注意
     ///
-    /// Note that on multiple calls to a `poll_*` method in the `recv` direction, only the
-    /// `Waker` from the `Context` passed to the most recent call will be scheduled to
-    /// receive a wakeup
+    /// 多次调用接收方向的 `poll_*` 方法时，只有最近一次调用传入的 `Context` 中的 `Waker`
+    /// 会被安排唤醒。
     ///
-    /// On Windows, if the data is larger than the buffer specified, the buffer
-    /// is filled with the first part of the data, and peek returns the error
-    /// `WSAEMSGSIZE(10040)`. The excess data is lost.
-    /// Make sure to always use a sufficiently large buffer to hold the
-    /// maximum UDP packet size, which can be up to 65536 bytes in size.
+    /// Windows 上，如果 datagram 大于提供的缓冲区，缓冲区会被填入数据前缀，peek 返回
+    /// `WSAEMSGSIZE(10040)`，多余数据会丢失。应使用足够大的缓冲区容纳最大 UDP 包，最大可达
+    /// 65536 字节。
     ///
-    /// MacOS will return an error if you pass a zero-sized buffer.
+    /// macOS 上，传入零长度缓冲区会返回错误。
     ///
-    /// If you're merely interested in learning the sender of the data at the head of the queue,
-    /// try [`poll_peek_sender`].
+    /// 如果只关心队首数据的发送者，请使用 [`poll_peek_sender`]。
     ///
-    /// Note that the socket address **cannot** be implicitly trusted, because it is relatively
-    /// trivial to send a UDP datagram with a spoofed origin in a [packet injection attack].
-    /// Because UDP is stateless and does not validate the origin of a packet,
-    /// the attacker does not need to be able to intercept traffic in order to interfere.
-    /// It is important to be aware of this when designing your application-level protocol.
+    /// UDP datagram 的来源地址**不能**被隐式信任，因为在 [packet injection attack] 中伪造来源地址
+    /// 相对容易。UDP 是无状态协议，不验证包来源；攻击者不需要拦截流量也可能干扰协议。
     ///
-    /// # Return value
+    /// # 返回值
     ///
-    /// The function returns:
+    /// 本函数返回：
     ///
-    /// * `Poll::Pending` if the socket is not ready to read
-    /// * `Poll::Ready(Ok(()))` reads data into `ReadBuf` if the socket is ready
-    /// * `Poll::Ready(Err(e))` if an error is encountered.
+    /// * socket 当前不可读时返回 `Poll::Pending`。
+    /// * socket 可读且已把数据写入 `ReadBuf` 时返回 `Poll::Ready(Ok(()))`。
+    /// * 遇到错误时返回 `Poll::Ready(Err(e))`。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This function may encounter any standard I/O error except `WouldBlock`.
+    /// 本函数可能遇到除 `WouldBlock` 之外的任何标准 I/O 错误。
     ///
     /// [`poll_peek_sender`]: method@Self::poll_peek_sender
     /// [packet injection attack]: https://en.wikipedia.org/wiki/Packet_injection
     pub fn poll_peek(&self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         #[allow(clippy::blocks_in_conditions)]
         let n = ready!(self.io.registration().poll_read_io(cx, || {
-            // Safety: will not read the maybe uninitialized bytes.
+            // 安全性：这里把 `ReadBuf` 的未初始化尾部交给 `peek` 写入；在系统调用成功前不会读取。
             let b = unsafe {
                 &mut *(buf.unfilled_mut() as *mut [std::mem::MaybeUninit<u8>] as *mut [u8])
             };
@@ -1623,7 +1492,7 @@ impl UdpSocket {
             self.io.peek(b)
         }))?;
 
-        // Safety: We trust `peek` to have filled up `n` bytes in the buffer.
+        // 安全性：`peek` 成功返回的 `n` 表示内核已经初始化了前 `n` 个字节。
         unsafe {
             buf.assume_init(n);
         }
@@ -1631,30 +1500,25 @@ impl UdpSocket {
         Poll::Ready(Ok(()))
     }
 
-    /// Tries to receive data on the connected address without removing it from the input queue.
-    /// On success, returns the number of bytes read.
+    /// 尝试从已连接地址窥视数据，但不从输入队列移除。
     ///
-    /// When there is no pending data, `Err(io::ErrorKind::WouldBlock)` is
-    /// returned. This function is usually paired with `readable()`.
+    /// 成功时返回读取的字节数。
     ///
-    /// # Notes
+    /// 没有待接收数据时返回 `Err(io::ErrorKind::WouldBlock)`。本函数通常与 `readable()`
+    /// 搭配使用。
     ///
-    /// On Windows, if the data is larger than the buffer specified, the buffer
-    /// is filled with the first part of the data, and peek returns the error
-    /// `WSAEMSGSIZE(10040)`. The excess data is lost.
-    /// Make sure to always use a sufficiently large buffer to hold the
-    /// maximum UDP packet size, which can be up to 65536 bytes in size.
+    /// # 注意
     ///
-    /// MacOS will return an error if you pass a zero-sized buffer.
+    /// Windows 上，如果 datagram 大于提供的缓冲区，缓冲区会被填入数据前缀，peek 返回
+    /// `WSAEMSGSIZE(10040)`，多余数据会丢失。应使用足够大的缓冲区容纳最大 UDP 包，最大可达
+    /// 65536 字节。
     ///
-    /// If you're merely interested in learning the sender of the data at the head of the queue,
-    /// try [`try_peek_sender`].
+    /// macOS 上，传入零长度缓冲区会返回错误。
     ///
-    /// Note that the socket address **cannot** be implicitly trusted, because it is relatively
-    /// trivial to send a UDP datagram with a spoofed origin in a [packet injection attack].
-    /// Because UDP is stateless and does not validate the origin of a packet,
-    /// the attacker does not need to be able to intercept traffic in order to interfere.
-    /// It is important to be aware of this when designing your application-level protocol.
+    /// 如果只关心队首数据的发送者，请使用 [`try_peek_sender`]。
+    ///
+    /// UDP datagram 的来源地址**不能**被隐式信任，因为在 [packet injection attack] 中伪造来源地址
+    /// 相对容易。UDP 是无状态协议，不验证包来源；攻击者不需要拦截流量也可能干扰协议。
     ///
     /// [`try_peek_sender`]: method@Self::try_peek_sender
     /// [packet injection attack]: https://en.wikipedia.org/wiki/Packet_injection
@@ -1664,30 +1528,24 @@ impl UdpSocket {
             .try_io(Interest::READABLE, || self.io.peek(buf))
     }
 
-    /// Receives data from the socket, without removing it from the input queue.
-    /// On success, returns the number of bytes read and the address from whence
-    /// the data came.
+    /// 从 socket 窥视数据，但不从输入队列移除。
     ///
-    /// # Notes
+    /// 成功时返回读取字节数和来源地址。
     ///
-    /// On Windows, if the data is larger than the buffer specified, the buffer
-    /// is filled with the first part of the data, and `peek_from` returns the error
-    /// `WSAEMSGSIZE(10040)`. The excess data is lost.
-    /// Make sure to always use a sufficiently large buffer to hold the
-    /// maximum UDP packet size, which can be up to 65536 bytes in size.
+    /// # 注意
     ///
-    /// MacOS will return an error if you pass a zero-sized buffer.
+    /// Windows 上，如果 datagram 大于提供的缓冲区，缓冲区会被填入数据前缀，`peek_from`
+    /// 返回 `WSAEMSGSIZE(10040)`，多余数据会丢失。应使用足够大的缓冲区容纳最大 UDP 包，
+    /// 最大可达 65536 字节。
     ///
-    /// If you're merely interested in learning the sender of the data at the head of the queue,
-    /// try [`peek_sender`].
+    /// macOS 上，传入零长度缓冲区会返回错误。
     ///
-    /// Note that the socket address **cannot** be implicitly trusted, because it is relatively
-    /// trivial to send a UDP datagram with a spoofed origin in a [packet injection attack].
-    /// Because UDP is stateless and does not validate the origin of a packet,
-    /// the attacker does not need to be able to intercept traffic in order to interfere.
-    /// It is important to be aware of this when designing your application-level protocol.
+    /// 如果只关心队首数据的发送者，请使用 [`peek_sender`]。
     ///
-    /// # Examples
+    /// UDP datagram 的来源地址**不能**被隐式信任，因为在 [packet injection attack] 中伪造来源地址
+    /// 相对容易。UDP 是无状态协议，不验证包来源；攻击者不需要拦截流量也可能干扰协议。
+    ///
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UdpSocket;
@@ -1717,43 +1575,37 @@ impl UdpSocket {
             .await
     }
 
-    /// Receives data from the socket, without removing it from the input queue.
-    /// On success, returns the sending address of the datagram.
+    /// 从 socket 窥视数据，但不从输入队列移除。
     ///
-    /// # Notes
+    /// 成功时返回 datagram 的发送地址。
     ///
-    /// Note that on multiple calls to a `poll_*` method in the `recv` direction, only the
-    /// `Waker` from the `Context` passed to the most recent call will be scheduled to
-    /// receive a wakeup
+    /// # 注意
     ///
-    /// On Windows, if the data is larger than the buffer specified, the buffer
-    /// is filled with the first part of the data, and peek returns the error
-    /// `WSAEMSGSIZE(10040)`. The excess data is lost.
-    /// Make sure to always use a sufficiently large buffer to hold the
-    /// maximum UDP packet size, which can be up to 65536 bytes in size.
+    /// 多次调用接收方向的 `poll_*` 方法时，只有最近一次调用传入的 `Context` 中的 `Waker`
+    /// 会被安排唤醒。
     ///
-    /// MacOS will return an error if you pass a zero-sized buffer.
+    /// Windows 上，如果 datagram 大于提供的缓冲区，缓冲区会被填入数据前缀，peek 返回
+    /// `WSAEMSGSIZE(10040)`，多余数据会丢失。应使用足够大的缓冲区容纳最大 UDP 包，最大可达
+    /// 65536 字节。
     ///
-    /// If you're merely interested in learning the sender of the data at the head of the queue,
-    /// try [`poll_peek_sender`].
+    /// macOS 上，传入零长度缓冲区会返回错误。
     ///
-    /// Note that the socket address **cannot** be implicitly trusted, because it is relatively
-    /// trivial to send a UDP datagram with a spoofed origin in a [packet injection attack].
-    /// Because UDP is stateless and does not validate the origin of a packet,
-    /// the attacker does not need to be able to intercept traffic in order to interfere.
-    /// It is important to be aware of this when designing your application-level protocol.
+    /// 如果只关心队首数据的发送者，请使用 [`poll_peek_sender`]。
     ///
-    /// # Return value
+    /// UDP datagram 的来源地址**不能**被隐式信任，因为在 [packet injection attack] 中伪造来源地址
+    /// 相对容易。UDP 是无状态协议，不验证包来源；攻击者不需要拦截流量也可能干扰协议。
     ///
-    /// The function returns:
+    /// # 返回值
     ///
-    /// * `Poll::Pending` if the socket is not ready to read
-    /// * `Poll::Ready(Ok(addr))` reads data from `addr` into `ReadBuf` if the socket is ready
-    /// * `Poll::Ready(Err(e))` if an error is encountered.
+    /// 本函数返回：
     ///
-    /// # Errors
+    /// * socket 当前不可读时返回 `Poll::Pending`。
+    /// * socket 可读且已把来自 `addr` 的数据写入 `ReadBuf` 时返回 `Poll::Ready(Ok(addr))`。
+    /// * 遇到错误时返回 `Poll::Ready(Err(e))`。
     ///
-    /// This function may encounter any standard I/O error except `WouldBlock`.
+    /// # 错误
+    ///
+    /// 本函数可能遇到除 `WouldBlock` 之外的任何标准 I/O 错误。
     ///
     /// [`poll_peek_sender`]: method@Self::poll_peek_sender
     /// [packet injection attack]: https://en.wikipedia.org/wiki/Packet_injection
@@ -1764,7 +1616,7 @@ impl UdpSocket {
     ) -> Poll<io::Result<SocketAddr>> {
         #[allow(clippy::blocks_in_conditions)]
         let (n, addr) = ready!(self.io.registration().poll_read_io(cx, || {
-            // Safety: will not read the maybe uninitialized bytes.
+            // 安全性：这里把 `ReadBuf` 的未初始化尾部交给 `peek_from` 写入；在系统调用成功前不会读取。
             let b = unsafe {
                 &mut *(buf.unfilled_mut() as *mut [std::mem::MaybeUninit<u8>] as *mut [u8])
             };
@@ -1772,7 +1624,7 @@ impl UdpSocket {
             self.io.peek_from(b)
         }))?;
 
-        // Safety: We trust `recv` to have filled up `n` bytes in the buffer.
+        // 安全性：`peek_from` 成功返回的 `n` 表示内核已经初始化了前 `n` 个字节。
         unsafe {
             buf.assume_init(n);
         }
@@ -1780,31 +1632,25 @@ impl UdpSocket {
         Poll::Ready(Ok(addr))
     }
 
-    /// Tries to receive data on the socket without removing it from the input queue.
-    /// On success, returns the number of bytes read and the sending address of the
-    /// datagram.
+    /// 尝试从 socket 窥视数据，但不从输入队列移除。
     ///
-    /// When there is no pending data, `Err(io::ErrorKind::WouldBlock)` is
-    /// returned. This function is usually paired with `readable()`.
+    /// 成功时返回读取字节数和 datagram 的发送地址。
     ///
-    /// # Notes
+    /// 没有待接收数据时返回 `Err(io::ErrorKind::WouldBlock)`。本函数通常与 `readable()`
+    /// 搭配使用。
     ///
-    /// On Windows, if the data is larger than the buffer specified, the buffer
-    /// is filled with the first part of the data, and peek returns the error
-    /// `WSAEMSGSIZE(10040)`. The excess data is lost.
-    /// Make sure to always use a sufficiently large buffer to hold the
-    /// maximum UDP packet size, which can be up to 65536 bytes in size.
+    /// # 注意
     ///
-    /// MacOS will return an error if you pass a zero-sized buffer.
+    /// Windows 上，如果 datagram 大于提供的缓冲区，缓冲区会被填入数据前缀，peek 返回
+    /// `WSAEMSGSIZE(10040)`，多余数据会丢失。应使用足够大的缓冲区容纳最大 UDP 包，最大可达
+    /// 65536 字节。
     ///
-    /// If you're merely interested in learning the sender of the data at the head of the queue,
-    /// try [`try_peek_sender`].
+    /// macOS 上，传入零长度缓冲区会返回错误。
     ///
-    /// Note that the socket address **cannot** be implicitly trusted, because it is relatively
-    /// trivial to send a UDP datagram with a spoofed origin in a [packet injection attack].
-    /// Because UDP is stateless and does not validate the origin of a packet,
-    /// the attacker does not need to be able to intercept traffic in order to interfere.
-    /// It is important to be aware of this when designing your application-level protocol.
+    /// 如果只关心队首数据的发送者，请使用 [`try_peek_sender`]。
+    ///
+    /// UDP datagram 的来源地址**不能**被隐式信任，因为在 [packet injection attack] 中伪造来源地址
+    /// 相对容易。UDP 是无状态协议，不验证包来源；攻击者不需要拦截流量也可能干扰协议。
     ///
     /// [`try_peek_sender`]: method@Self::try_peek_sender
     /// [packet injection attack]: https://en.wikipedia.org/wiki/Packet_injection
@@ -1814,16 +1660,13 @@ impl UdpSocket {
             .try_io(Interest::READABLE, || self.io.peek_from(buf))
     }
 
-    /// Retrieve the sender of the data at the head of the input queue, waiting if empty.
+    /// 获取输入队列头部 datagram 的发送者；如果队列为空则等待。
     ///
-    /// This is equivalent to calling [`peek_from`] with a zero-sized buffer,
-    /// but suppresses the `WSAEMSGSIZE` error on Windows and the "invalid argument" error on macOS.
+    /// 这等价于用零长度缓冲区调用 [`peek_from`]，但会屏蔽 Windows 上的 `WSAEMSGSIZE`
+    /// 和 macOS 上的 "invalid argument" 错误。
     ///
-    /// Note that the socket address **cannot** be implicitly trusted, because it is relatively
-    /// trivial to send a UDP datagram with a spoofed origin in a [packet injection attack].
-    /// Because UDP is stateless and does not validate the origin of a packet,
-    /// the attacker does not need to be able to intercept traffic in order to interfere.
-    /// It is important to be aware of this when designing your application-level protocol.
+    /// UDP datagram 的来源地址**不能**被隐式信任，因为在 [packet injection attack] 中伪造来源地址
+    /// 相对容易。UDP 是无状态协议，不验证包来源；攻击者不需要拦截流量也可能干扰协议。
     ///
     /// [`peek_from`]: method@Self::peek_from
     /// [packet injection attack]: https://en.wikipedia.org/wiki/Packet_injection
@@ -1836,23 +1679,18 @@ impl UdpSocket {
             .await
     }
 
-    /// Retrieve the sender of the data at the head of the input queue,
-    /// scheduling a wakeup if empty.
+    /// 获取输入队列头部 datagram 的发送者；如果队列为空则注册唤醒。
     ///
-    /// This is equivalent to calling [`poll_peek_from`] with a zero-sized buffer,
-    /// but suppresses the `WSAEMSGSIZE` error on Windows and the "invalid argument" error on macOS.
+    /// 这等价于用零长度缓冲区调用 [`poll_peek_from`]，但会屏蔽 Windows 上的 `WSAEMSGSIZE`
+    /// 和 macOS 上的 "invalid argument" 错误。
     ///
-    /// # Notes
+    /// # 注意
     ///
-    /// Note that on multiple calls to a `poll_*` method in the `recv` direction, only the
-    /// `Waker` from the `Context` passed to the most recent call will be scheduled to
-    /// receive a wakeup.
+    /// 多次调用接收方向的 `poll_*` 方法时，只有最近一次调用传入的 `Context` 中的 `Waker`
+    /// 会被安排唤醒。
     ///
-    /// Note that the socket address **cannot** be implicitly trusted, because it is relatively
-    /// trivial to send a UDP datagram with a spoofed origin in a [packet injection attack].
-    /// Because UDP is stateless and does not validate the origin of a packet,
-    /// the attacker does not need to be able to intercept traffic in order to interfere.
-    /// It is important to be aware of this when designing your application-level protocol.
+    /// UDP datagram 的来源地址**不能**被隐式信任，因为在 [packet injection attack] 中伪造来源地址
+    /// 相对容易。UDP 是无状态协议，不验证包来源；攻击者不需要拦截流量也可能干扰协议。
     ///
     /// [`poll_peek_from`]: method@Self::poll_peek_from
     /// [packet injection attack]: https://en.wikipedia.org/wiki/Packet_injection
@@ -1862,16 +1700,13 @@ impl UdpSocket {
             .poll_read_io(cx, || self.peek_sender_inner())
     }
 
-    /// Try to retrieve the sender of the data at the head of the input queue.
+    /// 尝试获取输入队列头部 datagram 的发送者。
     ///
-    /// When there is no pending data, `Err(io::ErrorKind::WouldBlock)` is
-    /// returned. This function is usually paired with `readable()`.
+    /// 没有待接收数据时返回 `Err(io::ErrorKind::WouldBlock)`。本函数通常与 `readable()`
+    /// 搭配使用。
     ///
-    /// Note that the socket address **cannot** be implicitly trusted, because it is relatively
-    /// trivial to send a UDP datagram with a spoofed origin in a [packet injection attack].
-    /// Because UDP is stateless and does not validate the origin of a packet,
-    /// the attacker does not need to be able to intercept traffic in order to interfere.
-    /// It is important to be aware of this when designing your application-level protocol.
+    /// UDP datagram 的来源地址**不能**被隐式信任，因为在 [packet injection attack] 中伪造来源地址
+    /// 相对容易。UDP 是无状态协议，不验证包来源；攻击者不需要拦截流量也可能干扰协议。
     ///
     /// [packet injection attack]: https://en.wikipedia.org/wiki/Packet_injection
     pub fn try_peek_sender(&self) -> io::Result<SocketAddr> {
@@ -1885,96 +1720,93 @@ impl UdpSocket {
         self.io.try_io(|| {
             self.as_socket()
                 .peek_sender()?
-                // May be `None` if the platform doesn't populate the sender for some reason.
-                // In testing, that only occurred on macOS if you pass a zero-sized buffer,
-                // but the implementation of `Socket::peek_sender()` covers that.
+                // 某些平台可能不会填充发送者地址，此时这里会得到 `None`。测试中只在 macOS
+                // 零长度缓冲区路径遇到过，但 `Socket::peek_sender()` 已覆盖该差异。
                 .as_socket()
                 .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "sender not available"))
         })
     }
 
-    /// Gets the value of the `SO_BROADCAST` option for this socket.
+    /// 读取该 socket 的 `SO_BROADCAST` 选项值。
     ///
-    /// For more information about this option, see [`set_broadcast`].
+    /// 关于广播发送语义，参见 [`set_broadcast`]。
     ///
     /// [`set_broadcast`]: method@Self::set_broadcast
     pub fn broadcast(&self) -> io::Result<bool> {
         self.io.broadcast()
     }
 
-    /// Sets the value of the `SO_BROADCAST` option for this socket.
+    /// 设置该 socket 的 `SO_BROADCAST` 选项。
     ///
-    /// When enabled, this socket is allowed to send packets to a broadcast
-    /// address.
+    /// 启用后，该 socket 可以向广播地址发送包。是否允许具体广播地址以及权限要求由操作系统决定。
     pub fn set_broadcast(&self, on: bool) -> io::Result<()> {
         self.io.set_broadcast(on)
     }
 
-    /// Gets the value of the `IP_MULTICAST_LOOP` option for this socket.
+    /// 读取该 socket 的 `IP_MULTICAST_LOOP` 选项值。
     ///
-    /// For more information about this option, see [`set_multicast_loop_v4`].
+    /// 关于 IPv4 多播回环语义，参见 [`set_multicast_loop_v4`]。
     ///
     /// [`set_multicast_loop_v4`]: method@Self::set_multicast_loop_v4
     pub fn multicast_loop_v4(&self) -> io::Result<bool> {
         self.io.multicast_loop_v4()
     }
 
-    /// Sets the value of the `IP_MULTICAST_LOOP` option for this socket.
+    /// 设置该 socket 的 `IP_MULTICAST_LOOP` 选项。
     ///
-    /// If enabled, multicast packets will be looped back to the local socket.
+    /// 启用后，本 socket 发出的 IPv4 多播包可以回环到本地 socket。
     ///
-    /// # Note
+    /// # 注意
     ///
-    /// This may not have any effect on IPv6 sockets.
+    /// 该设置通常不会影响 IPv6 socket。
     pub fn set_multicast_loop_v4(&self, on: bool) -> io::Result<()> {
         self.io.set_multicast_loop_v4(on)
     }
 
-    /// Gets the value of the `IP_MULTICAST_TTL` option for this socket.
+    /// 读取该 socket 的 `IP_MULTICAST_TTL` 选项值。
     ///
-    /// For more information about this option, see [`set_multicast_ttl_v4`].
+    /// 关于 IPv4 多播 TTL 语义，参见 [`set_multicast_ttl_v4`]。
     ///
     /// [`set_multicast_ttl_v4`]: method@Self::set_multicast_ttl_v4
     pub fn multicast_ttl_v4(&self) -> io::Result<u32> {
         self.io.multicast_ttl_v4()
     }
 
-    /// Sets the value of the `IP_MULTICAST_TTL` option for this socket.
+    /// 设置该 socket 的 `IP_MULTICAST_TTL` 选项。
     ///
-    /// Indicates the time-to-live value of outgoing multicast packets for
-    /// this socket. The default value is 1 which means that multicast packets
-    /// don't leave the local network unless explicitly requested.
+    /// 该值指定本 socket 发出的 IPv4 多播包的 time-to-live。默认值通常为 1，表示除非显式提高
+    /// TTL，否则多播包不会离开本地网络。
     ///
-    /// # Note
+    /// # 注意
     ///
-    /// This may not have any effect on IPv6 sockets.
+    /// 该设置通常不会影响 IPv6 socket。
     pub fn set_multicast_ttl_v4(&self, ttl: u32) -> io::Result<()> {
         self.io.set_multicast_ttl_v4(ttl)
     }
 
-    /// Gets the value of the `IPV6_MULTICAST_LOOP` option for this socket.
+    /// 读取该 socket 的 `IPV6_MULTICAST_LOOP` 选项值。
     ///
-    /// For more information about this option, see [`set_multicast_loop_v6`].
+    /// 关于 IPv6 多播回环语义，参见 [`set_multicast_loop_v6`]。
     ///
     /// [`set_multicast_loop_v6`]: method@Self::set_multicast_loop_v6
     pub fn multicast_loop_v6(&self) -> io::Result<bool> {
         self.io.multicast_loop_v6()
     }
 
-    /// Sets the value of the `IPV6_MULTICAST_LOOP` option for this socket.
+    /// 设置该 socket 的 `IPV6_MULTICAST_LOOP` 选项。
     ///
-    /// Controls whether this socket sees the multicast packets it sends itself.
+    /// 控制该 socket 是否能看到自己发送的 IPv6 多播包。
     ///
-    /// # Note
+    /// # 注意
     ///
-    /// This may not have any effect on IPv4 sockets.
+    /// 该设置通常不会影响 IPv4 socket。
     pub fn set_multicast_loop_v6(&self, on: bool) -> io::Result<()> {
         self.io.set_multicast_loop_v6(on)
     }
 
-    /// Gets the value of the `IPV6_TCLASS` option for this socket.
+    /// 读取该 socket 的 `IPV6_TCLASS` 选项值。
     ///
-    /// For more information about this option, see [`set_tclass_v6`].
+    /// 关于写入该选项时的流量类别语义，参见 [`set_tclass_v6`]。
     ///
     /// [`set_tclass_v6`]: Self::set_tclass_v6
     // https://docs.rs/socket2/0.6.1/src/socket2/sys/unix.rs.html#2541
@@ -2007,14 +1839,14 @@ impl UdpSocket {
         self.as_socket().tclass_v6()
     }
 
-    /// Sets the value for the `IPV6_TCLASS` option on this socket.
+    /// 设置该 socket 的 `IPV6_TCLASS` 选项。
     ///
-    /// Specifies the traffic class field that is used in every packet
-    /// sent from this socket.
+    /// 该值指定从该 socket 发出的 IPv6 包的 traffic class 字段。操作系统可能根据权限、
+    /// 路由策略或网络接口能力忽略或调整这个值。
     ///
-    /// # Note
+    /// # 注意
     ///
-    /// This may not have any effect on IPv4 sockets.
+    /// 该设置通常不会影响 IPv4 socket。
     // https://docs.rs/socket2/0.6.1/src/socket2/sys/unix.rs.html#2566
     #[cfg(any(
         target_os = "android",
@@ -2045,13 +1877,13 @@ impl UdpSocket {
         self.as_socket().set_tclass_v6(tclass)
     }
 
-    /// Gets the value of the `IP_TTL` option for this socket.
+    /// 读取该 socket 的 `IP_TTL` 选项值。
     ///
-    /// For more information about this option, see [`set_ttl`].
+    /// 关于写入该选项时的 TTL 语义，参见 [`set_ttl`]。
     ///
     /// [`set_ttl`]: method@Self::set_ttl
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UdpSocket;
@@ -2068,12 +1900,12 @@ impl UdpSocket {
         self.io.ttl()
     }
 
-    /// Sets the value for the `IP_TTL` option on this socket.
+    /// 设置该 socket 的 `IP_TTL` 选项。
     ///
-    /// This value sets the time-to-live field that is used in every packet sent
-    /// from this socket.
+    /// 该值会设置从该 socket 发出的每个 IP 包使用的 time-to-live 字段。操作系统可能根据权限、
+    /// 路由策略或协议族对该值做额外约束。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::UdpSocket;
@@ -2090,9 +1922,9 @@ impl UdpSocket {
         self.io.set_ttl(ttl)
     }
 
-    /// Gets the value of the `IP_TOS` option for this socket.
+    /// 读取该 socket 的 `IP_TOS` 选项值。
     ///
-    /// For more information about this option, see [`set_tos_v4`].
+    /// 关于写入该选项时的 IPv4 服务类型语义，参见 [`set_tos_v4`]。
     ///
     /// [`set_tos_v4`]: Self::set_tos_v4
     // https://docs.rs/socket2/0.6.1/src/socket2/socket.rs.html#1585
@@ -2119,7 +1951,7 @@ impl UdpSocket {
         self.as_socket().tos_v4()
     }
 
-    /// Deprecated. Use [`tos_v4()`] instead.
+    /// 已弃用，请改用 [`tos_v4()`]。
     ///
     /// [`tos_v4()`]: Self::tos_v4
     #[deprecated(
@@ -2149,16 +1981,16 @@ impl UdpSocket {
         self.tos_v4()
     }
 
-    /// Sets the value for the `IP_TOS` option on this socket.
+    /// 设置该 socket 的 `IP_TOS` 选项。
     ///
-    /// This value sets the type-of-service field that is used in every packet
-    /// sent from this socket.
+    /// 该值指定从该 socket 发出的 IPv4 包的 type-of-service 字段。操作系统可能根据权限、
+    /// QoS 策略或网络接口能力忽略或调整这个值。
     ///
-    /// # Note
+    /// # 注意
     ///
-    /// - This may not have any effect on IPv6 sockets.
-    /// - On Windows, `IP_TOS` is only supported on [Windows 8+ or
-    ///   Windows Server 2012+.](https://docs.microsoft.com/en-us/windows/win32/winsock/ipproto-ip-socket-options)
+    /// - 该设置通常不会影响 IPv6 socket。
+    /// - Windows 上 `IP_TOS` 只在 [Windows 8+ 或 Windows Server 2012+](https://docs.microsoft.com/en-us/windows/win32/winsock/ipproto-ip-socket-options)
+    ///   支持。
     // https://docs.rs/socket2/0.6.1/src/socket2/socket.rs.html#1566
     #[cfg(not(any(
         target_os = "fuchsia",
@@ -2183,7 +2015,7 @@ impl UdpSocket {
         self.as_socket().set_tos_v4(tos)
     }
 
-    /// Deprecated. Use [`set_tos_v4()`] instead.
+    /// 已弃用，请改用 [`set_tos_v4()`]。
     ///
     /// [`set_tos_v4()`]: Self::set_tos_v4
     #[deprecated(
@@ -2213,9 +2045,9 @@ impl UdpSocket {
         self.set_tos_v4(tos)
     }
 
-    /// Gets the value for the `SO_BINDTODEVICE` option on this socket
+    /// 读取该 socket 的 `SO_BINDTODEVICE` 选项值。
     ///
-    /// This value gets the socket-bound device's interface name.
+    /// 返回值是 socket 当前绑定的网络接口名称。`None` 表示没有绑定到特定设备。
     #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux",))]
     #[cfg_attr(
         docsrs,
@@ -2225,13 +2057,13 @@ impl UdpSocket {
         self.as_socket().device()
     }
 
-    /// Sets the value for the `SO_BINDTODEVICE` option on this socket
+    /// 设置该 socket 的 `SO_BINDTODEVICE` 选项。
     ///
-    /// If a socket is bound to an interface, only packets received from that
-    /// particular interface are processed by the socket. Note that this only
-    /// works for some socket types, particularly `AF_INET` sockets.
+    /// socket 绑定到接口后，只处理从该接口收到的包，并且发包路径也会受平台路由策略影响。
+    /// 该选项只对部分 socket 类型有效，尤其是 `AF_INET` socket；权限要求和接口名称格式由
+    /// 目标平台决定。
     ///
-    /// If `interface` is `None` or an empty string it removes the binding.
+    /// 如果 `interface` 为 `None` 或空字符串，则移除已有设备绑定。
     #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
     #[cfg_attr(
         docsrs,
@@ -2241,55 +2073,52 @@ impl UdpSocket {
         self.as_socket().bind_device(interface)
     }
 
-    /// Executes an operation of the `IP_ADD_MEMBERSHIP` type.
+    /// 执行 `IP_ADD_MEMBERSHIP` 操作。
     ///
-    /// This function specifies a new multicast group for this socket to join.
-    /// The address must be a valid multicast address, and `interface` is the
-    /// address of the local interface with which the system should join the
-    /// multicast group. If it's equal to `INADDR_ANY` then an appropriate
-    /// interface is chosen by the system.
+    /// 本函数指定该 socket 要加入的 IPv4 多播组。`multiaddr` 必须是有效的多播地址，
+    /// `interface` 是系统用于加入该多播组的本地接口地址。如果它等于 `INADDR_ANY`，
+    /// 系统会选择合适的接口。
     pub fn join_multicast_v4(&self, multiaddr: Ipv4Addr, interface: Ipv4Addr) -> io::Result<()> {
         self.io.join_multicast_v4(&multiaddr, &interface)
     }
 
-    /// Executes an operation of the `IPV6_ADD_MEMBERSHIP` type.
+    /// 执行 `IPV6_ADD_MEMBERSHIP` 操作。
     ///
-    /// This function specifies a new multicast group for this socket to join.
-    /// The address must be a valid multicast address, and `interface` is the
-    /// index of the interface to join/leave (or 0 to indicate any interface).
+    /// 本函数指定该 socket 要加入的 IPv6 多播组。`multiaddr` 必须是有效的多播地址，
+    /// `interface` 是要加入/离开的接口索引；传入 0 表示任意接口。
     pub fn join_multicast_v6(&self, multiaddr: &Ipv6Addr, interface: u32) -> io::Result<()> {
         self.io.join_multicast_v6(multiaddr, interface)
     }
 
-    /// Executes an operation of the `IP_DROP_MEMBERSHIP` type.
+    /// 执行 `IP_DROP_MEMBERSHIP` 操作。
     ///
-    /// For more information about this option, see [`join_multicast_v4`].
+    /// 关于该选项的更多信息，参见 [`join_multicast_v4`]。
     ///
     /// [`join_multicast_v4`]: method@Self::join_multicast_v4
     pub fn leave_multicast_v4(&self, multiaddr: Ipv4Addr, interface: Ipv4Addr) -> io::Result<()> {
         self.io.leave_multicast_v4(&multiaddr, &interface)
     }
 
-    /// Executes an operation of the `IPV6_DROP_MEMBERSHIP` type.
+    /// 执行 `IPV6_DROP_MEMBERSHIP` 操作。
     ///
-    /// For more information about this option, see [`join_multicast_v6`].
+    /// 关于该选项的更多信息，参见 [`join_multicast_v6`]。
     ///
     /// [`join_multicast_v6`]: method@Self::join_multicast_v6
     pub fn leave_multicast_v6(&self, multiaddr: &Ipv6Addr, interface: u32) -> io::Result<()> {
         self.io.leave_multicast_v6(multiaddr, interface)
     }
 
-    /// Returns the value of the `SO_ERROR` option.
+    /// 返回 `SO_ERROR` 选项的值。
     ///
-    /// # Examples
+    /// # 示例
     /// ```
     /// use tokio::net::UdpSocket;
     /// use std::io;
     ///
     /// #[tokio::main]
     /// async fn main() -> io::Result<()> {
-    /// #   if cfg!(miri) { return Ok(()); } // No `socket` in miri.
-    ///     // Create a socket
+    /// #   if cfg!(miri) { return Ok(()); } // Miri 不支持 `socket`。
+    ///     // 创建 socket
     ///     let socket = UdpSocket::bind("0.0.0.0:8080").await?;
     ///
     ///     if let Ok(Some(err)) = socket.take_error() {
@@ -2307,10 +2136,9 @@ impl UdpSocket {
 impl TryFrom<std::net::UdpSocket> for UdpSocket {
     type Error = io::Error;
 
-    /// Consumes stream, returning the tokio I/O object.
+    /// 消耗标准库 UDP socket，返回 Tokio I/O 对象。
     ///
-    /// This is equivalent to
-    /// [`UdpSocket::from_std(stream)`](UdpSocket::from_std).
+    /// 这等价于 [`UdpSocket::from_std(stream)`](UdpSocket::from_std)。
     fn try_from(stream: std::net::UdpSocket) -> Result<Self, Self::Error> {
         Self::from_std(stream)
     }

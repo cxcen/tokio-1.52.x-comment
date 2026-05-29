@@ -5,12 +5,12 @@ use crate::sync::watch;
 use std::io;
 use std::process::ExitStatus;
 
-/// An interface for waiting on a process to exit.
+/// 用于非阻塞等待进程退出的内部接口。
 pub(crate) trait Wait {
-    /// Get the identifier for this process or diagnostics.
+    /// 获取进程标识符，用于 pidfd 打开或诊断。
     #[allow(dead_code)]
     fn id(&self) -> u32;
-    /// Try waiting for a process to exit in a non-blocking manner.
+    /// 以非阻塞方式尝试等待进程退出。
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>>;
 }
 
@@ -24,9 +24,9 @@ impl<T: Wait> Wait for &mut T {
     }
 }
 
-/// An interface for queueing up an orphaned process so that it can be reaped.
+/// 用于暂存孤儿进程、等待后续 reap 的内部队列接口。
 pub(crate) trait OrphanQueue<T> {
-    /// Adds an orphan to the queue.
+    /// 将孤儿进程加入队列。
     fn push_orphan(&self, orphan: T);
 }
 
@@ -36,7 +36,10 @@ impl<T, O: OrphanQueue<T>> OrphanQueue<T> for &O {
     }
 }
 
-/// An implementation of `OrphanQueue`.
+/// `OrphanQueue` 的默认实现。
+///
+/// 该结构维护两个互相配合的锁：`queue` 保存尚未成功 reap 的子进程，`sigchild` 延迟保存 SIGCHLD
+/// 监听器。只有队列非空时才初始化 SIGCHLD 监听，避免没有孤儿进程时占用 signal driver 资源。
 #[derive(Debug)]
 pub(crate) struct OrphanQueueImpl<T> {
     sigchild: Mutex<Option<watch::Receiver<()>>>,
@@ -74,14 +77,12 @@ impl<T> OrphanQueueImpl<T> {
         self.queue.lock().push(orphan);
     }
 
-    /// Attempts to reap every process in the queue, ignoring any errors and
-    /// enqueueing any orphans which have not yet exited.
+    /// 尝试 reap 队列中的每个进程，忽略错误，并保留尚未退出的孤儿进程。
     pub(crate) fn reap_orphans(&self, handle: &SignalHandle)
     where
         T: Wait,
     {
-        // If someone else is holding the lock, they will be responsible for draining
-        // the queue as necessary, so we can safely bail if that happens
+        // 如果其它线程已经持有 signal 锁，它会负责在必要时 drain 队列；当前调用可以直接退出。
         if let Some(mut sigchild_guard) = self.sigchild.try_lock() {
             match &mut *sigchild_guard {
                 Some(sigchild) => {
@@ -92,13 +93,10 @@ impl<T> OrphanQueueImpl<T> {
                 None => {
                     let queue = self.queue.lock();
 
-                    // Be lazy and only initialize the SIGCHLD listener if there
-                    // are any orphaned processes in the queue.
+                    // 惰性初始化 SIGCHLD 监听器：只有存在孤儿进程时才需要监听后续 child 事件。
                     if !queue.is_empty() {
-                        // An errors shouldn't really happen here, but if it does it
-                        // means that the signal driver isn't running, in
-                        // which case there isn't anything we can
-                        // register/initialize here, so we can try again later
+                        // 这里通常不应失败；如果失败，说明 signal driver 不可用。此时无法注册监听，
+                        // 保留队列内容，等待后续 runtime/signal handle 可用时再次尝试。
                         if let Ok(sigchild) = signal_with_handle(SignalKind::child(), handle) {
                             *sigchild_guard = Some(sigchild);
                             drain_orphan_queue(queue);
@@ -118,9 +116,8 @@ where
         match queue[i].try_wait() {
             Ok(None) => {}
             Ok(Some(_)) | Err(_) => {
-                // The stdlib handles interruption errors (EINTR) when polling a child process.
-                // All other errors represent invalid inputs or pids that have already been
-                // reaped, so we can drop the orphan in case an error is raised.
+                // 标准库在轮询子进程时会处理中断错误 (EINTR)。其它错误表示输入无效或 pid 已被 reap，
+                // 因此出现错误时可以丢弃该孤儿项，避免队列永久保留不可回收进程。
                 queue.swap_remove(i);
             }
         }
@@ -247,7 +244,7 @@ pub(crate) mod test {
         assert_eq!(third_waits.get(), 3);
         assert_eq!(fourth_waits.get(), 1);
 
-        // Safe to reap when empty
+        // 空队列上 reap 是安全的。
         drain_orphan_queue(orphanage.queue.lock());
     }
 
@@ -300,9 +297,9 @@ pub(crate) mod test {
         let handle = signal_driver.handle();
 
         let orphanage = OrphanQueueImpl::new();
-        assert!(orphanage.sigchild.lock().is_none()); // Sanity
+        assert!(orphanage.sigchild.lock().is_none()); // 基线检查。
 
-        // No register when queue empty
+        // 队列为空时不会注册信号监听。
         orphanage.reap_orphans(&handle);
         assert!(orphanage.sigchild.lock().is_none());
 
@@ -312,7 +309,7 @@ pub(crate) mod test {
 
         orphanage.reap_orphans(&handle);
         assert!(orphanage.sigchild.lock().is_some());
-        assert_eq!(waits.get(), 1); // Eager reap when registering listener
+        assert_eq!(waits.get(), 1); // 注册监听时会主动 reap 一次。
     }
 
     #[test]
@@ -326,7 +323,7 @@ pub(crate) mod test {
         let waits = orphan.total_waits.clone();
         orphanage.push_orphan(orphan);
 
-        // Signal handler has "gone away", nothing to register or reap
+        // signal handler 已不可用，无法注册监听或 reap。
         orphanage.reap_orphans(&handle);
         assert!(orphanage.sigchild.lock().is_none());
         assert_eq!(waits.get(), 0);

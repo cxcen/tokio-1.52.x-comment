@@ -23,15 +23,14 @@ cfg_io_util! {
 }
 
 cfg_net! {
-    /// A TCP stream between a local and a remote socket.
+    /// 本地 socket 与远端 socket 之间的 TCP 字节流。
     ///
-    /// A TCP stream can either be created by connecting to an endpoint, via the
-    /// [`connect`] method, or by [accepting] a connection from a [listener]. A
-    /// TCP stream can also be created via the [`TcpSocket`] type.
+    /// `TcpStream` 可以通过 [`connect`] 主动连接远端创建，也可以由 [listener] [接受]
+    /// 入站连接创建；需要在连接前配置 socket 选项时，也可以通过 [`TcpSocket`] 构建。
     ///
-    /// Reading and writing to a `TcpStream` is usually done using the
-    /// convenience methods found on the [`AsyncReadExt`] and [`AsyncWriteExt`]
-    /// traits.
+    /// 读写 `TcpStream` 通常使用 [`AsyncReadExt`] 和 [`AsyncWriteExt`] 上的便捷方法。底层
+    /// socket 由 Tokio I/O driver 按 readiness 驱动；当非阻塞系统调用返回 `WouldBlock` 时，
+    /// 已缓存的 readiness 会被清理并等待下一次内核通知。
     ///
     /// [`connect`]: method@TcpStream::connect
     /// [accepting]: method@crate::net::TcpListener::accept
@@ -40,7 +39,7 @@ cfg_net! {
     /// [`AsyncReadExt`]: trait@crate::io::AsyncReadExt
     /// [`AsyncWriteExt`]: trait@crate::io::AsyncWriteExt
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::TcpStream;
@@ -49,25 +48,23 @@ cfg_net! {
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn Error>> {
-    ///     // Connect to a peer
+    ///     // 连接到对端
     ///     let mut stream = TcpStream::connect("127.0.0.1:8080").await?;
     ///
-    ///     // Write some data.
+    ///     // 写入一些数据。
     ///     stream.write_all(b"hello world!").await?;
     ///
     ///     Ok(())
     /// }
     /// ```
     ///
-    /// The [`write_all`] method is defined on the [`AsyncWriteExt`] trait.
+    /// [`write_all`] 方法由 [`AsyncWriteExt`] trait 提供。
     ///
     /// [`write_all`]: fn@crate::io::AsyncWriteExt::write_all
     /// [`AsyncWriteExt`]: trait@crate::io::AsyncWriteExt
     ///
-    /// To shut down the stream in the write direction, you can call the
-    /// [`shutdown()`] method. This will cause the other peer to receive a read of
-    /// length 0, indicating that no more data will be sent. This only closes
-    /// the stream in one direction.
+    /// 如果只想关闭写方向，可以调用 [`shutdown()`]。对端随后会读到长度为 0 的结果，表示本端
+    /// 不会再发送更多数据。该操作只关闭一个方向，读方向仍可继续接收对端已经发送的数据。
     ///
     /// [`shutdown()`]: fn@crate::io::AsyncWriteExt::shutdown
     pub struct TcpStream {
@@ -77,22 +74,19 @@ cfg_net! {
 
 impl TcpStream {
     cfg_not_wasip1! {
-        /// Opens a TCP connection to a remote host.
+        /// 打开到远端主机的 TCP 连接。
         ///
-        /// `addr` is an address of the remote host. Anything which implements the
-        /// [`ToSocketAddrs`] trait can be supplied as the address.  If `addr`
-        /// yields multiple addresses, connect will be attempted with each of the
-        /// addresses until a connection is successful. If none of the addresses
-        /// result in a successful connection, the error returned from the last
-        /// connection attempt (the last address) is returned.
+        /// `addr` 表示远端地址，任何实现 [`ToSocketAddrs`] 的类型都可以作为输入。如果
+        /// `addr` 解析出多个地址，Tokio 会按顺序逐个尝试连接，直到某个地址成功。所有地址都
+        /// 连接失败时，返回最后一次连接尝试产生的错误；如果解析没有产生任何地址，则返回
+        /// `InvalidInput`。
         ///
-        /// To configure the socket before connecting, you can use the [`TcpSocket`]
-        /// type.
+        /// 需要在连接前配置 socket 选项、本地绑定地址或平台专属能力时，请改用 [`TcpSocket`]。
         ///
         /// [`ToSocketAddrs`]: trait@crate::net::ToSocketAddrs
         /// [`TcpSocket`]: struct@crate::net::TcpSocket
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// use tokio::net::TcpStream;
@@ -101,17 +95,17 @@ impl TcpStream {
         ///
         /// #[tokio::main]
         /// async fn main() -> Result<(), Box<dyn Error>> {
-        ///     // Connect to a peer
+        ///     // 连接到对端
         ///     let mut stream = TcpStream::connect("127.0.0.1:8080").await?;
         ///
-        ///     // Write some data.
+        ///     // 写入一些数据。
         ///     stream.write_all(b"hello world!").await?;
         ///
         ///     Ok(())
         /// }
         /// ```
         ///
-        /// The [`write_all`] method is defined on the [`AsyncWriteExt`] trait.
+        /// [`write_all`] 方法由 [`AsyncWriteExt`] trait 提供。
         ///
         /// [`write_all`]: fn@crate::io::AsyncWriteExt::write_all
         /// [`AsyncWriteExt`]: trait@crate::io::AsyncWriteExt
@@ -135,7 +129,7 @@ impl TcpStream {
             }))
         }
 
-        /// Establishes a connection to the specified `addr`.
+        /// 与指定的 `addr` 建立连接。
         async fn connect_addr(addr: SocketAddr) -> io::Result<TcpStream> {
             let sys = mio::net::TcpStream::connect(addr)?;
             TcpStream::connect_mio(sys).await
@@ -144,12 +138,8 @@ impl TcpStream {
         pub(crate) async fn connect_mio(sys: mio::net::TcpStream) -> io::Result<TcpStream> {
             let stream = TcpStream::new(sys)?;
 
-            // Once we've connected, wait for the stream to be writable as
-            // that's when the actual connection has been initiated. Once we're
-            // writable we check for `take_socket_error` to see if the connect
-            // actually hit an error or not.
-            //
-            // If all that succeeded then we ship everything on up.
+            // 非阻塞 connect 发起后，可写 readiness 表示连接流程已经有结果。随后读取
+            // `SO_ERROR`，区分连接成功和异步失败；两步都成功后才能把 stream 交给调用方。
             poll_fn(|cx| stream.io.registration().poll_write_ready(cx)).await?;
 
             if let Some(e) = stream.io.take_error()? {
@@ -165,25 +155,23 @@ impl TcpStream {
         Ok(TcpStream { io })
     }
 
-    /// Creates new `TcpStream` from a `std::net::TcpStream`.
+    /// 从已有的 [`std::net::TcpStream`] 创建 Tokio `TcpStream`。
     ///
-    /// This function is intended to be used to wrap a TCP stream from the
-    /// standard library in the Tokio equivalent.
+    /// 这个入口适合先用标准库、`socket2` 或平台 API 完成 socket 创建和选项配置，再把已连接的
+    /// stream 交给 Tokio 运行时驱动。转换不会重新连接远端，只负责把已有 stream 注册到当前运行时的
+    /// I/O driver。
     ///
-    /// # Notes
+    /// # 前置条件
     ///
-    /// The caller is responsible for ensuring that the stream is in
-    /// non-blocking mode. Otherwise all I/O operations on the stream
-    /// will block the thread, which will cause unexpected behavior.
-    /// Non-blocking mode can be set using [`set_nonblocking`].
+    /// 调用方必须保证传入的 stream 已经处于 nonblocking 模式。否则任意 I/O 操作都可能阻塞运行时
+    /// 工作线程，导致同一线程上的其它任务无法推进。可以使用 [`set_nonblocking`] 设置该模式。
     ///
-    /// Passing a listener in blocking mode is always erroneous,
-    /// and the behavior in that case may change in the future.
-    /// For example, it could panic.
+    /// 传入 blocking stream 始终是错误用法；未来版本可能把这种情况改为 panic 或其它更早暴露的
+    /// 失败形式。
     ///
     /// [`set_nonblocking`]: std::net::TcpStream::set_nonblocking
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```rust,no_run
     /// use std::error::Error;
@@ -198,14 +186,12 @@ impl TcpStream {
     /// }
     /// ```
     ///
-    /// # Panics
+    /// # Panic
     ///
-    /// This function panics if it is not called from within a runtime with
-    /// IO enabled.
+    /// 如果当前线程没有进入启用了 I/O 的 Tokio runtime，本函数会 panic。
     ///
-    /// The runtime is usually set implicitly when this function is called
-    /// from a future driven by a tokio runtime, otherwise runtime can be set
-    /// explicitly with [`Runtime::enter`](crate::runtime::Runtime::enter) function.
+    /// 在 Tokio runtime 驱动的 future 中调用时，运行时上下文通常已经隐式设置；在其它线程中调用时，
+    /// 需要先使用 [`Runtime::enter`](crate::runtime::Runtime::enter) 显式进入对应 runtime。
     #[track_caller]
     pub fn from_std(stream: std::net::TcpStream) -> io::Result<TcpStream> {
         check_socket_for_blocking(&stream)?;
@@ -215,12 +201,13 @@ impl TcpStream {
         Ok(TcpStream { io })
     }
 
-    /// Turns a [`tokio::net::TcpStream`] into a [`std::net::TcpStream`].
+    /// 将 [`tokio::net::TcpStream`] 转回 [`std::net::TcpStream`]。
     ///
-    /// The returned [`std::net::TcpStream`] will have nonblocking mode set as `true`.
-    /// Use [`set_nonblocking`] to change the blocking mode if needed.
+    /// 转换会移出底层系统 socket 并注销 Tokio 的 I/O registration。返回的标准库 stream 仍保持
+    /// nonblocking 模式；如果后续要在同步代码中使用，需要按需调用 [`set_nonblocking`] 调整。
+    /// 调用本函数后，原 Tokio stream 的异步 readiness 状态和已注册 waker 都不再可用。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::error::Error;
@@ -231,7 +218,7 @@ impl TcpStream {
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn Error>> {
-    /// #   if cfg!(miri) { return Ok(()); } // No `socket` in miri.
+    /// #   if cfg!(miri) { return Ok(()); } // Miri 不支持 `socket`。
     ///     let mut data = [0u8; 12];
     /// #   if false {
     ///     let listener = TcpListener::bind("127.0.0.1:34254").await?;
@@ -283,9 +270,9 @@ impl TcpStream {
         }
     }
 
-    /// Returns the local address that this stream is bound to.
+    /// 返回该 stream 当前绑定的本地地址。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::TcpStream;
@@ -301,14 +288,17 @@ impl TcpStream {
         self.io.local_addr()
     }
 
-    /// Returns the value of the `SO_ERROR` option.
+    /// 读取并清除该 stream 的 `SO_ERROR` 选项。
+    ///
+    /// 这通常用于检查之前异步 connect 或 socket 操作留下的延迟错误。操作系统会在读取后清除
+    /// 已记录错误，因此多次调用不一定返回同一个错误。
     pub fn take_error(&self) -> io::Result<Option<io::Error>> {
         self.io.take_error()
     }
 
-    /// Returns the remote address that this stream is connected to.
+    /// 返回该 stream 当前连接的远端地址。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::TcpStream;
@@ -324,28 +314,25 @@ impl TcpStream {
         self.io.peer_addr()
     }
 
-    /// Attempts to receive data on the socket, without removing that data from
-    /// the queue, registering the current task for wakeup if data is not yet
-    /// available.
+    /// 尝试窥视 socket 中的数据，但不从接收队列移除这些数据。
     ///
-    /// Note that on multiple calls to `poll_peek`, `poll_read` or
-    /// `poll_read_ready`, only the `Waker` from the `Context` passed to the
-    /// most recent call is scheduled to receive a wakeup. (However,
-    /// `poll_write` retains a second, independent waker.)
+    /// 如果当前没有数据可读，本方法会把当前任务注册到读 readiness 上。多次调用 `poll_peek`、
+    /// `poll_read` 或 `poll_read_ready` 时，只有最近一次调用传入的 `Context` 中的 `Waker`
+    /// 会被保留并在后续读 readiness 到来时唤醒。写方向保留独立的 waker，不受读方向覆盖影响。
     ///
-    /// # Return value
+    /// # 返回值
     ///
-    /// The function returns:
+    /// 本函数返回：
     ///
-    /// * `Poll::Pending` if data is not yet available.
-    /// * `Poll::Ready(Ok(n))` if data is available. `n` is the number of bytes peeked.
-    /// * `Poll::Ready(Err(e))` if an error is encountered.
+    /// * 数据尚不可用时返回 `Poll::Pending`。
+    /// * 数据可用时返回 `Poll::Ready(Ok(n))`，其中 `n` 是窥视到的字节数。
+    /// * 遇到错误时返回 `Poll::Ready(Err(e))`。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This function may encounter any standard I/O error except `WouldBlock`.
+    /// 本函数可能遇到除 `WouldBlock` 之外的任何标准 I/O 错误。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::io::{self, ReadBuf};
@@ -375,11 +362,15 @@ impl TcpStream {
             let ev = ready!(self.io.registration().poll_read_ready(cx))?;
 
             let b = unsafe {
+                // 安全性：`ReadBuf::unfilled_mut` 暴露的是未初始化尾部空间。这里把它转成
+                // `&mut [u8]` 只交给 `peek` 写入；在 `peek` 成功返回前不会读取其中内容。
                 &mut *(buf.unfilled_mut() as *mut [std::mem::MaybeUninit<u8>] as *mut [u8])
             };
 
             match self.io.peek(b) {
                 Ok(ret) => {
+                    // 安全性：`peek` 成功返回的 `ret` 表示内核已经写入的字节数，因此可以把这段
+                    // 前缀标记为初始化并推进 filled 游标。
                     unsafe { buf.assume_init(ret) };
                     buf.advance(ret);
                     return Poll::Ready(Ok(ret));
@@ -392,29 +383,23 @@ impl TcpStream {
         }
     }
 
-    /// Waits for any of the requested ready states.
+    /// 等待任意一个请求的 readiness 状态出现。
     ///
-    /// This function is usually paired with `try_read()` or `try_write()`. It
-    /// can be used to concurrently read / write to the same socket on a single
-    /// task without splitting the socket.
+    /// 本方法通常与 `try_read()` 或 `try_write()` 搭配使用。它也可用于在同一个任务中同时等待
+    /// 同一个 socket 的读写 readiness，而无需先拆分 socket。
     ///
-    /// The function may complete without the socket being ready. This is a
-    /// false-positive and attempting an operation will return with
-    /// `io::ErrorKind::WouldBlock`. The function can also return with an empty
-    /// [`Ready`] set, so you should always check the returned value and possibly
-    /// wait again if the requested states are not set.
+    /// readiness 是边沿触发缓存，可能出现假阳性：本方法完成后实际 I/O 仍可能返回
+    /// `io::ErrorKind::WouldBlock`。它也可能返回空的 [`Ready`] 集合，所以调用者应始终检查返回值；
+    /// 如果目标状态未置位，需要再次等待。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. Once a readiness event occurs, the method
-    /// will continue to return immediately until the readiness event is
-    /// consumed by an attempt to read or write that fails with `WouldBlock` or
-    /// `Poll::Pending`.
+    /// 本方法是取消安全的。一旦 readiness 事件被缓存，在一次读写尝试因
+    /// `WouldBlock` 或 `Poll::Pending` 清除该事件之前，后续调用都会立即返回。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Concurrently read and write to the stream on the same task without
-    /// splitting.
+    /// 在同一个任务中并发等待 stream 的读写 readiness，无需先拆分 stream。
     ///
     /// ```no_run
     /// use tokio::io::Interest;
@@ -431,8 +416,7 @@ impl TcpStream {
     ///
     ///         if ready.is_readable() {
     ///             let mut data = vec![0; 1024];
-    ///             // Try to read data, this may still fail with `WouldBlock`
-    ///             // if the readiness event is a false positive.
+    ///             // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///             match stream.try_read(&mut data) {
     ///                 Ok(n) => {
     ///                     println!("read {} bytes", n);
@@ -448,8 +432,7 @@ impl TcpStream {
     ///         }
     ///
     ///         if ready.is_writable() {
-    ///             // Try to write data, this may still fail with `WouldBlock`
-    ///             // if the readiness event is a false positive.
+    ///             // 尝试写入数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///             match stream.try_write(b"hello world") {
     ///                 Ok(n) => {
     ///                     println!("write {} bytes", n);
@@ -470,19 +453,16 @@ impl TcpStream {
         Ok(event.ready)
     }
 
-    /// Waits for the socket to become readable.
+    /// 等待 socket 变为可读。
     ///
-    /// This function is equivalent to `ready(Interest::READABLE)` and is usually
-    /// paired with `try_read()`.
+    /// 本方法等价于 `ready(Interest::READABLE)`，通常与 `try_read()` 搭配使用。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. Once a readiness event occurs, the method
-    /// will continue to return immediately until the readiness event is
-    /// consumed by an attempt to read that fails with `WouldBlock` or
-    /// `Poll::Pending`.
+    /// 本方法是取消安全的。一旦可读事件被缓存，在一次读取尝试因 `WouldBlock`
+    /// 或 `Poll::Pending` 清除该事件之前，后续调用都会立即返回。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::TcpStream;
@@ -491,17 +471,16 @@ impl TcpStream {
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn Error>> {
-    ///     // Connect to a peer
+    ///     // 连接到对端
     ///     let stream = TcpStream::connect("127.0.0.1:8080").await?;
     ///
     ///     let mut msg = vec![0; 1024];
     ///
     ///     loop {
-    ///         // Wait for the socket to be readable
+    ///         // 等待 socket 变为可读
     ///         stream.readable().await?;
     ///
-    ///         // Try to read data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match stream.try_read(&mut msg) {
     ///             Ok(n) => {
     ///                 msg.truncate(n);
@@ -525,64 +504,55 @@ impl TcpStream {
         Ok(())
     }
 
-    /// Polls for read readiness.
+    /// 轮询读 readiness。
     ///
-    /// If the tcp stream is not currently ready for reading, this method will
-    /// store a clone of the `Waker` from the provided `Context`. When the tcp
-    /// stream becomes ready for reading, `Waker::wake` will be called on the
-    /// waker.
+    /// 如果 TCP stream 当前不可读，本方法会保存传入 `Context` 中的 `Waker`。当 stream
+    /// 之后变为可读时，该 waker 会被唤醒。
     ///
-    /// Note that on multiple calls to `poll_read_ready`, `poll_read` or
-    /// `poll_peek`, only the `Waker` from the `Context` passed to the most
-    /// recent call is scheduled to receive a wakeup. (However,
-    /// `poll_write_ready` retains a second, independent waker.)
+    /// 多次调用 `poll_read_ready`、`poll_read` 或 `poll_peek` 时，只有最近一次调用传入的
+    /// `Context` 中的 `Waker` 会被保留。写方向保留独立的 waker，不受读方向覆盖影响。
     ///
-    /// This function is intended for cases where creating and pinning a future
-    /// via [`readable`] is not feasible. Where possible, using [`readable`] is
-    /// preferred, as this supports polling from multiple tasks at once.
+    /// 本函数用于无法创建并 pin 住 [`readable`] future 的场景。只要可行，应优先使用
+    /// [`readable`]，因为它支持多个任务同时等待。
     ///
-    /// # Return value
+    /// # 返回值
     ///
-    /// The function returns:
+    /// 本函数返回：
     ///
-    /// * `Poll::Pending` if the tcp stream is not ready for reading.
-    /// * `Poll::Ready(Ok(()))` if the tcp stream is ready for reading.
-    /// * `Poll::Ready(Err(e))` if an error is encountered.
+    /// * TCP stream 当前不可读时返回 `Poll::Pending`。
+    /// * TCP stream 可读时返回 `Poll::Ready(Ok(()))`。
+    /// * 遇到错误时返回 `Poll::Ready(Err(e))`。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This function may encounter any standard I/O error except `WouldBlock`.
+    /// 本函数可能遇到除 `WouldBlock` 之外的任何标准 I/O 错误。
     ///
     /// [`readable`]: method@Self::readable
     pub fn poll_read_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.io.registration().poll_read_ready(cx).map_ok(|_| ())
     }
 
-    /// Tries to read data from the stream into the provided buffer, returning how
-    /// many bytes were read.
+    /// 尝试把 stream 中的数据读入提供的缓冲区，并返回读取的字节数。
     ///
-    /// Receives any pending data from the socket but does not wait for new data
-    /// to arrive. On success, returns the number of bytes read. Because
-    /// `try_read()` is non-blocking, the buffer does not have to be stored by
-    /// the async task and can exist entirely on the stack.
+    /// 本方法只读取 socket 中已经到达的数据，不会等待新数据。由于 `try_read()` 是非阻塞调用，
+    /// 缓冲区不需要被 future 保存，可以完全位于当前栈帧。
     ///
-    /// Usually, [`readable()`] or [`ready()`] is used with this function.
+    /// 本函数通常与 [`readable()`] 或 [`ready()`] 搭配使用。
     ///
     /// [`readable()`]: TcpStream::readable()
     /// [`ready()`]: TcpStream::ready()
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully read, `Ok(n)` is returned, where `n` is the
-    /// number of bytes read. If `n` is `0`, then it can indicate one of two scenarios:
+    /// 成功读取时返回 `Ok(n)`，其中 `n` 是读取的字节数。`n == 0` 表示以下两种情况之一：
     ///
-    /// 1. The stream's read half is closed and will no longer yield data.
-    /// 2. The specified buffer was 0 bytes in length.
+    /// 1. stream 的读半部已经关闭，不会再产生数据。
+    /// 2. 调用者传入的缓冲区长度为 0。
     ///
-    /// If the stream is not ready to read data,
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 如果 stream 当前没有可读数据，返回 `Err(io::ErrorKind::WouldBlock)`，并清理已缓存的读
+    /// readiness。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::TcpStream;
@@ -591,19 +561,17 @@ impl TcpStream {
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn Error>> {
-    ///     // Connect to a peer
+    ///     // 连接到对端
     ///     let stream = TcpStream::connect("127.0.0.1:8080").await?;
     ///
     ///     loop {
-    ///         // Wait for the socket to be readable
+    ///         // 等待 socket 变为可读
     ///         stream.readable().await?;
     ///
-    ///         // Creating the buffer **after** the `await` prevents it from
-    ///         // being stored in the async task.
+    ///         // 在 `await` 之后创建缓冲区，避免它被保存进异步任务状态。
     ///         let mut buf = [0; 4096];
     ///
-    ///         // Try to read data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match stream.try_read(&mut buf) {
     ///             Ok(0) => break,
     ///             Ok(n) => {
@@ -629,33 +597,27 @@ impl TcpStream {
             .try_io(Interest::READABLE, || (&*self.io).read(buf))
     }
 
-    /// Tries to read data from the stream into the provided buffers, returning
-    /// how many bytes were read.
+    /// 尝试把 stream 中的数据读入一组缓冲区，并返回读取的总字节数。
     ///
-    /// Data is copied to fill each buffer in order, with the final buffer
-    /// written to possibly being only partially filled. This method behaves
-    /// equivalently to a single call to [`try_read()`] with concatenated
-    /// buffers.
+    /// 数据会按顺序填充每个缓冲区，最后一个被写入的缓冲区可能只填充一部分。语义等价于把这些
+    /// buffer 拼接后调用一次 [`try_read()`]。
     ///
-    /// Receives any pending data from the socket but does not wait for new data
-    /// to arrive. On success, returns the number of bytes read. Because
-    /// `try_read_vectored()` is non-blocking, the buffer does not have to be
-    /// stored by the async task and can exist entirely on the stack.
+    /// 本方法只读取已经到达的数据，不会等待新数据。由于 `try_read_vectored()` 是非阻塞调用，
+    /// 缓冲区数组不需要被 future 保存，可以完全位于当前栈帧。
     ///
-    /// Usually, [`readable()`] or [`ready()`] is used with this function.
+    /// 通常先等待 [`readable()`] 或 [`ready()`]，再调用本方法消耗 readiness。
     ///
     /// [`try_read()`]: TcpStream::try_read()
     /// [`readable()`]: TcpStream::readable()
     /// [`ready()`]: TcpStream::ready()
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully read, `Ok(n)` is returned, where `n` is the
-    /// number of bytes read. `Ok(0)` indicates the stream's read half is closed
-    /// and will no longer yield data. If the stream is not ready to read data
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 成功读取时返回 `Ok(n)`，其中 `n` 是读取的字节数。`Ok(0)` 表示 stream 的读半部已经关闭，
+    /// 不会再产生数据。如果 stream 当前没有可读数据，返回
+    /// `Err(io::ErrorKind::WouldBlock)`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::TcpStream;
@@ -664,15 +626,14 @@ impl TcpStream {
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn Error>> {
-    ///     // Connect to a peer
+    ///     // 连接到对端
     ///     let stream = TcpStream::connect("127.0.0.1:8080").await?;
     ///
     ///     loop {
-    ///         // Wait for the socket to be readable
+    ///         // 等待 socket 变为可读
     ///         stream.readable().await?;
     ///
-    ///         // Creating the buffer **after** the `await` prevents it from
-    ///         // being stored in the async task.
+    ///         // 在 `await` 之后创建缓冲区，避免它被保存进异步任务状态。
     ///         let mut buf_a = [0; 512];
     ///         let mut buf_b = [0; 1024];
     ///         let mut bufs = [
@@ -680,8 +641,7 @@ impl TcpStream {
     ///             IoSliceMut::new(&mut buf_b),
     ///         ];
     ///
-    ///         // Try to read data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match stream.try_read_vectored(&mut bufs) {
     ///             Ok(0) => break,
     ///             Ok(n) => {
@@ -708,27 +668,23 @@ impl TcpStream {
     }
 
     cfg_io_util! {
-        /// Tries to read data from the stream into the provided buffer, advancing the
-        /// buffer's internal cursor, returning how many bytes were read.
+        /// 尝试把 stream 中的数据读入实现 [`BufMut`] 的缓冲区，推进缓冲区内部游标，并返回读取的字节数。
         ///
-        /// Receives any pending data from the socket but does not wait for new data
-        /// to arrive. On success, returns the number of bytes read. Because
-        /// `try_read_buf()` is non-blocking, the buffer does not have to be stored by
-        /// the async task and can exist entirely on the stack.
+        /// 本方法只读取已经到达的数据，不会等待新数据。由于 `try_read_buf()` 是非阻塞调用，缓冲区
+        /// 不需要被 future 保存，可以完全位于当前栈帧。
         ///
-        /// Usually, [`readable()`] or [`ready()`] is used with this function.
+        /// 通常先等待 [`readable()`] 或 [`ready()`]，再调用本方法消耗 readiness。
         ///
         /// [`readable()`]: TcpStream::readable()
         /// [`ready()`]: TcpStream::ready()
         ///
-        /// # Return
+        /// # 返回值
         ///
-        /// If data is successfully read, `Ok(n)` is returned, where `n` is the
-        /// number of bytes read. `Ok(0)` indicates the stream's read half is closed
-        /// and will no longer yield data. If the stream is not ready to read data
-        /// `Err(io::ErrorKind::WouldBlock)` is returned.
+        /// 成功读取时返回 `Ok(n)`，其中 `n` 是读取的字节数。`Ok(0)` 表示 stream 的读半部已经关闭，
+        /// 不会再产生数据。如果 stream 当前没有可读数据，返回
+        /// `Err(io::ErrorKind::WouldBlock)`。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// use tokio::net::TcpStream;
@@ -737,17 +693,16 @@ impl TcpStream {
         ///
         /// #[tokio::main]
         /// async fn main() -> Result<(), Box<dyn Error>> {
-        ///     // Connect to a peer
+        ///     // 连接到对端
         ///     let stream = TcpStream::connect("127.0.0.1:8080").await?;
         ///
         ///     loop {
-        ///         // Wait for the socket to be readable
+        ///         // 等待 socket 变为可读
         ///         stream.readable().await?;
         ///
         ///         let mut buf = Vec::with_capacity(4096);
         ///
-        ///         // Try to read data, this may still fail with `WouldBlock`
-        ///         // if the readiness event is a false positive.
+        ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
         ///         match stream.try_read_buf(&mut buf) {
         ///             Ok(0) => break,
         ///             Ok(n) => {
@@ -773,8 +728,8 @@ impl TcpStream {
                 let dst =
                     unsafe { &mut *(dst as *mut _ as *mut [std::mem::MaybeUninit<u8>] as *mut [u8]) };
 
-                // Safety: We trust `TcpStream::read` to have filled up `n` bytes in the
-                // buffer.
+                // 安全性：`dst` 指向 `BufMut` 暴露的未初始化备用容量；`read` 成功返回的
+                // `n` 表示内核已经初始化了前 `n` 个字节。
                 let n = (&*self.io).read(dst)?;
 
                 unsafe {
@@ -786,19 +741,16 @@ impl TcpStream {
         }
     }
 
-    /// Waits for the socket to become writable.
+    /// 等待 socket 变为可写。
     ///
-    /// This function is equivalent to `ready(Interest::WRITABLE)` and is usually
-    /// paired with `try_write()`.
+    /// 本方法等价于 `ready(Interest::WRITABLE)`，通常与 `try_write()` 搭配使用。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. Once a readiness event occurs, the method
-    /// will continue to return immediately until the readiness event is
-    /// consumed by an attempt to write that fails with `WouldBlock` or
-    /// `Poll::Pending`.
+    /// 本方法是取消安全的。一旦可写事件被缓存，在一次写入尝试因 `WouldBlock`
+    /// 或 `Poll::Pending` 清除该事件之前，后续调用都会立即返回。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::TcpStream;
@@ -807,15 +759,14 @@ impl TcpStream {
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn Error>> {
-    ///     // Connect to a peer
+    ///     // 连接到对端
     ///     let stream = TcpStream::connect("127.0.0.1:8080").await?;
     ///
     ///     loop {
-    ///         // Wait for the socket to be writable
+    ///         // 等待 socket 变为可写
     ///         stream.writable().await?;
     ///
-    ///         // Try to write data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试写入数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match stream.try_write(b"hello world") {
     ///             Ok(n) => {
     ///                 break;
@@ -837,54 +788,46 @@ impl TcpStream {
         Ok(())
     }
 
-    /// Polls for write readiness.
+    /// 轮询写 readiness。
     ///
-    /// If the tcp stream is not currently ready for writing, this method will
-    /// store a clone of the `Waker` from the provided `Context`. When the tcp
-    /// stream becomes ready for writing, `Waker::wake` will be called on the
-    /// waker.
+    /// 如果 TCP stream 当前不可写，本方法会保存传入 `Context` 中的 `Waker`。当 stream
+    /// 之后变为可写时，该 waker 会被唤醒。
     ///
-    /// Note that on multiple calls to `poll_write_ready` or `poll_write`, only
-    /// the `Waker` from the `Context` passed to the most recent call is
-    /// scheduled to receive a wakeup. (However, `poll_read_ready` retains a
-    /// second, independent waker.)
+    /// 多次调用 `poll_write_ready` 或 `poll_write` 时，只有最近一次调用传入的 `Context`
+    /// 中的 `Waker` 会被保留。读方向保留独立的 waker，不受写方向覆盖影响。
     ///
-    /// This function is intended for cases where creating and pinning a future
-    /// via [`writable`] is not feasible. Where possible, using [`writable`] is
-    /// preferred, as this supports polling from multiple tasks at once.
+    /// 本函数用于无法创建并 pin 住 [`writable`] future 的场景。只要可行，应优先使用
+    /// [`writable`]，因为它支持多个任务同时等待。
     ///
-    /// # Return value
+    /// # 返回值
     ///
-    /// The function returns:
+    /// 本函数返回：
     ///
-    /// * `Poll::Pending` if the tcp stream is not ready for writing.
-    /// * `Poll::Ready(Ok(()))` if the tcp stream is ready for writing.
-    /// * `Poll::Ready(Err(e))` if an error is encountered.
+    /// * TCP stream 当前不可写时返回 `Poll::Pending`。
+    /// * TCP stream 可写时返回 `Poll::Ready(Ok(()))`。
+    /// * 遇到错误时返回 `Poll::Ready(Err(e))`。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// This function may encounter any standard I/O error except `WouldBlock`.
+    /// 本函数可能遇到除 `WouldBlock` 之外的任何标准 I/O 错误。
     ///
     /// [`writable`]: method@Self::writable
     pub fn poll_write_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.io.registration().poll_write_ready(cx).map_ok(|_| ())
     }
 
-    /// Try to write a buffer to the stream, returning how many bytes were
-    /// written.
+    /// 尝试把一个缓冲区写入 stream，并返回写入的字节数。
     ///
-    /// The function will attempt to write the entire contents of `buf`, but
-    /// only part of the buffer may be written.
+    /// 本方法会尝试写入 `buf` 的全部内容，但底层 socket 可能只接受其中一部分。
     ///
-    /// This function is usually paired with `writable()`.
+    /// 通常先等待 `writable()`，再调用本方法消耗写 readiness。
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully written, `Ok(n)` is returned, where `n` is the
-    /// number of bytes written. If the stream is not ready to write data,
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 成功写入时返回 `Ok(n)`，其中 `n` 是写入的字节数。如果 stream 当前不可写，返回
+    /// `Err(io::ErrorKind::WouldBlock)`，并清理已缓存的写 readiness。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::TcpStream;
@@ -893,15 +836,14 @@ impl TcpStream {
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn Error>> {
-    ///     // Connect to a peer
+    ///     // 连接到对端
     ///     let stream = TcpStream::connect("127.0.0.1:8080").await?;
     ///
     ///     loop {
-    ///         // Wait for the socket to be writable
+    ///         // 等待 socket 变为可写
     ///         stream.writable().await?;
     ///
-    ///         // Try to write data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试写入数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match stream.try_write(b"hello world") {
     ///             Ok(n) => {
     ///                 break;
@@ -926,25 +868,21 @@ impl TcpStream {
             .try_io(Interest::WRITABLE, || (&*self.io).write(buf))
     }
 
-    /// Tries to write several buffers to the stream, returning how many bytes
-    /// were written.
+    /// 尝试把一组缓冲区写入 stream，并返回写入的总字节数。
     ///
-    /// Data is written from each buffer in order, with the final buffer read
-    /// from possibly being only partially consumed. This method behaves
-    /// equivalently to a single call to [`try_write()`] with concatenated
-    /// buffers.
+    /// 数据会按顺序从每个缓冲区写出，最后一个被读取的缓冲区可能只消耗一部分。语义等价于把这些
+    /// buffer 拼接后调用一次 [`try_write()`]。
     ///
-    /// This function is usually paired with `writable()`.
+    /// 通常先等待 `writable()`，再调用本方法消耗写 readiness。
     ///
     /// [`try_write()`]: TcpStream::try_write()
     ///
-    /// # Return
+    /// # 返回值
     ///
-    /// If data is successfully written, `Ok(n)` is returned, where `n` is the
-    /// number of bytes written. If the stream is not ready to write data,
-    /// `Err(io::ErrorKind::WouldBlock)` is returned.
+    /// 成功写入时返回 `Ok(n)`，其中 `n` 是写入的字节数。如果 stream 当前不可写，返回
+    /// `Err(io::ErrorKind::WouldBlock)`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::TcpStream;
@@ -953,17 +891,16 @@ impl TcpStream {
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn Error>> {
-    ///     // Connect to a peer
+    ///     // 连接到对端
     ///     let stream = TcpStream::connect("127.0.0.1:8080").await?;
     ///
     ///     let bufs = [io::IoSlice::new(b"hello "), io::IoSlice::new(b"world")];
     ///
     ///     loop {
-    ///         // Wait for the socket to be writable
+    ///         // 等待 socket 变为可写
     ///         stream.writable().await?;
     ///
-    ///         // Try to write data, this may still fail with `WouldBlock`
-    ///         // if the readiness event is a false positive.
+    ///         // 尝试写入数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。
     ///         match stream.try_write_vectored(&bufs) {
     ///             Ok(n) => {
     ///                 break;
@@ -988,34 +925,24 @@ impl TcpStream {
             .try_io(Interest::WRITABLE, || (&*self.io).write_vectored(bufs))
     }
 
-    /// Tries to read or write from the socket using a user-provided IO operation.
+    /// 使用调用方提供的 I/O 操作尝试读写 socket。
     ///
-    /// If the socket is ready, the provided closure is called. The closure
-    /// should attempt to perform IO operation on the socket by manually
-    /// calling the appropriate syscall. If the operation fails because the
-    /// socket is not actually ready, then the closure should return a
-    /// `WouldBlock` error and the readiness flag is cleared. The return value
-    /// of the closure is then returned by `try_io`.
+    /// 如果 socket 已就绪，传入的闭包会被调用。闭包应手动执行相应的系统调用。如果操作因为
+    /// socket 实际并未就绪而失败，闭包应返回 `WouldBlock`；Tokio 随后会清除对应 readiness
+    /// 标志。闭包的返回值会作为 `try_io` 的返回值。
     ///
-    /// If the socket is not ready, then the closure is not called
-    /// and a `WouldBlock` error is returned.
+    /// 如果 socket 未就绪，闭包不会被调用，并直接返回 `WouldBlock`。
     ///
-    /// The closure should only return a `WouldBlock` error if it has performed
-    /// an IO operation on the socket that failed due to the socket not being
-    /// ready. Returning a `WouldBlock` error in any other situation will
-    /// incorrectly clear the readiness flag, which can cause the socket to
-    /// behave incorrectly.
+    /// 闭包只有在已经执行 I/O 操作且该操作因 socket 未就绪失败时，才应返回 `WouldBlock`。
+    /// 在其它情况下返回 `WouldBlock` 会错误清除 readiness 标志，导致 socket 行为异常。
     ///
-    /// The closure should not perform the IO operation using any of the methods
-    /// defined on the Tokio `TcpStream` type, as this will mess with the
-    /// readiness flag and can cause the socket to behave incorrectly.
+    /// 闭包不应调用 Tokio `TcpStream` 上定义的 I/O 方法来执行操作，因为这些方法也会操作
+    /// readiness 标志，可能与外层 `try_io` 互相干扰。
     ///
-    /// This method is not intended to be used with combined interests.
-    /// The closure should perform only one type of IO operation, so it should not
-    /// require more than one ready state. This method may panic or sleep forever
-    /// if it is called with a combined interest.
+    /// 本方法不适合与组合 `Interest` 一起使用。闭包应只执行一种 I/O 操作，因此不应依赖多个
+    /// ready 状态；如果传入组合 interest，本方法可能 panic 或永久等待。
     ///
-    /// Usually, [`readable()`], [`writable()`] or [`ready()`] is used with this function.
+    /// 通常会先通过 [`readable()`]、[`writable()`] 或 [`ready()`] 等待 readiness，再使用本函数。
     ///
     /// [`readable()`]: TcpStream::readable()
     /// [`writable()`]: TcpStream::writable()
@@ -1030,31 +957,20 @@ impl TcpStream {
             .try_io(interest, || self.io.try_io(f))
     }
 
-    /// Reads or writes from the socket using a user-provided IO operation.
+    /// 使用调用方提供的 I/O 操作循环读写 socket。
     ///
-    /// The readiness of the socket is awaited and when the socket is ready,
-    /// the provided closure is called. The closure should attempt to perform
-    /// IO operation on the socket by manually calling the appropriate syscall.
-    /// If the operation fails because the socket is not actually ready,
-    /// then the closure should return a `WouldBlock` error. In such case the
-    /// readiness flag is cleared and the socket readiness is awaited again.
-    /// This loop is repeated until the closure returns an `Ok` or an error
-    /// other than `WouldBlock`.
+    /// 本方法先等待 socket readiness，再调用传入闭包。闭包应手动执行相应系统调用；如果操作
+    /// 因 socket 实际未就绪而失败，应返回 `WouldBlock`。此时 Tokio 会清除 readiness 并重新等待。
+    /// 循环会持续到闭包返回 `Ok` 或非 `WouldBlock` 错误为止。
     ///
-    /// The closure should only return a `WouldBlock` error if it has performed
-    /// an IO operation on the socket that failed due to the socket not being
-    /// ready. Returning a `WouldBlock` error in any other situation will
-    /// incorrectly clear the readiness flag, which can cause the socket to
-    /// behave incorrectly.
+    /// 闭包只有在已经执行 I/O 操作且该操作因 socket 未就绪失败时，才应返回 `WouldBlock`。
+    /// 在其它情况下返回 `WouldBlock` 会错误清除 readiness 标志，导致 socket 行为异常。
     ///
-    /// The closure should not perform the IO operation using any of the methods
-    /// defined on the Tokio `TcpStream` type, as this will mess with the
-    /// readiness flag and can cause the socket to behave incorrectly.
+    /// 闭包不应调用 Tokio `TcpStream` 上定义的 I/O 方法来执行操作，因为这些方法也会操作
+    /// readiness 标志，可能与外层 `async_io` 互相干扰。
     ///
-    /// This method is not intended to be used with combined interests.
-    /// The closure should perform only one type of IO operation, so it should not
-    /// require more than one ready state. This method may panic or sleep forever
-    /// if it is called with a combined interest.
+    /// 本方法不适合与组合 `Interest` 一起使用。闭包应只执行一种 I/O 操作，因此不应依赖多个
+    /// ready 状态；如果传入组合 interest，本方法可能 panic 或永久等待。
     pub async fn async_io<R>(
         &self,
         interest: Interest,
@@ -1066,21 +982,17 @@ impl TcpStream {
             .await
     }
 
-    /// Receives data on the socket from the remote address to which it is
-    /// connected, without removing that data from the queue. On success,
-    /// returns the number of bytes peeked.
+    /// 从已连接的远端窥视数据，但不从 socket 接收队列中移除。
     ///
-    /// Successive calls return the same data. This is accomplished by passing
-    /// `MSG_PEEK` as a flag to the underlying `recv` system call.
+    /// 成功时返回实际窥视到的字节数；连续调用会返回同一段数据。这通过向底层 `recv` 系统调用传入
+    /// `MSG_PEEK` 标志实现。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe. If the method is used as the event in a
-    /// [`tokio::select!`](crate::select) statement and some other branch
-    /// completes first, then it is guaranteed that no peek was performed, and
-    /// that `buf` has not been modified.
+    /// 本方法是取消安全的。如果它作为 [`tokio::select!`](crate::select) 的某个分支参与竞争，
+    /// 且其它分支先完成，则可以保证没有执行 peek，`buf` 也不会被修改。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::TcpStream;
@@ -1089,16 +1001,16 @@ impl TcpStream {
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), Box<dyn Error>> {
-    ///     // Connect to a peer
+    ///     // 连接到对端
     ///     let mut stream = TcpStream::connect("127.0.0.1:8080").await?;
     ///
     ///     let mut b1 = [0; 10];
     ///     let mut b2 = [0; 10];
     ///
-    ///     // Peek at the data
+    ///     // 窥视数据
     ///     let n = stream.peek(&mut b1).await?;
     ///
-    ///     // Read the data
+    ///     // 读取同一段数据
     ///     assert_eq!(n, stream.read(&mut b2[..n]).await?);
     ///     assert_eq!(&b1[..n], &b2[..n]);
     ///
@@ -1106,7 +1018,7 @@ impl TcpStream {
     /// }
     /// ```
     ///
-    /// The [`read`] method is defined on the [`AsyncReadExt`] trait.
+    /// [`read`] 方法由 [`AsyncReadExt`] trait 提供。
     ///
     /// [`read`]: fn@crate::io::AsyncReadExt::read
     /// [`AsyncReadExt`]: trait@crate::io::AsyncReadExt
@@ -1117,16 +1029,14 @@ impl TcpStream {
             .await
     }
 
-    /// Shuts down the read, write, or both halves of this connection.
+    /// 关闭该连接的读方向、写方向或双向。
     ///
-    /// This function will cause all pending and future I/O on the specified
-    /// portions to return immediately with an appropriate value (see the
-    /// documentation of `Shutdown`).
+    /// 本函数会让指定方向上正在等待和后续发起的 I/O 立即以相应结果返回；具体语义见
+    /// [`Shutdown`] 文档。
     ///
-    /// Remark: this function transforms `Err(std::io::ErrorKind::NotConnected)` to `Ok(())`.
-    /// It does this to abstract away OS specific logic and to prevent a race condition between
-    /// this function call and the OS closing this socket because of external events (e.g. TCP reset).
-    /// See <https://github.com/tokio-rs/tokio/issues/4665> for more information.
+    /// 注意：这里会把 `Err(std::io::ErrorKind::NotConnected)` 转成 `Ok(())`。这样可以屏蔽
+    /// 平台差异，并避免本函数与操作系统因外部事件（例如 TCP reset）关闭 socket 之间的竞态。
+    /// 更多背景见 <https://github.com/tokio-rs/tokio/issues/4665>。
     pub(super) fn shutdown_std(&self, how: Shutdown) -> io::Result<()> {
         match self.io.shutdown(how) {
             Err(err) if err.kind() == std::io::ErrorKind::NotConnected => Ok(()),
@@ -1134,13 +1044,13 @@ impl TcpStream {
         }
     }
 
-    /// Gets the value of the `TCP_NODELAY` option on this socket.
+    /// 读取该 socket 的 `TCP_NODELAY` 选项值。
     ///
-    /// For more information about this option, see [`set_nodelay`].
+    /// 关于该选项对小包发送时机的影响，参见 [`set_nodelay`]。
     ///
     /// [`set_nodelay`]: TcpStream::set_nodelay
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::TcpStream;
@@ -1156,15 +1066,12 @@ impl TcpStream {
         self.io.nodelay()
     }
 
-    /// Sets the value of the `TCP_NODELAY` option on this socket.
+    /// 设置该 socket 的 `TCP_NODELAY` 选项。
     ///
-    /// If set, this option disables the Nagle algorithm. This means that
-    /// segments are always sent as soon as possible, even if there is only a
-    /// small amount of data. When not set, data is buffered until there is a
-    /// sufficient amount to send out, thereby avoiding the frequent sending of
-    /// small packets.
+    /// 启用后会禁用 Nagle 算法，使小块数据也尽快发送；未启用时，内核可能暂存小包以减少频繁发送。
+    /// 低延迟交互式协议常启用该选项，吞吐优先或批量传输协议则需要结合自身写入聚合策略权衡。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::TcpStream;
@@ -1180,11 +1087,11 @@ impl TcpStream {
         self.io.set_nodelay(nodelay)
     }
 
-    /// Gets the value of the `TCP_QUICKACK` option on this socket.
+    /// 读取该 socket 的 `TCP_QUICKACK` 选项值。
     ///
-    /// For more information about this option, see [`TcpStream::set_quickack`].
+    /// 关于该选项的 ACK 发送语义，参见 [`TcpStream::set_quickack`]。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::TcpStream;
@@ -1215,16 +1122,15 @@ impl TcpStream {
         socket2::SockRef::from(self).tcp_quickack()
     }
 
-    /// Enable or disable `TCP_QUICKACK`.
+    /// 启用或禁用 `TCP_QUICKACK`。
     ///
-    /// This flag causes Linux to eagerly send `ACK`s rather than delaying them.
-    /// Linux may reset this flag after further operations on the socket.
+    /// 该标志会让 Linux 倾向于立即发送 `ACK`，而不是延迟确认。Linux 可能在后续 socket 操作后
+    /// 重置该标志，因此调用方不能假设它是永久状态。
     ///
-    /// See [`man 7 tcp`](https://man7.org/linux/man-pages/man7/tcp.7.html) and
-    /// [TCP delayed acknowledgment](https://en.wikipedia.org/wiki/TCP_delayed_acknowledgment)
-    /// for more information.
+    /// 更多背景见 [`man 7 tcp`](https://man7.org/linux/man-pages/man7/tcp.7.html) 和
+    /// [TCP delayed acknowledgment](https://en.wikipedia.org/wiki/TCP_delayed_acknowledgment)。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::TcpStream;
@@ -1256,15 +1162,15 @@ impl TcpStream {
     }
 
     cfg_not_wasi! {
-        /// Reads the linger duration for this socket by getting the `SO_LINGER`
-        /// option.
+        /// 读取该 socket 的 `SO_LINGER` 设置。
         ///
-        /// For more information about this option, see [`set_zero_linger`] and [`set_linger`].
+        /// 返回值为 `None` 表示未启用 linger。关于该选项的阻塞风险和零 linger 的复位语义，参见
+        /// [`set_zero_linger`] 与 [`set_linger`]。
         ///
         /// [`set_linger`]: TcpStream::set_linger
         /// [`set_zero_linger`]: TcpStream::set_zero_linger
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// use tokio::net::TcpStream;
@@ -1280,31 +1186,27 @@ impl TcpStream {
             socket2::SockRef::from(self).linger()
         }
 
-        /// Sets the linger duration of this socket by setting the `SO_LINGER` option.
+        /// 通过 `SO_LINGER` 设置该 socket 的 linger 时长。
         ///
-        /// This option controls the action taken when a stream has unsent messages and the stream is
-        /// closed. If `SO_LINGER` is set, the system shall block the process until it can transmit the
-        /// data or until the time expires.
+        /// `SO_LINGER` 控制连接关闭时仍有未发送数据的处理方式。非零 linger 可能要求系统在关闭
+        /// socket 时等待数据发送完成或等待超时；这与 Tokio 的异步模型冲突，因为 drop 路径不能
+        /// 阻塞运行时工作线程。
         ///
-        /// If `SO_LINGER` is not specified, and the stream is closed, the system handles the call in a
-        /// way that allows the process to continue as quickly as possible.
+        /// 如果没有设置 `SO_LINGER`，关闭通常会尽快返回，剩余传输由内核按 TCP 规则继续处理。
         ///
-        /// This option is deprecated because setting `SO_LINGER` on a socket used with Tokio is
-        /// always incorrect as it leads to blocking the thread when the socket is closed. For more
-        /// details, please see:
+        /// # 弃用原因
         ///
-        /// > Volumes of communications have been devoted to the intricacies of `SO_LINGER` versus
-        /// > non-blocking (`O_NONBLOCK`) sockets. From what I can tell, the final word is: don't
-        /// > do it. Rely on the `shutdown()`-followed-by-`read()`-eof technique instead.
-        /// >
-        /// > From [The ultimate `SO_LINGER` page, or: why is my tcp not reliable](https://blog.netherlabs.nl/articles/2009/01/18/the-ultimate-so_linger-page-or-why-is-my-tcp-not-reliable)
+        /// 对 Tokio 管理的 socket 设置非零 `SO_LINGER` 通常是不正确的：关闭 socket 时可能阻塞
+        /// 当前线程，进而阻塞同一线程上的其它异步任务。需要可靠完成写入和关闭协商时，应在协议层
+        /// 显式调用 `shutdown()`，并按需读取 EOF 或等待对端确认。更多背景可参考：
+        /// [The ultimate `SO_LINGER` page, or: why is my tcp not reliable](https://blog.netherlabs.nl/articles/2009/01/18/the-ultimate-so_linger-page-or-why-is-my-tcp-not-reliable)。
         ///
-        /// Although this method is deprecated, it will not be removed from Tokio.
+        /// 虽然该方法已弃用，但 Tokio 不会移除它，以保持已有代码的兼容性。
         ///
-        /// Note that the special case of setting `SO_LINGER` to zero does not lead to blocking.
-        /// Tokio provides [`set_zero_linger`](Self::set_zero_linger) for this purpose.
+        /// 将 `SO_LINGER` 设置为零是特殊情况，不会产生等待发送完成的阻塞语义。需要这种强制复位
+        /// 行为时，请使用 [`set_zero_linger`](Self::set_zero_linger)。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// # #![allow(deprecated)]
@@ -1322,22 +1224,18 @@ impl TcpStream {
             socket2::SockRef::from(self).set_linger(dur)
         }
 
-        /// Sets a linger duration of zero on this socket by setting the `SO_LINGER` option.
+        /// 把该 socket 的 `SO_LINGER` 设置为零。
         ///
-        /// This causes the connection to be forcefully aborted ("abortive close") when the socket
-        /// is dropped or closed. Instead of the normal TCP shutdown handshake (`FIN`/`ACK`), a TCP
-        /// `RST` (reset) segment is sent to the peer, and the socket immediately discards any
-        /// unsent data residing in the socket send buffer. This prevents the socket from entering
-        /// the `TIME_WAIT` state after closing it.
+        /// 这会让连接在 socket 被丢弃或关闭时执行强制中止（abortive close）。与正常的
+        /// `FIN` / `ACK` 关闭握手不同，内核会向对端发送 TCP `RST`，并立即丢弃发送缓冲区中
+        /// 尚未传输的数据。这样通常可以避免本端进入 `TIME_WAIT` 状态。
         ///
-        /// This is a destructive action. Any data currently buffered by the OS but not yet
-        /// transmitted will be lost. The peer will likely receive a "Connection Reset" error
-        /// rather than a clean end-of-stream.
+        /// 这是破坏性操作：操作系统中已经排队但尚未发出的数据会丢失，对端通常会看到
+        /// "Connection Reset" 一类错误，而不是干净的 EOF。
         ///
-        /// See the documentation for [`set_linger`](Self::set_linger) for additional details on
-        /// how `SO_LINGER` works.
+        /// 关于 `SO_LINGER` 的更多背景，参见 [`set_linger`](Self::set_linger)。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```no_run
         /// use std::time::Duration;
@@ -1356,13 +1254,13 @@ impl TcpStream {
         }
     }
 
-    /// Gets the value of the `IP_TTL` option for this socket.
+    /// 读取该 socket 的 `IP_TTL` 选项值。
     ///
-    /// For more information about this option, see [`set_ttl`].
+    /// 关于写入该选项时的 TTL 语义，参见 [`set_ttl`]。
     ///
     /// [`set_ttl`]: TcpStream::set_ttl
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::TcpStream;
@@ -1378,12 +1276,12 @@ impl TcpStream {
         self.io.ttl()
     }
 
-    /// Sets the value for the `IP_TTL` option on this socket.
+    /// 设置该 socket 的 `IP_TTL` 选项。
     ///
-    /// This value sets the time-to-live field that is used in every packet sent
-    /// from this socket.
+    /// 该值会设置从该 socket 发出的每个 IP 包使用的 time-to-live 字段。操作系统可能根据权限、
+    /// 路由策略或协议族对该值做额外约束。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::net::TcpStream;
@@ -1399,28 +1297,25 @@ impl TcpStream {
         self.io.set_ttl(ttl)
     }
 
-    // These lifetime markers also appear in the generated documentation, and make
-    // it more clear that this is a *borrowed* split.
+    // 这些生命周期标记也会出现在生成的文档中，用来明确说明这是借用型 split。
     #[allow(clippy::needless_lifetimes)]
-    /// Splits a `TcpStream` into a read half and a write half, which can be used
-    /// to read and write the stream concurrently.
+    /// 把 `TcpStream` 拆成可并发读写的借用读半部和写半部。
     ///
-    /// This method is more efficient than [`into_split`], but the halves cannot be
-    /// moved into independently spawned tasks.
+    /// 该方法比 [`into_split`] 更高效，因为不需要堆分配；但两个 half 借用于原始 stream，
+    /// 不能移动到独立 spawn 的任务中。
     ///
     /// [`into_split`]: TcpStream::into_split()
     pub fn split<'a>(&'a mut self) -> (ReadHalf<'a>, WriteHalf<'a>) {
         split(self)
     }
 
-    /// Splits a `TcpStream` into a read half and a write half, which can be used
-    /// to read and write the stream concurrently.
+    /// 把 `TcpStream` 拆成可并发读写的拥有型读半部和写半部。
     ///
-    /// Unlike [`split`], the owned halves can be moved to separate tasks, however
-    /// this comes at the cost of a heap allocation.
+    /// 与 [`split`] 不同，拥有型 half 可以移动到不同任务中；代价是需要一次堆分配，并通过
+    /// `Arc` 共享底层 stream。
     ///
-    /// **Note:** Dropping the write half will shut down the write half of the TCP
-    /// stream. This is equivalent to calling [`shutdown()`] on the `TcpStream`.
+    /// **注意：** 丢弃写半部会关闭 TCP stream 的写方向，等价于在 `TcpStream` 上调用
+    /// [`shutdown()`]。
     ///
     /// [`split`]: TcpStream::split()
     /// [`shutdown()`]: fn@crate::io::AsyncWriteExt::shutdown
@@ -1428,18 +1323,18 @@ impl TcpStream {
         split_owned(self)
     }
 
-    // == Poll IO functions that takes `&self` ==
+    // == 接收 `&self` 的 poll I/O 内部函数 ==
     //
-    // To read or write without mutable access to the `TcpStream`, combine the
-    // `poll_read_ready` or `poll_write_ready` methods with the `try_read` or
-    // `try_write` methods.
+    // 没有 `TcpStream` 可变访问权时，可以把 `poll_read_ready` / `poll_write_ready`
+    // 与 `try_read` / `try_write` 组合使用。
 
     pub(crate) fn poll_read_priv(
         &self,
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        // Safety: `TcpStream::read` correctly handles reads into uninitialized memory
+        // 安全性：`TcpStream::read` 正确处理读入未初始化内存的场景；`PollEvented`
+        // 只会把已成功读取的字节标记为初始化。
         unsafe { self.io.poll_read(cx, buf) }
     }
 
@@ -1463,16 +1358,15 @@ impl TcpStream {
 impl TryFrom<std::net::TcpStream> for TcpStream {
     type Error = io::Error;
 
-    /// Consumes stream, returning the tokio I/O object.
+    /// 消耗标准库 stream，返回对应的 Tokio I/O 对象。
     ///
-    /// This is equivalent to
-    /// [`TcpStream::from_std(stream)`](TcpStream::from_std).
+    /// 这等价于调用 [`TcpStream::from_std(stream)`](TcpStream::from_std)。
     fn try_from(stream: std::net::TcpStream) -> Result<Self, Self::Error> {
         Self::from_std(stream)
     }
 }
 
-// ===== impl Read / Write =====
+// ===== Read / Write 实现 =====
 
 impl AsyncRead for TcpStream {
     fn poll_read(
@@ -1507,7 +1401,7 @@ impl AsyncWrite for TcpStream {
 
     #[inline]
     fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        // tcp flush is a no-op
+        // TCP 没有用户态刷新缓冲区，flush 对底层 socket 是空操作。
         Poll::Ready(Ok(()))
     }
 
@@ -1519,7 +1413,7 @@ impl AsyncWrite for TcpStream {
 
 impl fmt::Debug for TcpStream {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // skip PollEvented noise
+        // 调试输出跳过 `PollEvented` 的注册细节，只展示底层 socket。
         (*self.io).fmt(f)
     }
 }
