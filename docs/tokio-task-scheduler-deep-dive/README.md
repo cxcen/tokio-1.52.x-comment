@@ -150,7 +150,7 @@ bits 6+ ref_count       每个引用持有 REF_ONE = 1 << 6 = 64
 
 | 调度器 | 任务优先级 | 特点 |
 |--------|-----------|------|
-| **multi_thread** | lifo_slot → 本地环形缓冲区(256) → inject → steal → park | 工作窃取取半数、LIFO 每 tick 限 3 次、自适应 inject 检查间隔 |
+| **multi_thread** | lifo_slot → 本地环形缓冲区(256) → inject → steal → park | 工作窃取取半数、LIFO 连续 poll 限 3 次、自适应 inject 检查间隔 |
 | **current_thread** | VecDeque FIFO → inject → park | 无工作窃取、支持 non-Send 任务、单线程驱动 |
 
 ### 第四层：驱动与上下文层 (Driver & Context Layer)

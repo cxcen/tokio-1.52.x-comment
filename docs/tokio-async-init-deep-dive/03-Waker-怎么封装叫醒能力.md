@@ -56,9 +56,31 @@ Tokio 还要更进一步：**同一个 Waker 类型既要支撑 `block_on`（叫
 
 读到这里你可能会想：直接写成 `Future<W: Waker>::poll(..., cx: &mut Context<W>)` 不就行了？
 
-不行。原因是 **async/await 编译器需要把每个 async 函数编译成一个统一的状态机**。如果 `poll` 签名带泛型 W，那这个状态机的类型就要依赖 W——意味着同一个 async 函数被不同 W 调用时编译出来是不同类型。这会让 async fn 与运行时彻底耦合：你不能在 Tokio runtime 里跑 async-std 的 future，反之亦然。
+不行，这里有两层障碍。
 
-Rust 团队选择"Waker 是固定类型 `std::task::Waker`"——所有 runtime 共用这一个类型，**通过 data + vtable 实现自定义行为**。
+**第一层：async fn 的状态机不能依赖 W。** async/await 编译器把每个 async 函数编译成**一个**状态机类型。如果 `poll` 签名带泛型 `W`，那状态机里嵌套的子 future 也要透传 `W`，整条 future 链的类型都被 `W` 污染——同一个 async fn 被不同 `W` 调用时会单态化成不同类型。结果就是 async fn 和运行时彻底耦合：你不能在 Tokio runtime 里跑 async-std 的 future，反之亦然。
+
+**第二层：`Future` 必须是对象安全（dyn-compatible）的 trait。** runtime 要把成千上万个不同类型的 future 统一塞进调度队列，靠的是 `Box<dyn Future>` / `*const Header` 这种类型擦除手段。一个 trait 只有当它的方法**不带额外泛型参数**时才能做成 trait object。`poll<W: Waker>(..)` 一旦带泛型 `W`，`Future` 就不再对象安全，`dyn Future` 直接编译不过——整个任务系统的类型擦除地基就塌了。
+
+```mermaid
+flowchart TD
+    Q["假想签名 poll cx: &amp;mut Context&lt;W&gt;"]
+
+    P1["后果 1 - async fn 状态机类型依赖 W - 同一函数按 W 单态化成多个类型"]
+    P2["后果 2 - Future 带泛型方法 - 不再对象安全 - dyn Future 无法成立"]
+    P3["后果 3 - 跨 runtime 不兼容 - future 与执行器死锁绑定"]
+
+    FIX["Rust 的选择 - Waker 是唯一固定类型 std::task::Waker - 行为差异下沉到 data + vtable"]
+
+    Q --> P1
+    Q --> P2
+    Q --> P3
+    P1 --> FIX
+    P2 --> FIX
+    P3 --> FIX
+```
+
+Rust 团队的选择是：**`Waker` 是唯一的固定类型 `std::task::Waker`**——所有 runtime 共用这一个类型，把"不同 runtime 行为不同"这件事**下沉到运行期的 data + vtable**，而不是上浮到编译期的泛型参数。这正是下面要拆解的设计。
 
 ---
 
@@ -239,29 +261,34 @@ pub struct RawWakerVTable {
 }
 ```
 
-整个 Waker 就是**两根指针**。可视化：
+整个 Waker 就是**两根指针**。下面这张图把"双指针布局 + 四项分发"画在一起——`data` 喂给每一个 vtable 函数当第一个参数，`vtable` 决定具体跳到哪段代码：
 
 ```mermaid
-flowchart TD
-    subgraph WAKER["std::task::Waker"]
-        W1["raw: RawWaker"]
-    end
-
-    subgraph RAW["RawWaker 16 字节"]
+flowchart LR
+    subgraph WAKER["std::task::Waker 16 字节"]
         R1["data: *const () - 谁要被叫醒"]
-        R2["vtable: 'static 指针 - 怎么叫醒"]
+        R2["vtable: &amp;'static RawWakerVTable - 怎么叫醒"]
     end
 
-    subgraph VT["RawWakerVTable - 4 个函数指针"]
+    subgraph VT["RawWakerVTable 4 个函数指针"]
         V1["clone: fn(*const ()) -&gt; RawWaker"]
         V2["wake: fn(*const ())"]
         V3["wake_by_ref: fn(*const ())"]
         V4["drop: fn(*const ())"]
     end
 
-    WAKER --> RAW
-    RAW --> VT
+    OBJ["被叫醒对象 - block_on 的 Arc Inner 或 任务的 Header"]
+
+    R1 --> OBJ
+    R2 --> VT
+
+    V1 -. "data 作第一个实参" .-> OBJ
+    V2 -. "data 作第一个实参" .-> OBJ
+    V3 -. "data 作第一个实参" .-> OBJ
+    V4 -. "data 作第一个实参" .-> OBJ
 ```
+
+调用 `waker.wake()` 的真实控制流只有两跳：先解引用 `vtable` 拿到 `wake` 函数指针，再把 `data` 当参数调进去。**没有 match、没有动态分配、没有虚表查找之外的开销**——和 C++ 虚函数调用一个量级。
 
 **这就解决了问题 1（类型擦除）**：
 
@@ -271,7 +298,32 @@ flowchart TD
 
 **也解决了问题 4（Send + Sync）**：
 
-- `data: *const ()` 本身既不 Send 也不 Sync，但**Waker 整个类型实现了 Send + Sync**——前提是实现者保证 vtable 里的四个回调线程安全。
+- `data: *const ()` 本身既不 Send 也不 Sync（裸指针默认两者都不是），但 `std::task::Waker` 这个**包装类型**手动实现了 `Send + Sync`。代价转移给了实现者：构造 `RawWaker` 的人必须保证 vtable 里的四个回调在任意线程调用都安全。Tokio 两条路径都满足——下面会看到它们要么基于 `Arc`（线程安全引用计数），要么基于任务 `Header.state` 的原子操作。
+
+#### data + vtable 就是"手卷一张 `dyn` 胖指针"
+
+值得点明：`RawWaker` 在内存上跟一个 `&dyn Trait`（trait object 胖指针）**几乎一模一样**——都是 `(数据指针, vtable 指针)` 两根字宽。区别只有两点：
+
+| | `&dyn Trait`（编译器生成）| `RawWaker`（手卷）|
+|---|---|---|
+| vtable 谁造的 | 编译器为每个 `impl Trait for T` 自动生成 | **实现者手写**那张 `RawWakerVTable` |
+| vtable 内容 | drop + size + align + 各 trait 方法 | 固定四项：`clone` / `wake` / `wake_by_ref` / `drop` |
+| 为何手卷 | —— | 标准库不能假设"叫醒对象"是 `Box` 还是 `Arc` 还是裸 `Header`，干脆让实现者自己定义这四个动作 |
+
+所以 `Waker` 的本质就是：**标准库定死了 trait object 的"形状"（四个方法的签名），但把 vtable 的"内容"交给运行时填**。这比真正的 `dyn Trait` 更灵活——`data` 可以是 `Arc` 裸指针、可以是 `*const Header`，甚至可以是一个整数 token，标准库一概不关心。
+
+#### vtable 四项各自的 unsafe 语义
+
+四个函数指针签名都是 `unsafe fn(*const ()) -> ...`，`*const ()` 永远是当初 `RawWaker::new(data, vtable)` 里那个 `data`。`unsafe` 的契约统一是：**传进来的 `data` 必须是本 vtable 配套的构造逻辑产生的那个指针**，否则四个函数把它 cast 回具体类型时就是未定义行为。逐项看它们对引用计数/所有权的影响：
+
+| vtable 项 | 签名 | 对"那一份引用"做什么 | 调用后 data 还有效吗 |
+|-----------|------|---------------------|---------------------|
+| `clone` | `fn(*const ()) -> RawWaker` | **多造一份**所有权（ref +1），返回新 `RawWaker` | 有效（现在有两份）|
+| `wake` | `fn(*const ())` | **消费**调用者这一份，唤醒后即归还/转移 | 失效（所有权已被 take 走）|
+| `wake_by_ref` | `fn(*const ())` | **借用**，自己不消费；内部若要入队则另造一份 | 有效（调用者仍持有）|
+| `drop` | `fn(*const ())` | **销毁**调用者这一份（ref -1，归零则释放）| 失效 |
+
+标准库 `Waker` 的安全方法正是对这四项的薄封装：`waker.clone()` → `clone`，`waker.wake()`（消费 `self`）→ `wake`，`waker.wake_by_ref()` → `wake_by_ref`，`drop(waker)` → `drop`。所有 `unsafe` 都被关在 vtable 实现里，**用户侧 `Waker` 是 100% 安全的**——这正是类型擦除想要的封装。
 
 ### 优化 2：为什么 vtable 有 wake 和 wake_by_ref 两个函数
 
@@ -324,15 +376,17 @@ waker.wake_by_ref();   // 借用，下次还能再用
 
 ### 优化 3：clone 通过引用计数
 
-Tokio 给任务对象内嵌一个 `state: AtomicUsize`，高位是引用计数。clone 就是 `ref_inc`：
+Tokio 给任务对象内嵌一个 `state: AtomicUsize`，**低 6 位是状态标志位，bit 6 及以上才是引用计数**（每加一份引用就是 `+= 1 << 6`，源码里叫 `REF_ONE`）。clone 就是 `ref_inc`：
 
 ```rust
 unsafe fn clone_waker(ptr: *const ()) -> RawWaker {
     let header = NonNull::new_unchecked(ptr as *mut Header);
-    header.as_ref().state.ref_inc();        // 引用计数 +1
+    header.as_ref().state.ref_inc();        // 引用计数 +1（即 state += REF_ONE）
     raw_waker(header)                        // 返回相同 data + vtable 的新 RawWaker
 }
 ```
+
+把引用计数和状态位塞进**同一个** `AtomicUsize` 是个有意思的设计：clone/drop 改高位、wake 改低位的 NOTIFIED，它们用的是同一个原子变量，但因为操作的是不相交的位段，配合 CAS/fetch_update 能各自正确推进而不互相破坏。这样一个任务的"还有几个 Waker 引用着我"和"我现在是不是已经入队了"只需一次原子读就能同时拿到。
 
 **注意 clone 不分配任何堆**——只一次原子加一。这跟 `Box<dyn Fn>` 每 clone 一次 alloc 一次形成天壤之别。
 
@@ -386,23 +440,25 @@ fn will_wake(&self, other: &Waker) -> bool {
 }
 ```
 
-它**比较 vtable 指针的地址**。
+它**比较 vtable 指针的地址**（`ptr::eq`），外加 data 指针相等。注意它比的是**指针地址**而非函数指针内容：哪怕两张 vtable 里四个函数指针逐一相等，只要它们是两个不同的 `RawWakerVTable` 实例，地址不同，`will_wake` 就返回 false。
 
-如果每个任务用不同的 `RawWakerVTable` 实例（即使函数指针内容一样），地址不同，`will_wake` 永远 false——这是 rust-lang/rust#66281 的真实历史 bug。
+这正是 rust-lang/rust#66281 的真实历史 bug：当年标准库的某些 `Waker` 实现每次构造时新建一份 vtable（哪怕内容相同），导致 `will_wake` 几乎永远返回 false，把"省一次重新注册"的优化彻底废掉。修复办法就是**让 vtable 成为唯一的 `'static` 实例**。
 
-Tokio 在 `task/waker.rs` 解决方案：
+Tokio 在 `task/waker.rs:162` 的解决方案：
 
 ```rust
+// waker.rs:162 —— 全 runtime 唯一的一份 static
 static WAKER_VTABLE: RawWakerVTable =
     RawWakerVTable::new(clone_waker, wake_by_val, wake_by_ref, drop_waker);
 
+// waker.rs:168
 fn raw_waker(header: NonNull<Header>) -> RawWaker {
     let ptr = header.as_ptr() as *const ();
-    RawWaker::new(ptr, &WAKER_VTABLE)        // ← 全局唯一的 static
+    RawWaker::new(ptr, &WAKER_VTABLE)        // ← 永远指向同一个 static
 }
 ```
 
-**所有任务共用同一个 `static WAKER_VTABLE`**——区分任务靠 `data` 指针（即任务的 Header 地址），区分实现靠静态 vtable。
+**所有任务共用同一个 `static WAKER_VTABLE`**——区分任务靠 `data` 指针（即任务的 Header 地址），区分实现靠静态 vtable。`&WAKER_VTABLE` 取的是同一个静态变量的地址，所以同一任务的原 Waker 和它 clone 出来的 Waker，`data` 相同（同一 Header）、`vtable` 也相同（同一 static），`will_wake` 必然为 true。
 
 ```mermaid
 flowchart LR
@@ -437,26 +493,42 @@ Tokio 的两个 wake 场景，分别在不同文件：
 
 | 场景 | 文件 | data 指向 | wake 真实动作 |
 |------|------|-----------|---------------|
-| **block_on** | `runtime/park.rs:390` `unparker_to_raw_waker` | `Arc<Inner>` 的裸指针（含 condvar）| `unpark` —— 把线程从 condvar 上叫醒 |
-| **任务调度** | `runtime/task/waker.rs:162` `raw_waker` | `*const Header`（任务对象头部）| 把任务推回 `Schedule::schedule` 队列 |
+| **block_on 线程级** | `runtime/park.rs:390` `unparker_to_raw_waker` | `Arc<Inner>` 的裸指针（`Inner` 含 condvar）| `unpark` —— 把线程从 condvar 上叫醒 |
+| **任务调度级** | `runtime/task/waker.rs:168` `raw_waker` | `*const Header`（任务对象头部）| 把任务推回 `Schedule::schedule` 队列 |
+
+一个关键差别：**block_on 路径的 vtable 不是具名 static**。`park.rs` 是在 `unparker_to_raw_waker` 内部**内联**构造的：
+
+```rust
+// park.rs:390
+unsafe fn unparker_to_raw_waker(unparker: Arc<Inner>) -> RawWaker {
+    RawWaker::new(
+        Inner::into_raw(unparker),                                    // data
+        &RawWakerVTable::new(clone, wake, wake_by_ref, drop_waker),   // vtable
+    )
+}
+```
+
+这里 `&RawWakerVTable::new(...)` 看似每次都新建，实则不然——它是一个**常量表达式**，编译器会做 const-promotion，把它提升成一个隐藏的 `'static`，全程序只有一份地址。所以 block_on 路径的 `will_wake` 同样成立，只是它不像任务级那样有个**显式具名**的 `static WAKER_VTABLE`。两条路径殊途同归：vtable 必须是 `'static` 且唯一。
 
 ```mermaid
 flowchart LR
-    subgraph BO["block_on Waker - park.rs"]
-        BO1["data = Arc Inner 裸指针"]
-        BO2["vtable = PARK_VTABLE"]
-        BO3["wake 实现 - Arc::from_raw 然后 unpark"]
-        BO1 --> BO2 --> BO3
+    subgraph BO["block_on 线程级 Waker - park.rs"]
+        BO1["data = Arc Inner 裸指针 - Inner 持有 condvar"]
+        BO2["vtable = 内联常量 - 经 const-promotion 成隐藏 'static"]
+        BO3["wake 实现 - Inner::from_raw 重组 Arc 然后 unpark - swap NOTIFIED + condvar notify_one"]
+        BO4["叫醒目标 = 阻塞在 block_on 的那个线程 - 不依赖 runtime"]
+        BO1 --> BO2 --> BO3 --> BO4
     end
 
-    subgraph TASK["任务级 Waker - task/waker.rs"]
-        T1["data = Header 指针"]
-        T2["vtable = WAKER_VTABLE 全 runtime 共享"]
-        T3["wake 实现 - state CAS 设 NOTIFIED 然后 Schedule::schedule"]
-        T1 --> T2 --> T3
+    subgraph TASK["任务调度级 Waker - task/waker.rs"]
+        T1["data = *const Header 任务头部"]
+        T2["vtable = &amp;WAKER_VTABLE 具名 static 全 runtime 共享"]
+        T3["wake 实现 - transition_to_notified_by_val 设 NOTIFIED 然后 Schedule::schedule"]
+        T4["叫醒目标 = 把任务塞回调度队列 - 经 vtable scheduler_offset 找到 Arc Handle"]
+        T1 --> T2 --> T3 --> T4
     end
 
-    note["同一个 RawWaker 结构 不同 data + 不同 vtable 实现"]
+    note["同一个 RawWaker 结构 - 不同 data + 不同 vtable 实现 - 编码两套截然不同的 wake 语义"]
     BO -.-> note
     TASK -.-> note
 ```
@@ -489,9 +561,32 @@ unsafe fn wake_by_val(ptr: *const ()) {
 }
 ```
 
-`data` 是任务对象 `Cell<T,S>` 的 Header 地址。任务对象是 `repr(C)` 布局（详见 `tokio-task-scheduler-deep-dive` 系列），通过 vtable 里写死的偏移量可以从 Header 找到 Core 字段中的 `scheduler: Arc<Handle>`——也就是说，wake 的目标 runtime 是**直接挂在任务自身上**，不依赖 thread_local。
+`data` 是任务对象 `Cell<T,S>` 的 Header 地址。任务对象是 `repr(C)` 布局（详见 `tokio-task-scheduler-deep-dive` 系列），`Header` 是 `Cell` 的第一个字段，所以 `*mut Cell` 与 `*mut Header` 零偏移互转。通过 vtable 里写死的 `scheduler_offset`（`raw.rs` 在编译期按 `repr(C)` 规则算好），可以从 Header 找到 `Core` 字段中的 `scheduler: S`（多线程下即 `Arc<Handle>`）——也就是说，wake 的目标 runtime 是**直接挂在任务自身上**。
 
-**问题 5 解决**：Waker 是统一的接口，data + vtable 编码两套不同语义。
+#### 任务级 Waker 为什么是 `Send + Sync`，且不依赖 thread_local
+
+这是任务级路径和 block_on 路径最深的一处区别，也是很多人误解的地方：**唤醒一个任务，不需要知道"当前线程在哪个 runtime 里"**。
+
+`wake_by_val(ptr)` 只拿到一个 `*const Header`。它要把任务塞回调度队列，靠的是这条链：
+
+```mermaid
+flowchart LR
+    A["wake 收到 data = *const Header"]
+    B["Header.vtable.scheduler_offset - 编译期算好的字节偏移"]
+    C["Header 地址 + offset - 定位 Core.scheduler: S"]
+    D["S = Arc Handle - 任务自带的调度器句柄"]
+    E["Schedule::schedule(task) - 入队到那个 runtime"]
+    A --> B --> C --> D --> E
+```
+
+关键点：**调度器句柄是顺着 `data` 指针在堆上的任务对象里取出来的，不查任何 thread_local**。这就是任务级 Waker 能安全 `Send + Sync` 的根本原因——
+
+- IO driver 线程、定时器线程、甚至另一个 runtime 的线程，拿到这个 Waker 调 `wake()`，都能正确把任务投回它**原本所属**的 runtime；
+- 反观 block_on 路径：它的 `data` 是 `Arc<Inner>`（condvar），叫醒的是"那个具体在 park 的线程"，同样不查 thread_local，所以也 `Send + Sync`。
+
+两条路径都做到"叫醒目标完全编码在 `data` 里，不依赖调用线程的上下文"——这正是 `Waker: Send + Sync` 这个约定能成立的实现前提。对比一下：如果 wake 时需要 `current_runtime()` 之类的 thread_local，那从 IO 线程调 wake 就会找错 runtime，`Send` 就成了假的。
+
+**问题 5 解决**：Waker 是统一的接口，data + vtable 编码两套不同语义，且两套都把"叫醒谁"完整塞进了 `data`。
 
 ### 优化 6：WakerRef —— 避免热路径上的引用计数抖动
 
@@ -508,7 +603,9 @@ fn poll_task(header: NonNull<Header>) {
 
 但这里有个浪费：**poll 入口不需要"拥有"Waker**——它只是借给 future 看一眼。如果 future 不 clone（只是 wake_by_ref 或者根本没用到），那个 ref_inc/ref_dec 完全白做。
 
-`task/waker.rs:23` 的 `WakerRef`：
+注意：上面这段朴素写法里 `Waker::from_raw` 本身**并不** ref_inc（它只是把已有的一份所有权包进 `Waker`）。真正多余的原子操作是结尾 `waker` 离开作用域时 `drop_waker` 触发的那次 ref_dec——它配的是一份"凭空"的所有权。`WakerRef` 要消掉的正是这次 drop。
+
+`task/waker.rs:26` 的 `WakerRef`：
 
 ```rust
 pub(super) struct WakerRef<'a, S: 'static> {
@@ -581,32 +678,45 @@ future 内部如果真要 `cx.waker().clone()`，那次 clone 仍正常 ref_inc�
 
 ### 优化 7：状态位 NOTIFIED 让 wake 幂等
 
-任务对象的 `Header.state` 是个 `AtomicUsize`，里面用低 6 位编码状态标志（高位是 ref_count）：
+任务对象的 `Header.state` 是个 `AtomicUsize`，低 6 位编码状态标志，bit 6 及以上是 ref_count（见 `task/state.rs`）：
 
 ```
-bit 2  NOTIFIED   存在一个 Notified 句柄（任务已入队）
-bit 0  RUNNING    任务正在被 poll
-bit 1  COMPLETE   future 已完成
-... 等等
+bit 0  RUNNING        任务正在被 poll（充当互斥锁）
+bit 1  COMPLETE       future 已完成并 drop
+bit 2  NOTIFIED       存在一个 Notified 句柄（任务已入队，等待被 poll）
+bit 3  JOIN_INTEREST  JoinHandle 仍存活
+bit 4  JOIN_WAKER     JoinHandle 的 waker 已注册
+bit 5  CANCELLED      任务被请求取消
+bit 6+ ref_count      引用计数（每份 = REF_ONE = 1 << 6）
 ```
 
-`wake_by_val` 内部会 CAS 设置 NOTIFIED 位：
+`wake_by_val` 不是简单"CAS 设 NOTIFIED 位就完事"——它走的是 `transition_to_notified_by_val`，根据当前生命周期分三种情况决定**要不要真正入队**。这正是幂等的来源：
 
 ```mermaid
 flowchart TD
-    W0["wake_by_val ptr"]
-    W1["state CAS 尝试设置 NOTIFIED 位"]
-    W2{"之前 NOTIFIED 已置 1"}
-    W3["跳过 - 任务已经在队列里 不重复入队"]
-    W4["调 vtable schedule(task)"]
-    W5["进调度器 - LIFO slot run_queue 或 inject"]
+    W0["wake_by_val - 调用者持有一份引用计数"]
+    W1["fetch_update 读当前 state 快照"]
+    Q1{"任务在 RUNNING 中"}
+    Q2{"已 COMPLETE 或 已 NOTIFIED"}
 
-    W0 --> W1 --> W2
-    W2 -->|"是"| W3
-    W2 -->|"否"| W4 --> W5
+    R1["设 NOTIFIED 位 - 消费调用者引用 - 让正在 poll 的线程负责重新调度 - DoNothing 不入队"]
+    R2["消费调用者引用 - 已完成或已在队列里 不重复入队 - 引用归零则 Dealloc"]
+    R3["Idle 且未通知 - 设 NOTIFIED + ref_inc - Submit 真正入队"]
+
+    SUB["schedule(Notified) - 进 LIFO slot / run_queue / inject"]
+
+    W0 --> W1 --> Q1
+    Q1 -->|"是"| R1
+    Q1 -->|"否"| Q2
+    Q2 -->|"是"| R2
+    Q2 -->|"否 Idle"| R3 --> SUB
 ```
 
-效果：**对同一个任务连续 wake 多次，只有第一次实际 enqueue**，后续被跳过。避免重复调度浪费。
+三条分支里**只有最后一条（Idle 且未通知）会真正 `schedule` 入队**。效果：
+
+- 任务**正在被 poll** 时来的 wake：只置 NOTIFIED 位，由当前 poll 结束后的 `transition_to_idle` 看到这个位再重新入队——避免一边 poll 一边又入队造成两个线程同时跑同一任务。
+- 任务**已经在队列里**（NOTIFIED 已置）时来的 wake：直接跳过，不重复入队。
+- 所以**对同一个任务连续 wake 多次，最多只有一次实际 enqueue**，多余的 wake 被状态位吸收。这就是"wake 幂等"的精确含义。
 
 ---
 
@@ -677,7 +787,9 @@ impl UnparkThread {
 }
 ```
 
-把 `Arc<Inner>`（即 ParkThread 的 condvar 状态）包装成一个 `Waker`，data 指向 Arc，vtable 是 PARK_VTABLE。当 future 拿到这个 Waker 调 `wake()`，最终走到 `Inner::unpark`——把 main 线程从 `condvar.wait` 上叫醒。
+把 `Arc<Inner>`（即 ParkThread 的 condvar 状态）包装成一个 `Waker`，data 指向 Arc，vtable 是 `unparker_to_raw_waker` 里那张内联常量 vtable（const-promotion 成 `'static`，见优化 5）。当 future 拿到这个 Waker 调 `wake()`，最终走到 `Inner::unpark`——把 main 线程从 `condvar.wait` 上叫醒。
+
+注意一个容易混淆的点：这里 `Inner.state` 里的 `NOTIFIED` 是 **park 模块自己的线程状态**（`EMPTY` / `PARKED` / `NOTIFIED` 三态，见 park.rs 顶部），和任务级 `Header.state` 里那个 `NOTIFIED` 位**完全是两回事**——一个管"线程睡没睡"，一个管"任务入没入队"。两条 Waker 路径连"NOTIFIED"这个名字都撞了，但语义独立。
 
 完整时序：
 
@@ -689,7 +801,7 @@ sequenceDiagram
     participant W as "Waker - data Arc Inner"
     participant FUT as "用户 future"
     participant EVT as "事件源 IO timer ..."
-    participant CV as "condvar"
+    participant CV as "Inner condvar + state"
 
     T->>CPT: park.block_on(f)
     CPT->>CPT: waker = self.waker
@@ -699,11 +811,11 @@ sequenceDiagram
     FUT->>EVT: 注册 cloned waker
     FUT-->>CPT: Pending
 
-    CPT->>CV: park - condvar wait
+    CPT->>CV: park - 慢路径 state 设 PARKED 后 condvar wait
     Note over T: 线程进 OS wait 队列 CPU 完全空闲
 
     Note over EVT: 事件就绪
-    EVT->>W: waker.wake
+    EVT->>W: waker.wake - Inner::from_raw 重组 Arc
     W->>CV: state.swap NOTIFIED 加 condvar notify_one
     CV->>T: 唤醒
     T->>FUT: 重新 poll

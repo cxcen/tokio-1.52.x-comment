@@ -25,7 +25,7 @@ sequenceDiagram
     participant Queue as 调度队列
 
     User->>Spawn: tokio::spawn(future)
-    Spawn->>Spawn: 检查 size_of(future) > BOX_FUTURE_THRESHOLD (2048)
+    Spawn->>Spawn: 检查 size_of(future) > BOX_FUTURE_THRESHOLD
     alt 超过阈值
         Spawn->>Spawn: Box::pin(future) 自动装箱
     end
@@ -45,7 +45,9 @@ sequenceDiagram
 
 ### BOX_FUTURE_THRESHOLD
 
-`task/spawn.rs` 中定义 `BOX_FUTURE_THRESHOLD = 2048`。当用户 Future 超过此大小时，`tokio::spawn` 在提交前自动 `Box::pin` 以减少栈帧大小和任务对象的内联开销。用户无感知。
+`runtime/mod.rs` 中定义 `BOX_FUTURE_THRESHOLD`，且按编译模式取值：debug（`debug_assertions`）下为 **2048** 字节，release 下为 **16384** 字节。当用户 Future 超过此大小时，`tokio::spawn` 在提交前自动 `Box::pin`，以减少栈帧大小和任务移动开销。用户无感知。
+
+> 注意：阈值不是定义在 `task/spawn.rs`，而是 `runtime/mod.rs`；`spawn.rs` 只是 `use` 它。`spawn_blocking`、`Builder::spawn` 等入口也复用同一常量。
 
 ### 为什么不能在 runtime 外调用
 
@@ -184,12 +186,13 @@ Context::run_task(task, core)
 |------|-----------|--------|
 | new_task 创建后 | 3 | Task(OwnedTasks) + Notified(queue) + JoinHandle(user) |
 | Notified 入队 | 3 | 同上 |
-| Worker dequeue + transition_to_running | 3→2* | Task(OwnedTasks) + JoinHandle(user) |
-| poll 返回 Pending，无 wake | 2 | Task + JoinHandle（Notified 引用已消费） |
-| poll 返回 Pending，期间有 wake | 3 | Task + **新** Notified(ref_inc) + JoinHandle |
-| poll 返回 Ready → complete | 2→1→0 | release 消费 Task 引用，terminal 消费最后引用 |
+| dequeue，`transition_to_running` 成功 | 3 | Task + JoinHandle + **poll 引用**（原 Notified 引用，success 路径不 dec） |
+| poll 返回 Pending，无 wake → `transition_to_idle` Ok | 3→2 | Task + JoinHandle（poll 引用在此 `ref_dec` 释放） |
+| poll 返回 Pending，期间有 wake → `transition_to_idle` OkNotified | 3 | Task + **新** Notified + JoinHandle（`ref_inc` 新建；原 poll 引用经 `yield_now` 返回后 `drop_reference`，净 0） |
+| poll 返回 Ready → complete（JoinHandle 仍存活） | 3→1 | `release` 返回 `Some` → `transition_to_terminal(2)` 释放 poll + owned；剩 JoinHandle 持 `Finished` 输出 |
+| JoinHandle 读取输出后 drop | 1→0 | `dealloc` |
 
-*`transition_to_running` 消费 Notified 的引用是隐含的——进入 RUNNING 后不再需要 Notified 句柄。
+> **关于 `transition_to_running` 与引用计数**：success 路径只设置 `RUNNING`、清除 `NOTIFIED`，**不** `ref_dec`——原本属于 `Notified` 的那一个引用计数转化为"poll 引用"，随正在运行的任务存活。它的释放发生在 `transition_to_idle`（poll 返回 Pending 且期间无 wake 时 `ref_dec`），或被 `complete` 流程的 `transition_to_terminal` 接管。只有 `transition_to_running` 的 `Failed` / `Dealloc` 分支（任务已 RUNNING 或已 COMPLETE）才会立即 `ref_dec`。
 
 ---
 

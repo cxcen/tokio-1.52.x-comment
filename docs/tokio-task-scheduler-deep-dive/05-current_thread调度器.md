@@ -115,8 +115,9 @@ flowchart TB
 ```rust
 impl Wake for Handle {
     fn wake_by_ref(self) {
-        shared.woken.swap(true, Release);
-        if 不在当前调度器上下文中 {
+        // swap 返回旧值：只有从 false→true 的那个线程负责 unpark，合并重复唤醒
+        let already_woken = shared.woken.swap(true, Release);
+        if !already_woken && 不在当前调度器上下文中 {
             driver.unpark();  // 中断 park，让主循环重新检查 woken
         }
     }

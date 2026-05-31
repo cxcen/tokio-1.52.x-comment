@@ -9,11 +9,11 @@
 
 这一章会说清三件事：
 
-1. `tokio::spawn` 不带 self，靠 **thread_local 变量 `CONTEXT`** 找到当前 runtime——每个线程独立一份"身份证"。
-2. `enter_runtime` 在 `block_on` 入口和每个 worker 入口都把"身份证"写进去，离开时 RAII 自动撤销。
-3. spawn 路由分两层：先靠 `CONTEXT.current` 决定投到哪个 runtime；再靠 `CONTEXT.scheduler` 决定能否走本地快路径。
+1. `tokio::spawn` 不带 self，靠 **thread_local 变量 `CONTEXT`** 找到当前 runtime——每个线程独立一份"身份证"（`CONTEXT.current`）。
+2. `enter_runtime` 在 `block_on` 入口和每个 worker 入口都把"身份证"写进去，离开时 RAII（`EnterRuntimeGuard` + `SetCurrentGuard`）自动撤销。
+3. spawn 路由分两层：先靠 `CONTEXT.current`（身份证）决定投到哪个 runtime；再靠 `CONTEXT.scheduler`（工牌）决定能否走本地快路径。
 
-读完之后你会知道：thread_local 是什么、为什么用它而不是全局变量、嵌套 runtime 怎么工作、`block_in_place` 为什么要让出 core。
+读完之后你会知道：thread_local 为什么比全局静态更适合、`HandleCell` 怎么用"RefCell + 深度计数"实现栈式覆盖、嵌套 runtime 为什么 `block_on` 禁止而 `Handle::enter()` 允许、`block_in_place` 为什么要让渡 core。
 
 ---
 
@@ -196,17 +196,42 @@ worker 线程 W 属于 rt_a。它正在跑某个任务时，user code 拿到了 
 
 ### 优化 1：用 thread_local 而非全局静态
 
-`runtime/context.rs:115`：
+先把两种方案的取舍摆在一起看。全局静态是"一个进程一份、所有线程共享、读写要 atomic/锁"；thread_local 是"一个线程一份、互不可见、读写无锁"。spawn 要回答的"我现在属于哪个 runtime"本质上是**线程级别的问题**——同一时刻，main 线程可能在 rt_a 的 block_on 里，而某个 worker 线程属于 rt_b。这天然就该存在线程上，而不是进程上。
+
+```mermaid
+flowchart TB
+    subgraph G["方案 A：全局 static - 进程一份"]
+        GA["所有线程共享同一格子"]
+        GB["只能记一个 当前 runtime"]
+        GC["多 runtime / 嵌套 / 测试隔离 全都塞不下"]
+        GD["读写要 atomic 或锁 - 热路径有开销"]
+        GA --> GB --> GC
+        GA --> GD
+    end
+
+    subgraph L["方案 B：thread_local - 每线程一份"]
+        LA["每个线程私有格子 - 互不可见"]
+        LB["main 线程记 rt_a worker 线程记 rt_b - 各记各的"]
+        LC["天然支持多 runtime / 测试隔离"]
+        LD["读写无锁 - 跟普通变量一样快"]
+        LA --> LB --> LC
+        LA --> LD
+    end
+```
+
+为什么"线程级别"恰好够用？因为 Tokio 的执行模型里，**一个线程在任一时刻只可能在驱动一个 runtime**：要么是 main 线程在某个 `block_on` 中，要么是某个 worker 线程在跑它所属 runtime 的任务。把"当前 runtime"挂在线程上，既精确又零成本——这正是 `tokio::spawn` 敢不带 `self` 的底气。
+
+`runtime/context.rs:124`：
 
 ```rust
 tokio_thread_local! {
     static CONTEXT: Context = const {
         Context {
             thread_id: Cell::new(None),
-            current: HandleCell::new(),                          // 当前活跃 Handle
-            scheduler: Scoped::new(),                            // worker 内部 Context
+            current: current::HandleCell::new(),                 // 身份证：当前活跃 Handle
+            scheduler: Scoped::new(),                            // 工牌：worker 内部 Context
             current_task_id: Cell::new(None),
-            runtime: Cell::new(EnterRuntime::NotEntered),        // 进入状态
+            runtime: Cell::new(EnterRuntime::NotEntered),        // 是否在驱动 runtime
             rng: Cell::new(None),
             budget: Cell::new(coop::Budget::unconstrained()),
         }
@@ -214,20 +239,24 @@ tokio_thread_local! {
 }
 ```
 
-七个字段各司其职：
+> 上面是简化展示。真实的 `Context`（`context.rs:66`）多数字段都带 `#[cfg(feature = "rt")]`，并在 taskdump 特性下额外有一个 `trace` 字段；这里只列与 spawn 定位相关的核心字段。
+
+各字段各司其职（按 `struct Context` 真实字段名）：
 
 ```mermaid
 flowchart TB
     subgraph CTX["thread_local CONTEXT - 每线程一份"]
-        F1["thread_id - 懒分配线程 ID"]
-        F2["current HandleCell - 当前 scheduler Handle 支持嵌套栈"]
-        F3["scheduler Scoped - worker 内部 Context Core + Defer"]
-        F4["current_task_id - 当前正在 poll 的任务 ID"]
-        F5["runtime EnterRuntime - NotEntered 或 Entered allow_block_in_place"]
-        F6["rng - 随机数种子"]
-        F7["budget - coop 预算 默认 128"]
+        F1["thread_id Cell&lt;Option&lt;ThreadId&gt;&gt; - 懒分配线程 ID 首次读取才分配"]
+        F2["current HandleCell - 身份证 当前 scheduler::Handle 支持嵌套栈"]
+        F3["scheduler Scoped&lt;scheduler::Context&gt; - 工牌 worker 内部 Context Core + defer"]
+        F4["current_task_id Cell&lt;Option&lt;Id&gt;&gt; - 当前正在 poll 的任务 ID 供 task::id()"]
+        F5["runtime Cell&lt;EnterRuntime&gt; - NotEntered 或 Entered allow_block_in_place"]
+        F6["rng Cell&lt;Option&lt;FastRand&gt;&gt; - select! 随机分支用的线程局部种子"]
+        F7["budget Cell&lt;coop::Budget&gt; - coop 预算 TLS 初值 unconstrained 每次 poll 重置为 128"]
     end
 ```
+
+注意 `budget` 这一行的细节：TLS 里的**初始值是 `unconstrained()`（无限制）**，只有真正进入一次任务 poll 时才会被 `coop::budget` 重置为 `Budget::initial()`（即 `128`，见 `task/coop/mod.rs:100`）。这就是为什么"运行时之外"的代码不会受 coop 预算约束。
 
 #### 用"身份证 + 工牌"类比理解 current vs scheduler
 
@@ -269,35 +298,39 @@ flowchart LR
 
 后面所有路由判断都建立在这两个字段上。
 
-### 优化 2：`HandleCell` 支持嵌套栈
+### 优化 2：`HandleCell` 用 `RefCell + 深度计数`实现栈式覆盖
 
-`runtime/context/current.rs`：
+`runtime/context/current.rs:52`，`HandleCell` 只有两个字段：
 
 ```rust
 pub(super) struct HandleCell {
-    handle: RefCell<Option<scheduler::Handle>>,
-    depth: Cell<usize>,             // 嵌套深度
-}
-
-pub(crate) fn try_set_current(handle: &scheduler::Handle) -> Option<SetCurrentGuard> {
-    CONTEXT.try_with(|ctx| ctx.set_current(handle)).ok()
-}
-
-impl Context {
-    pub(super) fn set_current(&self, handle: &scheduler::Handle) -> SetCurrentGuard {
-        let old_handle = self.current.handle.borrow_mut().replace(handle.clone());
-        let depth = self.current.depth.get();
-        self.current.depth.set(depth + 1);
-        SetCurrentGuard {
-            prev: old_handle,
-            depth: depth + 1,
-            _p: PhantomData,
-        }
-    }
+    handle: RefCell<Option<scheduler::Handle>>,   // 当前活跃 Handle
+    depth: Cell<usize>,                            // 嵌套深度（只用于校验 drop 顺序）
 }
 ```
 
-每次 `set_current` 把旧 handle 保存到 guard，depth +1。`Drop` 时还原：
+这里有个容易误解的点：**`depth` 不是栈、也不保存任何 Handle**。真正的"栈元素"——上一层的 Handle——保存在每个 `SetCurrentGuard` 的 `prev` 字段里（在调用方的栈上）。`HandleCell` 只持有"最顶层那一个"Handle，`depth` 仅仅是个计数器，用来在 drop 时校验 guard 是否按 LIFO 顺序释放。换句话说，**嵌套栈是由"TLS 顶格 + 一串 guard 的 prev"共同构成的**，这是一种很轻量的链式覆盖。
+
+`try_set_current` 返回 `Option`（TLS 已销毁时为 `None`），核心逻辑在 `Context::set_current`（`current.rs:93`）：
+
+```rust
+pub(super) fn set_current(&self, handle: &scheduler::Handle) -> SetCurrentGuard {
+    // 替换顶格 Handle，把旧的存进 guard。clone 只克隆 Arc 引用句柄，不复制 runtime。
+    let old_handle = self.current.handle.borrow_mut().replace(handle.clone());
+    let depth = self.current.depth.get();
+
+    assert!(depth != usize::MAX, "reached max `enter` depth");
+
+    let depth = depth + 1;
+    self.current.depth.set(depth);
+
+    SetCurrentGuard { prev: old_handle, depth, _p: PhantomData }
+}
+```
+
+`scheduler::Handle` 是个枚举（`CurrentThread(Arc<…>)` / `MultiThread(Arc<…>)`，见 `scheduler/mod.rs:62`），所以 `handle.clone()` 只是 `Arc` 引用计数 +1，开销极小——这让"压栈/弹栈"成本几乎可以忽略。
+
+`Drop` 时按栈还原，并且**带一道 LIFO 顺序校验**（`current.rs:128`）：
 
 ```rust
 impl Drop for SetCurrentGuard {
@@ -305,16 +338,22 @@ impl Drop for SetCurrentGuard {
         CONTEXT.with(|ctx| {
             let depth = ctx.current.depth.get();
             if depth != self.depth {
-                panic!("EnterGuard values dropped out of order ...");
+                if !std::thread::panicking() {
+                    panic!("`EnterGuard` values dropped out of order. ...");
+                } else {
+                    // 已经在 panic 展开中：不再触发二次 panic（否则进程直接 abort）
+                    return;
+                }
             }
-            *ctx.current.handle.borrow_mut() = self.prev.take();
+            *ctx.current.handle.borrow_mut() = self.prev.take();   // 弹回上一层
             ctx.current.depth.set(depth - 1);
         });
-    }
-}
+    }}
 ```
 
-**关键**：guard 必须按 LIFO 顺序 drop，否则 panic——这保证了嵌套切换的栈语义。
+**关键**：guard 必须按 LIFO 顺序 drop，否则 `depth` 对不上就 panic。注意它还特意判断了 `std::thread::panicking()`——如果当前已经在 panic 展开过程中，就不再触发新 panic（避免 double-panic 直接 abort 进程），代价是此时 Handle 栈会留在不一致状态（但反正线程要挂了）。这道校验保证了正常路径上嵌套切换严格遵守栈语义。
+
+下面的时序图展示嵌套 `Handle::enter()` 如何逐层弹回：
 
 ```mermaid
 sequenceDiagram
@@ -326,28 +365,28 @@ sequenceDiagram
 
     U->>CTX: rt_a.handle.enter
     CTX->>G1: 创建 prev=None depth=1
-    Note over CTX: current=handle_a depth=1
+    Note over CTX: handle=handle_a depth=1
 
     U->>CTX: rt_b.handle.enter
     CTX->>G2: 创建 prev=handle_a depth=2
-    Note over CTX: current=handle_b depth=2
+    Note over CTX: handle=handle_b depth=2
 
-    U->>U: tokio::spawn → 投到 rt_b
+    U->>U: tokio::spawn 投到 rt_b
 
-    U->>G2: drop guard_b
-    G2->>CTX: 还原 current=handle_a depth=1
+    U->>G2: drop guard_b 校验 depth==2
+    G2->>CTX: 还原 handle=handle_a depth=1
 
-    U->>U: tokio::spawn → 投到 rt_a
+    U->>U: tokio::spawn 投到 rt_a
 
-    U->>G1: drop guard_a
-    G1->>CTX: 还原 current=None depth=0
+    U->>G1: drop guard_a 校验 depth==1
+    G1->>CTX: 还原 handle=None depth=0
 ```
 
 **问题 1（多 runtime）+ 问题 3（嵌套切换）一起解决**。
 
 ### 优化 3：`enter_runtime` —— 一套机制覆盖两种角色
 
-worker 线程和 block_on 调用方都要"写身份证"，但行为略有不同。Tokio 把它们统一到 `enter_runtime`（`runtime/context/runtime.rs:72`）：
+worker 线程和 block_on 调用方都要"写身份证"，但行为略有不同。Tokio 把它们统一到 `enter_runtime`（`runtime/context/runtime.rs:77`）：
 
 ```rust
 pub(crate) fn enter_runtime<F, R>(
@@ -361,8 +400,10 @@ where F: FnOnce(&mut BlockingRegionGuard) -> R,
         if c.runtime.get().is_entered() {
             None                                // 已经在 runtime 里 → 嵌套 block_on
         } else {
+            // 先打上 entered 标志，f 执行期间所有 TLS 查询都能看到“正在驱动 runtime”
             c.runtime.set(EnterRuntime::Entered { allow_block_in_place });
-            // 替换 rng 种子，保存旧种子
+
+            // 用 runtime 的种子派生新的 rng，保存旧种子（drop 时还原）
             let rng_seed = handle.seed_generator().next_seed();
             let mut rng = c.rng.get().unwrap_or_else(FastRand::new);
             let old_seed = rng.replace_seed(rng_seed);
@@ -370,7 +411,7 @@ where F: FnOnce(&mut BlockingRegionGuard) -> R,
 
             Some(EnterRuntimeGuard {
                 blocking: BlockingRegionGuard::new(),
-                handle: c.set_current(handle),  // 写 current
+                handle: c.set_current(handle),  // 压栈 current（复用优化 2 的机制）
                 old_seed,
             })
         }
@@ -379,7 +420,7 @@ where F: FnOnce(&mut BlockingRegionGuard) -> R,
     if let Some(mut guard) = maybe_guard {
         return f(&mut guard.blocking);
     }
-    panic!("Cannot start a runtime from within a runtime ...");
+    panic!("Cannot start a runtime from within a runtime. ...");
 }
 ```
 
@@ -391,194 +432,255 @@ flowchart TD
     E1{"CONTEXT.runtime 已经 Entered"}
     E2["panic - 嵌套 block_on 禁止"]
     E3["runtime = Entered allow_block_in_place"]
-    E4["替换 rng 种子 保留旧种子"]
+    E4["replace_seed 替换 rng 种子 保留旧种子"]
     E5["set_current(handle) - 压栈 current"]
     E6["生成 EnterRuntimeGuard - blocking handle old_seed"]
     E7["调 f(guard.blocking)"]
-    E8["guard drop - runtime 还 NotEntered current 弹栈 rng 还原"]
+    E8["guard drop - 见下方还原图"]
 
     E0 --> E1
     E1 -->|"是"| E2
     E1 -->|"否"| E3 --> E4 --> E5 --> E6 --> E7 --> E8
 ```
 
+注意 `EnterRuntimeGuard`（`runtime.rs:51`）这个结构本身就把三样东西打包成 RAII：`blocking`（阻塞驱动器守卫）、`handle`（一个 `SetCurrentGuard`，即优化 2 的 current 栈守卫）、`old_seed`（旧 rng 种子）。它的 `drop` 顺序很讲究——**`EnterRuntimeGuard::drop` 先跑，把 `runtime` 标志和 rng 种子还原；之后才轮到 `handle` 字段（`SetCurrentGuard`）析构，把 current 弹栈**：
+
+```mermaid
+flowchart TD
+    D0["EnterRuntimeGuard 离开作用域"]
+    D1["EnterRuntimeGuard::drop 先执行"]
+    D2["assert runtime 仍是 Entered"]
+    D3["runtime = NotEntered 退出驱动模式"]
+    D4["replace_seed old_seed 还原 rng 不污染外层 select! 序列"]
+    D5["字段按声明逆序析构 → handle: SetCurrentGuard::drop"]
+    D6["校验 depth 匹配 → current 弹回上一层 Handle"]
+    D7["blocking: BlockingRegionGuard 析构"]
+
+    D0 --> D1 --> D2 --> D3 --> D4 --> D5 --> D6 --> D7
+```
+
+为什么要分两步还原？因为 `runtime` 标志和 `current` 栈是**两件分离的事**（下一段详述）：`EnterRuntimeGuard` 只负责前者（标志 + 种子），后者完全交给 `SetCurrentGuard` 这套独立的栈机制。两者解耦，才能让"嵌套 `Handle::enter()` 改 current 但不改 runtime 标志"成为可能。
+
 **注意 `runtime` 标志 vs `current` 栈是分离的两件事**：
 
 - `runtime` 标志：是否处于"驱动 runtime 模式"——嵌套 `block_on` 触发 panic 就靠它
 - `current` 栈：当前任务投到哪个 runtime——可以嵌套切换
 
-这是分享提到的"嵌套 `block_on` panic 但 `Handle::enter()` 允许"的实现根因：
+这是分享提到的"嵌套 `block_on` panic 但 `Handle::enter()` 允许"的实现根因。一句话区分：**`block_on` 是"重入驱动"（一个线程不能同时驱动两个 runtime），`Handle::enter()` 是"切换语境"（只改 spawn 投向哪里，不重入驱动）**。前者动 `runtime` 标志，后者不动：
 
 ```mermaid
 flowchart LR
     BO["Runtime::block_on(future)"]
-    BO -->|"调 enter_runtime"| BOX["写 runtime=Entered 加 current"]
+    BO -->|"调 enter_runtime"| BOX["写 runtime=Entered 同时压栈 current"]
 
     HE["Handle::enter()"]
-    HE -->|"只调 try_set_current"| HEX["仅写 current 不改 runtime 标志"]
+    HE -->|"只调 try_set_current"| HEX["仅压栈 current 不碰 runtime 标志"]
 
-    note["嵌套 block_on 看到 runtime 已 Entered panic 嵌套 Handle::enter 不动 runtime 标志 允许"]
+    note["嵌套 block_on 看到 runtime 已 Entered → panic 重入驱动 嵌套 Handle::enter 不动 runtime 标志 → 允许 切换语境"]
     BOX -.-> note
     HEX -.-> note
 ```
 
 ### 优化 4：worker 线程同样调 `enter_runtime`
 
-worker 线程入口（简化）：
+worker 线程入口在 `scheduler/multi_thread/worker.rs:616` 的 `run(worker)`（简化）：
 
 ```rust
-fn worker_thread_main(handle: Arc<scheduler::Handle>, worker: Arc<Worker>) {
-    enter_runtime(&handle, true, |_blocking_guard| {
-        // worker run loop
-        run_worker(worker);
+fn run(worker: Arc<Worker>) {
+    // ...拿到 core、记录 thread_id...
+    let handle = scheduler::Handle::MultiThread(worker.handle.clone());
+
+    // 第一步：把当前线程接入运行时上下文（写 runtime 标志 + 压栈 current）
+    crate::runtime::context::enter_runtime(&handle, true, |_| {
+        let cx = scheduler::Context::MultiThread(Context {
+            worker,
+            core: RefCell::new(None),
+            defer: Defer::new(),
+        });
+        // 第二步：再把 worker 的 Context 挂进 CONTEXT.scheduler（戴上工牌）
+        context::set_scheduler(&cx, || {
+            let cx = cx.expect_multi_thread();
+            assert!(cx.run(core).is_err());   // 跑 worker 主循环
+        });
     });
-    // guard drop → 清 thread_local
+    // 离开闭包：guard drop，清掉 runtime 标志 + 弹栈 current
 }
 ```
 
-**同一套机制覆盖两种角色**——worker 启动时和 main 线程 `block_on` 进入时都写入 `CONTEXT`，离开时 RAII 还原。
+注意这里是**两层写入**：`enter_runtime` 写身份证（`current` + `runtime` 标志），`set_scheduler` 戴工牌（`scheduler`）。main 线程的 `block_on` 只做第一层、不做第二层——这正是后面"有身份证没工牌"的来源。
+
+**同一套机制覆盖两种角色**——worker 启动时和 main 线程 `block_on` 进入时都用 `enter_runtime` 写入 `CONTEXT`，离开时 RAII 还原。多线程 runtime 因此会调用 `enter_runtime` 很多次：1 次在 block_on 入口（main 线程），外加每个 worker 线程各 1 次。
 
 ```mermaid
 flowchart TD
-    subgraph PATH_A["路径 A main 线程"]
+    subgraph PATH_A["路径 A main 线程 block_on"]
         A1["main 调 rt.block_on(future)"]
         A2["Runtime::block_on_inner"]
         A3["self.enter 仅压栈 current 用于 spawn 路由"]
-        A4["scheduler.block_on(handle, future)"]
-        A5["enter_runtime(handle, true, ...) - 写 runtime + 再次压栈 current"]
-        A1 --> A2 --> A3 --> A4 --> A5
+        A4["MultiThread::block_on(handle, future)"]
+        A5["enter_runtime(handle, true, ...) - 写 runtime 标志 + 再次压栈 current"]
+        A6["blocking.block_on(future) 当前线程只等结果 不戴工牌"]
+        A1 --> A2 --> A3 --> A4 --> A5 --> A6
     end
 
     subgraph PATH_B["路径 B worker 线程"]
-        B1["Builder build 时 launch.launch"]
-        B2["blocking_spawner spawn 每个 worker 一个线程"]
-        B3["worker thread fn run"]
-        B4["enter_runtime(handle, true, |_| run_worker(...))"]
+        B1["Builder build 时 Launch::launch"]
+        B2["spawn_blocking 每个 worker 一个线程 跑 run(worker)"]
+        B3["enter_runtime(handle, true, |_| ...) 写身份证"]
+        B4["set_scheduler(cx, ...) 戴工牌 再 cx.run(core)"]
         B1 --> B2 --> B3 --> B4
     end
 
-    A5 -.->|"f 内调 tokio::spawn 能找到 current"| OK1["spawn 成功"]
-    B4 -.->|"worker 跑任务时 任务内调 spawn 能找到 current"| OK1
+    A6 -.->|"future 内调 tokio::spawn 能找到 current 走远程"| OK1["spawn 成功"]
+    B4 -.->|"worker 跑任务时 任务内调 spawn 能找到 current + 工牌 走本地"| OK1
 ```
 
 ### 优化 5：spawn 入口的查表逻辑
 
-`tokio::spawn` 实际经过 `Handle::current()` 拿到 handle：
+很多人以为 `tokio::spawn` 会先 `Handle::current()` 再 `.spawn()`，其实**它直接调 `context::with_current` 拿当前 Handle**（`task/spawn.rs:89`）：
 
 ```rust
-pub fn spawn<F>(future: F) -> JoinHandle<F::Output> { ... }
-// 内部最终：
-// → Handle::current().spawn(future)
-// → context::with_current(|h| Handle{inner: h.clone()})
+pub(super) fn spawn_inner<T>(future: T, meta: SpawnMeta<'_>) -> JoinHandle<T::Output> {
+    let id = task::Id::next();
+    let task = crate::util::trace::task(future, "task", meta, id.as_u64());
+
+    // 直接查 thread_local 的 current Handle；查不到就 panic（fail-fast）
+    match context::with_current(|handle| handle.spawn(task, id, meta.spawned_at)) {
+        Ok(join_handle) => join_handle,
+        Err(e) => panic!("{}", e),
+    }
+}
 ```
 
-`runtime/context/current.rs:72`：
+而 `with_current`（`runtime/context/current.rs:78`）是整个定位机制的"查表函数"，它有**三种返回**：
 
 ```rust
 pub(crate) fn with_current<F, R>(f: F) -> Result<R, TryCurrentError>
 where F: FnOnce(&scheduler::Handle) -> R,
 {
     match CONTEXT.try_with(|ctx| ctx.current.handle.borrow().as_ref().map(f)) {
-        Ok(Some(ret)) => Ok(ret),
-        Ok(None)      => Err(TryCurrentError::new_no_context()),
-        Err(_)        => Err(TryCurrentError::new_thread_local_destroyed()),
+        Ok(Some(ret)) => Ok(ret),                                    // 有身份证
+        Ok(None)      => Err(TryCurrentError::new_no_context()),     // 在线程上但没身份证
+        Err(_)        => Err(TryCurrentError::new_thread_local_destroyed()), // TLS 已销毁
     }
 }
 ```
 
-三种返回：
+| 返回 | 何时 | 含义 |
+|------|------|------|
+| `Ok(R)` | TLS 存在且 `current = Some` | 正常 spawn |
+| `Err(NoContext)` | TLS 存在但 `current = None` | 不在任何 runtime 中 |
+| `Err(ThreadLocalDestroyed)` | 线程正在退出，CONTEXT 已析构 | 析构顺序错乱（罕见） |
 
-| 返回 | 何时 | 调用方反应 |
-|------|------|-----------|
-| `Ok(R)` | thread_local 存在且 current = Some | 正常 spawn |
-| `Err(NoContext)` | thread_local 存在但 current = None | 不在 runtime 中 |
-| `Err(ThreadLocalDestroyed)` | thread 正在退出，CONTEXT 已销毁 | 析构顺序错乱 |
+`NoContext` 的错误文案就是大家熟悉的那句（`util/error.rs:6`）：
 
-`Handle::current()` 把这两种 Err 都翻成 panic：
+> `there is no reactor running, must be called from the context of a Tokio 1.x runtime`
+
+#### fail-fast vs 宽容：`spawn` 的 panic 与 `try_current` 的 Result
+
+同一个 `with_current`，被两类调用方用出了两种态度：
+
+- **`tokio::spawn` / `Handle::current()`：fail-fast**。`spawn_inner` 把 `Err` 直接 `panic!`；`scheduler::Handle::current()`（`scheduler/mod.rs:134`）也是 `match … Err(e) => panic!("{}", e)`。理由：spawn 不到 runtime 是个**编程错误**，越早炸越好，免得任务静默丢失。
+- **`Handle::try_current()`：宽容**。它把 `with_current` 的 `Result` 原样返回（`runtime/handle.rs:175`），让调用方自己决定"没 runtime 时怎么办"。库代码想"有 runtime 就用、没有就降级"时用它。
 
 ```rust
+// fail-fast：runtime 外调用直接 panic
 pub fn current() -> Self {
-    Handle { inner: scheduler::Handle::current() }    // 内部 panic
+    Handle { inner: scheduler::Handle::current() }   // 内部 Err => panic
 }
+// 宽容：把三态 Result 交还调用方
 pub fn try_current() -> Result<Self, TryCurrentError> {
-    context::with_current(|inner| Handle { inner: inner.clone() })   // 返回 Result
+    context::with_current(|inner| Handle { inner: inner.clone() })
 }
 ```
 
-**`tokio::spawn` 用的是 `Handle::current()` 路径**——runtime 外调用直接 panic。**问题 4（runtime 退出后 spawn）解决**。
+**问题 4（runtime 退出后 spawn）解决**——身份证（`current`）随 `EnterRuntimeGuard` 一起被弹掉，runtime 一退出，当前线程的 `current` 就回到 `None`，再 spawn 立刻 panic 而不是静默泄漏。
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor U as "用户代码"
-    participant SP as "tokio::spawn(future)"
-    participant HC as "Handle::current"
+    participant SP as "spawn_inner"
     participant WC as "context::with_current"
     participant CTX as "CONTEXT thread_local"
     participant SH as "scheduler::Handle"
 
-    U->>SP: 任意线程调用
-    SP->>HC: Handle::current
-    HC->>WC: with_current
-    WC->>CTX: try_with
+    U->>SP: tokio::spawn(future) 任意线程
+    SP->>WC: with_current(|h| h.spawn(...))
+    WC->>CTX: try_with 读 current.handle
 
     alt 普通用户线程 current=None
-        CTX-->>WC: Ok None
-        WC-->>HC: Err NoContext
-        HC-->>U: panic - there is no reactor running
+        CTX-->>WC: Ok(None)
+        WC-->>SP: Err(NoContext)
+        SP-->>U: panic - there is no reactor running
     else worker 或 block_on 线程 current=Some
-        CTX-->>WC: Ok Some handle
-        WC-->>SP: 拿到 Arc Handle
-        SP->>SH: handle.spawn(future)
-        Note over SH: 进入第 5 章 - 任务路由 + 投递
+        CTX-->>WC: Ok(Some(&amp;handle))
+        WC->>SH: handle.spawn(task, id, ...)
+        SH-->>WC: JoinHandle
+        WC-->>SP: Ok(JoinHandle)
+        Note over SH: 绑定任务后调 schedule_task 进入第 5 章
     end
 ```
 
 ### 优化 6：schedule_task 的三层判断 —— 处理跨 runtime 误投
 
-任务调度入口 `scheduler/multi_thread/worker.rs:1417`：
+任务绑定后，调度入口在 `scheduler/multi_thread/worker.rs:1417`：
 
 ```rust
 pub(super) fn schedule_task(&self, task: Notified, is_yield: bool) {
-    with_current(|maybe_cx| {        // 注意这个 with_current 是 with_scheduler 别名
+    with_current(|maybe_cx| {              // 这里的 with_current 是本文件的局部函数
         if let Some(cx) = maybe_cx {
+            // 第二层：当前 worker 的 handle 是否就是我这个 runtime
             if self.ptr_eq(&cx.worker.handle) {
+                // 第三层：worker 此刻是否真的持有 core（没让渡给 block_in_place）
                 if let Some(core) = cx.core.borrow_mut().as_mut() {
-                    self.schedule_local(core, task, is_yield);
+                    self.schedule_local(core, task, is_yield);   // 本地快路径
                     return;
                 }
             }
         }
-        // 否则远程
+        // 否则一律远程
         self.push_remote_task(task);
         self.notify_parked_remote();
     });
 }
 ```
 
-三个递进判断：
+这里有个容易混的点：`schedule_task` 里调的 `with_current` **不是** `context::with_current`（那个查身份证、返回 `Handle`），而是 `worker.rs:1710` 的一个**同名局部函数**——它本质是 `context::with_scheduler` 的薄封装，专门查"工牌"（`scheduler::Context`），并且只在多线程 flavor 上返回 `Some`：
+
+```rust
+fn with_current<R>(f: impl FnOnce(Option<&Context>) -> R) -> R {
+    use scheduler::Context::MultiThread;
+    context::with_scheduler(|ctx| match ctx {
+        Some(MultiThread(ctx)) => f(Some(ctx)),
+        _ => f(None),
+    })
+}
+```
+
+而 `context::with_scheduler`（`context.rs:249`）内部还有一道前置闸门：只有当 `CONTEXT.runtime` 处于 `Entered` 时才会去取 `scheduler` 指针，否则直接给 `None`。所以"查工牌"实际上层层设防。三个递进判断连起来：
 
 ```mermaid
 flowchart TD
     S0["schedule_task(task is_yield)"]
-    S1{"CONTEXT.scheduler 存在 - 我现在是某 worker 的执行上下文"}
-    S2{"scheduler.worker.handle == self - 当前 worker 属于我这个 runtime"}
-    S3{"cx.core.borrow_mut = Some - worker 当前持有 core 没让渡给 block_in_place"}
+    S1{"工牌存在 - with_scheduler 给出 Some(MultiThread cx) 即 runtime Entered 且挂了 scheduler"}
+    S2{"self.ptr_eq(cx.worker.handle) - 当前 worker 属于我这个 runtime"}
+    S3{"cx.core.borrow_mut().as_mut() = Some - worker 当前持有 core"}
     SL["schedule_local - 本地快路径 LIFO 或 run_queue"]
     PR["push_remote_task + notify_parked_remote - 远程路径 inject 队列"]
 
     S0 --> S1
-    S1 -->|"否 例如 main 线程"| PR
+    S1 -->|"否 例如 main 线程 block_on 没戴工牌"| PR
     S1 -->|"是"| S2
     S2 -->|"否 跨 runtime"| PR
     S2 -->|"是"| S3
-    S3 -->|"否 core 已让渡"| PR
+    S3 -->|"否 core 已让渡 block_in_place"| PR
     S3 -->|"是"| SL
 ```
 
-注意第二条判断 `self.ptr_eq(&cx.worker.handle)` —— **如果当前线程是 rt_a 的 worker 但 user code 拿到 rt_b 的 Handle 调 spawn，这里判断失败，自动走远程路径投到 rt_b**。**问题 5（跨 runtime 误投）解决**。
+注意第二层 `self.ptr_eq(&cx.worker.handle)` —— **如果当前线程是 rt_a 的 worker，但 user code 拿到 rt_b 的 Handle 调 `rt_b_handle.spawn(...)`，这里 `self`（rt_b 的 handle）和 `cx.worker.handle`（rt_a 的 handle）指针不等，判断失败，自动退回远程路径投到 rt_b**。**问题 5（跨 runtime 误投）解决**。
 
-第三条判断 `cx.core.borrow_mut().as_mut()` 处理 `block_in_place` 场景——这是个独立的话题，下面单独讲。
+第三层 `cx.core.borrow_mut().as_mut()` 处理 `block_in_place` 场景——这是个独立的话题，下面单独讲。
 
 ### 优化 7：`block_in_place` —— worker 让渡 core 的特殊路径
 
@@ -618,12 +720,13 @@ flowchart LR
     end
 ```
 
-具体怎么"让渡"？看 `block_in_place` 的实现：
+具体怎么"让渡"？看 `block_in_place`（`worker.rs:408`）的实现：
 
-1. 当前 worker 把自己的 `core` 从 `CONTEXT.scheduler.core` 中取出
-2. spawn 一个新线程，把 `core` 交给它，让它继续 worker run loop
-3. 当前线程继续跑用户传入的同步闭包
-4. 闭包结束后，当前线程**尝试拿回 core**——如果新线程已经接管，当前线程就放弃 worker 身份退出
+1. 当前 worker 通过 `cx.core.borrow_mut().take()` 把自己的 `core` 取出
+2. 先把 `lifo_slot` 里的任务挪回 `run_queue`（lifo_slot 不可被窃取，留着会卡住），再 `cx.worker.core.set(core)` 把 core 放回共享槽
+3. `spawn_blocking(move || run(worker))` 拉起一个替身线程接管 worker 主循环
+4. 当前线程 `exit_runtime(f)` 临时退出 runtime 上下文、跑用户的同步闭包
+5. 闭包结束后 `Reset` guard 尝试 `cx.worker.core.take()` 把 core 偷回；若替身已接管就拿不回，当前线程放弃 worker 身份退出
 
 #### 跟 schedule_task 判断的关系
 
@@ -637,30 +740,36 @@ if let Some(core) = cx.core.borrow_mut().as_mut() {
 // 否则走远程
 ```
 
-`cx.core.borrow_mut()` 在 `block_in_place` 期间是 **None**——因为 core 已被让渡给新线程。这时即使当前线程仍在 worker 上下文里（`cx` 存在），也必须**走远程路径**，否则会把任务放到"无 core 状态"的本地队列里，永远不会被执行。
+`cx.core.borrow_mut()` 在 `block_in_place` 期间是 **None**——因为 core 已被 `take()` 走交给替身线程。这时即使当前线程仍在 worker 上下文里（`cx` 存在、`ptr_eq` 也成立），也必须**走远程路径**，否则会把任务放进一个"没有 core 撑着"的本地队列，永远不会被执行。第三层判断就是为这个边界兜底。
 
 #### current_thread flavor 为什么不允许 block_in_place
 
-`enter_runtime` 调用时带 `allow_block_in_place` 参数：
+`enter_runtime` 调用时带 `allow_block_in_place` 参数，这个 bool 被存进 `EnterRuntime::Entered { allow_block_in_place }`：
 
-- multi_thread → `true`
-- current_thread → `false`
+- multi_thread → `true`（`scheduler/multi_thread/mod.rs:163`、`worker.rs:616` 都传 `true`）
+- current_thread → `false`（`scheduler/current_thread/mod.rs:244` 传 `false`）
 
-如果 current_thread 允许 block_in_place，整个 runtime 只有一个 worker，让渡 core 之后 runtime 就**死了**——没人继续跑任务。所以直接禁止，用户调用时 panic。
+如果 current_thread 允许 block_in_place，整个 runtime 只有一个驱动线程，让渡 core 之后 runtime 就**没人继续跑任务了**。所以直接禁止：`block_in_place` 在 `worker.rs:485` 检测到 `allow_block_in_place == false` 时返回错误串，最终在 `worker.rs:549` 变成 panic，文案是：
+
+> `can call blocking only when running on the multi-threaded runtime`
 
 ```mermaid
 flowchart TD
     USR["用户调 block_in_place"]
-    Q1{"CONTEXT.runtime.allow_block_in_place"}
-    A1["走让渡 core 流程"]
-    A2["panic - block_in_place not allowed in current_thread"]
+    Q1{"current_enter_context 的 EnterRuntime"}
+    Q2{"allow_block_in_place"}
+    A1["走让渡 core 流程 had_entered=true exit_runtime 跑闭包"]
+    A2["panic - can call blocking only when running on the multi-threaded runtime"]
+    A3["不在 runtime 内 - 直接跑闭包 无需让渡"]
 
     USR --> Q1
-    Q1 -->|"true multi_thread"| A1
-    Q1 -->|"false current_thread"| A2
+    Q1 -->|"Entered"| Q2
+    Q1 -->|"NotEntered"| A3
+    Q2 -->|"true multi_thread"| A1
+    Q2 -->|"false current_thread / LocalSet"| A2
 ```
 
-这是 Tokio 通过 `EnterRuntime::Entered { allow_block_in_place: bool }` 这个 enum 变体精确控制的——也是 `enter_runtime` 的第二个参数存在的原因。
+这是 Tokio 通过 `EnterRuntime::Entered { allow_block_in_place: bool }` 这个 enum 变体精确控制的——也是 `enter_runtime` 第二个参数存在的原因。顺带一提，`LocalSet` 这类"任务不可迁移"的上下文也会临时把它压成 `false`（见 `runtime.rs:40` 的注释）。
 
 ---
 
@@ -712,15 +821,17 @@ rt1.block_on(async {
 });
 ```
 
-不行——`enter_runtime` 的第一行：
+不行——`enter_runtime` 进门第一件事就是查 `runtime` 标志：
 
 ```rust
 if c.runtime.get().is_entered() {
-    None     // 触发 panic
+    None     // 返回 None → 函数尾部 panic
 }
 ```
 
-但**`Handle::enter()` 是允许嵌套的**——它只压栈 `current`，不改 `runtime` 标志：
+`is_entered()` 即 `matches!(self, EnterRuntime::Entered { .. })`。一旦命中，闭包返回 `None`，函数走到尾部那句 `panic!("Cannot start a runtime from within a runtime. ...")`。
+
+但**`Handle::enter()` 是允许嵌套的**——它只调 `try_set_current` 压栈 `current`，根本不碰 `runtime` 标志：
 
 ```rust
 // 这样可以
