@@ -143,6 +143,8 @@ flowchart LR
 
 这就是分享提到的"data 指向 Header 就够"的根本——一根指针 + vtable 偏移 = 一切信息可推导。
 
+> **想更进一步？** 本节只讲了单个任务对象的内部布局。任务还会**同时**被 OwnedTasks（所有权维度）和 inject/run_queue（调度维度）引用——这三个容器为什么用三种不同的数据结构（分片双向链表 / 单向链表 / 环形数组）、它们如何借用任务对象里不同的指针字段而互不冲突，见 [第 5b 章 · 三种任务容器的物理与逻辑布局](05b-三种任务容器的物理与逻辑布局.md)。
+
 ---
 
 ## 5.2 朴素思路
@@ -341,7 +343,7 @@ flowchart LR
         L3["steal 端: 其他 worker 也能从 head 读"]
     end
 
-    note["1 push 端单一 SP - 本 worker 独占写 tail 2 pop 端有两类 - 本 worker pop SC 其他 worker steal MC 3 steal 是只读 + 移动 head 指针 不与本 worker 的 pop 互相破坏 这就需要双段 head 编码"]
+    note["1 push 端单一 SP - 本 worker 独占写 tail <br/> 2 pop 端有两类 - 本 worker pop SC 其他 worker steal MC <br/> 3 steal 是只读 + 移动 head 指针 不与本 worker 的 pop 互相破坏 这就需要双段 head 编码"]
     LOCAL -.-> note
 ```
 

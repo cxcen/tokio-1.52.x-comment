@@ -67,6 +67,7 @@ flowchart TD
 | 3 | [03-Waker-怎么封装叫醒能力.md](03-Waker-怎么封装叫醒能力.md) | 怎么把"叫醒"封装成可传递对象 |
 | 4 | [04-spawn-怎么找到运行时.md](04-spawn-怎么找到运行时.md) | `spawn` 没有 self 怎么定位 runtime |
 | 5 | [05-任务-spawn-之后去哪里.md](05-任务-spawn-之后去哪里.md) | 任务从 spawn 走到 worker 跑掉的路径 |
+| 5b | [05b-三种任务容器的物理与逻辑布局.md](05b-三种任务容器的物理与逻辑布局.md) | OwnedTasks / inject / run_queue 三者的物理布局、逻辑维度与选型动因 |
 | 6 | [06-worker-按什么顺序取任务.md](06-worker-按什么顺序取任务.md) | 多源队列下 worker 的取任务策略 |
 | 7 | [07-没活干怎么睡-怎么醒.md](07-没活干怎么睡-怎么醒.md) | worker 怎么 park 才能不丢 IO 事件 |
 | 8 | [08-端到端追踪与工程陷阱.md](08-端到端追踪与工程陷阱.md) | 一次 accept 的完整链路 + 写好 Tokio 程序的关键 |
@@ -75,6 +76,11 @@ flowchart TD
 | 附录 C | [附录C-取消-Panic-Shutdown.md](附录C-取消-Panic-Shutdown.md) | abort / panic 处理 / runtime 优雅关闭 |
 | 附录 D | [附录D-实战调试与调优.md](附录D-实战调试与调优.md) | tokio-console / flamegraph / metrics 实战 |
 | 附录 E | [附录E-FAQ.md](附录E-FAQ.md) | 高频问题速查 链回章节 |
+| 附录 F | [附录F-学习难点地图.md](附录F-学习难点地图.md) | 学源码时反直觉/易卡壳的设计 按卡壳类型分组 |
+| 难点详解 1 | [难点详解1-概念颠覆.md](难点详解1-概念颠覆.md) | 惰性 Future / Waker 控制反转 / 状态机 / Pin（源码级） |
+| 难点详解 2 | [难点详解2-一物多义.md](难点详解2-一物多义.md) | 三角色 ref=3 / Header+vtable 类型擦除 / Waker 两路径 / 两套指针 |
+| 难点详解 3 | [难点详解3-并发诡计.md](难点详解3-并发诡计.md) | State 位域 / 双段 head / unpark swap / 丢唤醒窗口 / JOIN_WAKER |
+| 难点详解 4 | [难点详解4-隐形机制.md](难点详解4-隐形机制.md) | thread_local CONTEXT / coop budget / main≠worker / Driver 互斥 / LIFO |
 
 ---
 
