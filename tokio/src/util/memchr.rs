@@ -1,7 +1,6 @@
-//! Search for a byte in a byte array using libc.
+//! 使用 libc 在字节数组中搜索字节。
 //!
-//! When nothing pulls in libc, then just use a trivial implementation. Note
-//! that we only depend on libc on unix.
+//! 如果没有任何 feature 引入 libc，就使用简单实现。注意 Tokio 只在 Unix 上依赖 libc。
 
 #[cfg(not(all(unix, feature = "libc")))]
 fn memchr_inner(needle: u8, haystack: &[u8]) -> Option<usize> {
@@ -12,7 +11,7 @@ fn memchr_inner(needle: u8, haystack: &[u8]) -> Option<usize> {
 fn memchr_inner(needle: u8, haystack: &[u8]) -> Option<usize> {
     let start = haystack.as_ptr();
 
-    // SAFETY: `start` is valid for `haystack.len()` bytes.
+    // SAFETY: `start` 在 `haystack.len()` 字节范围内有效。
     let ptr = (unsafe { libc::memchr(start.cast(), needle as _, haystack.len()) })
         .cast::<u8>()
         .cast_const();
@@ -20,14 +19,11 @@ fn memchr_inner(needle: u8, haystack: &[u8]) -> Option<usize> {
     if ptr.is_null() {
         None
     } else {
-        // SAFETY: `ptr` will always be in bounds, since libc guarantees that the ptr will either
-        //          be to an element inside the array or the ptr will be null
-        //          since the ptr is in bounds the offset must also always be non null
-        //          and there can't be more than isize::MAX elements inside an array
-        //          as rust guarantees that the maximum number of bytes a allocation
-        //          may occupy is isize::MAX
+        // SAFETY: libc 保证返回指针要么为 null，要么指向数组内部元素。
+        // 因此非 null 的 `ptr` 一定位于同一分配内，offset 也一定可表示。
+        // Rust 还保证单个分配最多占用 `isize::MAX` 字节。
         unsafe {
-            // TODO(MSRV 1.87): When bumping MSRV, switch to `ptr.byte_offset_from_unsigned(start)`.
+            // TODO(MSRV 1.87): 提升 MSRV 后改用 `ptr.byte_offset_from_unsigned(start)`。
             Some(usize::try_from(ptr.offset_from(start)).unwrap_unchecked())
         }
     }
@@ -36,11 +32,10 @@ fn memchr_inner(needle: u8, haystack: &[u8]) -> Option<usize> {
 pub(crate) fn memchr(needle: u8, haystack: &[u8]) -> Option<usize> {
     let index = memchr_inner(needle, haystack)?;
 
-    // SAFETY: `memchr_inner` returns Some(index) and in that case index must point to an element in haystack
-    //         or `memchr_inner` None which is guarded by the `?` operator above
-    //         therefore the index must **always** point to an element in the array
-    //         and so this indexing operation is safe
-    // TODO(MSRV 1.81): When bumping MSRV, switch to `std::hint::assert_unchecked(haystack.get(..=index).is_some());`
+    // SAFETY: `memchr_inner` 返回 `Some(index)` 时，`index` 必须指向 `haystack`
+    // 内部元素；返回 `None` 时已经被上面的 `?` 提前返回。因此这里的 `index`
+    // 一定指向数组内元素，索引操作是安全的。
+    // TODO(MSRV 1.81): 提升 MSRV 后改用 `std::hint::assert_unchecked(haystack.get(..=index).is_some());`
     unsafe {
         if haystack.get(..=index).is_none() {
             std::hint::unreachable_unchecked()

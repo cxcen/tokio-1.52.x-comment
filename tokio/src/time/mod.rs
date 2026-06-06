@@ -1,27 +1,26 @@
-//! Utilities for tracking time.
+//! 时间跟踪工具。
 //!
-//! This module provides a number of types for executing code after a set period
-//! of time.
+//! 本模块提供一组基于 runtime 时间驱动的类型，用于在指定时间点之后执行或限制异步代码。
 //!
-//! * [`Sleep`] is a future that does no work and completes at a specific [`Instant`]
-//!   in time.
+//! - [`Sleep`] 是一个不主动执行工作的 future，会在某个具体 [`Instant`] 到达后完成。
 //!
-//! * [`Interval`] is a stream yielding a value at a fixed period. It is
-//!   initialized with a [`Duration`] and repeatedly yields each time the duration
-//!   elapses.
+//! - [`Interval`] 表示固定周期的 tick 序列。它用 [`Duration`] 初始化，并在每个周期到达时
+//!   产出一次 tick。
 //!
-//! * [`Timeout`]: Wraps a future or stream, setting an upper bound to the amount
-//!   of time it is allowed to execute. If the future or stream does not
-//!   complete in time, then it is canceled and an error is returned.
+//! - [`Timeout`] 包装一个 future，为其执行时间设置上限。如果内部 future 没有及时完成，
+//!   它会被取消，并返回超时错误。
 //!
-//! These types are sufficient for handling a large number of scenarios
-//! involving time.
+//! 这些类型覆盖了异步代码中常见的延迟、周期任务和超时控制场景。
 //!
-//! These types must be used from within the context of the [`Runtime`](crate::runtime::Runtime).
+//! # Runtime 要求
 //!
-//! # Examples
+//! 这些类型必须在 [`Runtime`](crate::runtime::Runtime) 上下文中使用。通常需要通过
+//! [`Builder::enable_time`](crate::runtime::Builder::enable_time) 或
+//! [`Builder::enable_all`](crate::runtime::Builder::enable_all) 启用时间驱动。
 //!
-//! Wait 100ms and print "100 ms have elapsed"
+//! # 示例
+//!
+//! 等待 `100ms` 后打印消息：
 //!
 //! ```
 //! use std::time::Duration;
@@ -34,13 +33,13 @@
 //! # }
 //! ```
 //!
-//! Require that an operation takes no more than 1s.
+//! 限制一个操作必须在 `1s` 内完成：
 //!
 //! ```
 //! use tokio::time::{timeout, Duration};
 //!
 //! async fn long_future() {
-//!     // do work here
+//!     // 在这里执行工作。
 //! }
 //!
 //! # async fn dox() {
@@ -52,16 +51,12 @@
 //! # }
 //! ```
 //!
-//! A simple example using [`interval`] to execute a task every two seconds.
+//! 使用 [`interval`] 每两秒执行一次任务：
 //!
-//! The difference between [`interval`] and [`sleep`] is that an [`interval`]
-//! measures the time since the last tick, which means that `.tick().await` may
-//! wait for a shorter time than the duration specified for the interval
-//! if some time has passed between calls to `.tick().await`.
+//! [`interval`] 和 [`sleep`] 的区别在于，[`interval`] 会按上一次 tick 的计划时间继续计时。
+//! 如果两次 `.tick().await` 之间已经经过了一段时间，下一次等待可能短于配置的周期。
 //!
-//! If the tick in the example below was replaced with [`sleep`], the task
-//! would only be executed once every three seconds, and not every two
-//! seconds.
+//! 如果下面示例把 tick 换成 [`sleep`]，任务会变成每三秒执行一次，而不是每两秒执行一次。
 //!
 //! ```
 //! use tokio::time;
@@ -105,6 +100,6 @@ mod timeout;
 #[doc(inline)]
 pub use timeout::{timeout, timeout_at, Timeout};
 
-// Re-export for convenience
+// 为调用方方便地从 `tokio::time` 导入，重新导出标准库的 `Duration`。
 #[doc(no_inline)]
 pub use std::time::Duration;

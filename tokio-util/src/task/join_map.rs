@@ -9,29 +9,36 @@ use std::marker::PhantomData;
 use tokio::runtime::Handle;
 use tokio::task::{AbortHandle, Id, JoinError, JoinSet, LocalSet};
 
-/// A collection of tasks spawned on a Tokio runtime, associated with hash map
-/// keys.
+/// 一组派生在 Tokio 运行时上、并与哈希表键关联的任务集合。
 ///
-/// This type is very similar to the [`JoinSet`] type in `tokio::task`, with the
-/// addition of a  set of keys associated with each task. These keys allow
-/// [cancelling a task][abort] or [multiple tasks][abort_matching] in the
-/// `JoinMap` based on   their keys, or [test whether a task corresponding to a
-/// given key exists][contains] in the `JoinMap`.
+/// 本类型与 `tokio::task` 中的 [`JoinSet`] 非常相似，区别在于为每个任务额外关联了一个键。
+/// 借助这些键可以：按键 [中止单个任务][abort]、[按谓词中止多个任务][abort_matching]，或
+/// [检查某个键对应的任务是否存在][contains]。
 ///
-/// In addition, when tasks in the `JoinMap` complete, they will return the
-/// associated key along with the value returned by the task, if any.
+/// 此外，当 `JoinMap` 中的任务完成时，[`join_next`](Self::join_next) 会连同任务的输出一起
+/// 返回其关联的键。
 ///
-/// A `JoinMap` can be used to await the completion of some or all of the tasks
-/// in the map. The map is not ordered, and the tasks will be returned in the
-/// order they complete.
+/// `JoinMap` 可用于等待集合中部分或全部任务完成。集合**无序**，任务按其**完成顺序**返回
+/// （这与按派生顺序返回的 [`JoinQueue`] 相反）。
 ///
-/// All of the tasks must have the same return type `V`.
+/// 所有任务必须具有相同的返回类型 `V`。
 ///
-/// When the `JoinMap` is dropped, all tasks in the `JoinMap` are immediately aborted.
+/// 当 `JoinMap` 被 drop 时，其中所有任务都会被**立即中止**。
+///
+/// # 键与任务的双向映射（实现要点）
+///
+/// `JoinMap` 内部维护两张表来支撑“按键”和“按 ID”两种查找：
+///
+/// - `tasks_by_key`：以键的哈希为索引，存放 `(K, AbortHandle)`，用于按键中止 / 查询。
+/// - `hashes_by_task`：以任务 [`Id`] 为索引，存放该任务键的哈希值。任务完成时 `JoinSet` 只
+///   告知我们任务 ID，需借此反查回 `tasks_by_key` 中的条目（哈希冲突时再用任务 ID 区分）。
+///
+/// 一个重要的边界语义：用相同的键再次 `spawn` 会**取消并替换**原任务，且被替换掉的旧任务
+/// **不会**再从 `join_next` 中以“被取消”的形式返回（它会被直接从映射中抹去）。
 ///
 /// # Examples
 ///
-/// Spawn multiple tasks and wait for them:
+/// 派生多个任务并等待它们完成：
 ///
 /// ```
 /// use tokio_util::task::JoinMap;
@@ -60,7 +67,7 @@ use tokio::task::{AbortHandle, Id, JoinError, JoinSet, LocalSet};
 /// # }
 /// ```
 ///
-/// Cancel tasks based on their keys:
+/// 按键取消任务：
 ///
 /// ```
 /// use tokio_util::task::JoinMap;
@@ -96,29 +103,24 @@ use tokio::task::{AbortHandle, Id, JoinError, JoinSet, LocalSet};
 /// [abort_matching]: fn@Self::abort_matching
 /// [contains]: fn@Self::contains_key
 pub struct JoinMap<K, V, S = RandomState> {
-    /// A map of the [`AbortHandle`]s of the tasks spawned on this `JoinMap`,
-    /// indexed by their keys.
+    /// 派生在本 `JoinMap` 上的任务的 [`AbortHandle`]，以键为索引。
     tasks_by_key: HashTable<(K, AbortHandle)>,
 
-    /// A map from task IDs to the hash of the key associated with that task.
+    /// 从任务 ID 到其关联键哈希值的映射。
     ///
-    /// This map is used to perform reverse lookups of tasks in the
-    /// `tasks_by_key` map based on their task IDs. When a task terminates, the
-    /// ID is provided to us by the `JoinSet`, so we can look up the hash value
-    /// of that task's key, and then remove it from the `tasks_by_key` map using
-    /// the raw hash code, resolving collisions by comparing task IDs.
+    /// 这张表用于按任务 ID 反查 `tasks_by_key` 中的任务。任务终止时，`JoinSet` 只把任务 ID
+    /// 交给我们，于是我们先用 ID 在此查出该任务键的哈希值，再用这个原始哈希码到
+    /// `tasks_by_key` 中定位条目（哈希冲突时通过比较任务 ID 消歧），最后移除。
     hashes_by_task: HashMap<Id, u64, S>,
 
-    /// The [`JoinSet`] that awaits the completion of tasks spawned on this
-    /// `JoinMap`.
+    /// 真正等待本 `JoinMap` 上任务完成的底层 [`JoinSet`]。
     tasks: JoinSet<V>,
 }
 
 impl<K, V> JoinMap<K, V> {
-    /// Creates a new empty `JoinMap`.
+    /// 创建一个空的 `JoinMap`。
     ///
-    /// The `JoinMap` is initially created with a capacity of 0, so it will not
-    /// allocate until a task is first spawned on it.
+    /// 初始容量为 0，因此在首次派生任务之前不会分配内存。
     ///
     /// # Examples
     ///
@@ -132,10 +134,9 @@ impl<K, V> JoinMap<K, V> {
         Self::with_hasher(RandomState::new())
     }
 
-    /// Creates an empty `JoinMap` with the specified capacity.
+    /// 创建一个具有指定容量的空 `JoinMap`。
     ///
-    /// The `JoinMap` will be able to hold at least `capacity` tasks without
-    /// reallocating.
+    /// 该 `JoinMap` 至少能容纳 `capacity` 个任务而无需重新分配。
     ///
     /// # Examples
     ///
@@ -151,37 +152,28 @@ impl<K, V> JoinMap<K, V> {
 }
 
 impl<K, V, S> JoinMap<K, V, S> {
-    /// Creates an empty `JoinMap` which will use the given hash builder to hash
-    /// keys.
+    /// 创建一个空的 `JoinMap`，并使用给定的哈希构造器来对键做哈希。
     ///
-    /// The created map has the default initial capacity.
+    /// 创建出的 map 具有默认初始容量。
     ///
-    /// Warning: `hash_builder` is normally randomly generated, and
-    /// is designed to allow `JoinMap` to be resistant to attacks that
-    /// cause many collisions and very poor performance. Setting it
-    /// manually using this function can expose a DoS attack vector.
+    /// 警告：`hash_builder` 通常是随机生成的，其目的是让 `JoinMap` 能抵御“构造大量哈希冲突
+    /// 导致性能急剧下降”的攻击。若用本函数手动指定固定的构造器，可能引入 DoS 攻击面。
     ///
-    /// The `hash_builder` passed should implement the [`BuildHasher`] trait for
-    /// the `JoinMap` to be useful, see its documentation for details.
+    /// 传入的 `hash_builder` 需实现 [`BuildHasher`] trait，`JoinMap` 才可用，详见其文档。
     #[inline]
     #[must_use]
     pub fn with_hasher(hash_builder: S) -> Self {
         Self::with_capacity_and_hasher(0, hash_builder)
     }
 
-    /// Creates an empty `JoinMap` with the specified capacity, using `hash_builder`
-    /// to hash the keys.
+    /// 创建一个具有指定容量、并使用 `hash_builder` 对键做哈希的空 `JoinMap`。
     ///
-    /// The `JoinMap` will be able to hold at least `capacity` elements without
-    /// reallocating. If `capacity` is 0, the `JoinMap` will not allocate.
+    /// 该 `JoinMap` 至少能容纳 `capacity` 个元素而无需重新分配；若 `capacity` 为 0 则不分配。
     ///
-    /// Warning: `hash_builder` is normally randomly generated, and
-    /// is designed to allow HashMaps to be resistant to attacks that
-    /// cause many collisions and very poor performance. Setting it
-    /// manually using this function can expose a DoS attack vector.
+    /// 警告：`hash_builder` 通常是随机生成的，其目的是让 HashMap 能抵御“构造大量哈希冲突
+    /// 导致性能急剧下降”的攻击。若用本函数手动指定固定的构造器，可能引入 DoS 攻击面。
     ///
-    /// The `hash_builder` passed should implement the [`BuildHasher`] trait for
-    /// the `JoinMap`to be useful, see its documentation for details.
+    /// 传入的 `hash_builder` 需实现 [`BuildHasher`] trait，`JoinMap` 才可用，详见其文档。
     ///
     /// # Examples
     ///
@@ -206,24 +198,25 @@ impl<K, V, S> JoinMap<K, V, S> {
         }
     }
 
-    /// Returns the number of tasks currently in the `JoinMap`.
+    /// 返回当前 `JoinMap` 中的任务数量。
     pub fn len(&self) -> usize {
         let len = self.tasks_by_key.len();
+        // 不变量：两张表的条目数必须始终一致。
         debug_assert_eq!(len, self.hashes_by_task.len());
         len
     }
 
-    /// Returns whether the `JoinMap` is empty.
+    /// 返回 `JoinMap` 是否为空。
     pub fn is_empty(&self) -> bool {
         let empty = self.tasks_by_key.is_empty();
+        // 不变量：两张表的“空”状态必须始终一致。
         debug_assert_eq!(empty, self.hashes_by_task.is_empty());
         empty
     }
 
-    /// Returns the number of tasks the map can hold without reallocating.
+    /// 返回该 map 在不重新分配的前提下可容纳的任务数量。
     ///
-    /// This number is a lower bound; the `JoinMap` might be able to hold
-    /// more, but is guaranteed to be able to hold at least this many.
+    /// 这是一个下界；`JoinMap` 实际可能容纳更多，但保证至少能容纳这么多。
     ///
     /// # Examples
     ///
@@ -236,6 +229,7 @@ impl<K, V, S> JoinMap<K, V, S> {
     #[inline]
     pub fn capacity(&self) -> usize {
         let capacity = self.tasks_by_key.capacity();
+        // 不变量：两张表的容量必须始终一致。
         debug_assert_eq!(capacity, self.hashes_by_task.capacity());
         capacity
     }
@@ -247,17 +241,15 @@ where
     V: 'static,
     S: BuildHasher,
 {
-    /// Spawn the provided task and store it in this `JoinMap` with the provided
-    /// key.
+    /// 派生给定任务，并以 `key` 为键存入本 `JoinMap`。
     ///
-    /// If a task previously existed in the `JoinMap` for this key, that task
-    /// will be cancelled and replaced with the new one. The previous task will
-    /// be removed from the `JoinMap`; a subsequent call to [`join_next`] will
-    /// *not* return a cancelled [`JoinError`] for that task.
+    /// 若该键此前已对应一个任务，则旧任务会被**取消并替换**为新任务。旧任务会直接从
+    /// `JoinMap` 中移除——后续对 [`join_next`] 的调用**不会**为它返回一个“被取消”的
+    /// [`JoinError`]，就好像它从未存在过。
     ///
     /// # Panics
     ///
-    /// This method panics if called outside of a Tokio runtime.
+    /// 在 Tokio 运行时之外调用本方法会 panic。
     ///
     /// [`join_next`]: Self::join_next
     #[track_caller]
@@ -271,13 +263,11 @@ where
         self.insert(key, task)
     }
 
-    /// Spawn the provided task on the provided runtime and store it in this
-    /// `JoinMap` with the provided key.
+    /// 在指定运行时 `handle` 上派生给定任务，并以 `key` 为键存入本 `JoinMap`。
     ///
-    /// If a task previously existed in the `JoinMap` for this key, that task
-    /// will be cancelled and replaced with the new one. The previous task will
-    /// be removed from the `JoinMap`; a subsequent call to [`join_next`] will
-    /// *not* return a cancelled [`JoinError`] for that task.
+    /// 若该键此前已对应一个任务，则旧任务会被**取消并替换**为新任务。旧任务会直接从
+    /// `JoinMap` 中移除——后续对 [`join_next`] 的调用**不会**为它返回一个“被取消”的
+    /// [`JoinError`]。
     ///
     /// [`join_next`]: Self::join_next
     #[track_caller]
@@ -291,22 +281,18 @@ where
         self.insert(key, task);
     }
 
-    /// Spawn the blocking code on the blocking threadpool and store it in this `JoinMap` with the provided
-    /// key.
+    /// 在阻塞线程池上派生一段阻塞代码，并以 `key` 为键存入本 `JoinMap`。
     ///
-    /// If a task previously existed in the `JoinMap` for this key, that task
-    /// will be cancelled and replaced with the new one. The previous task will
-    /// be removed from the `JoinMap`; a subsequent call to [`join_next`] will
-    /// *not* return a cancelled [`JoinError`] for that task.
+    /// 若该键此前已对应一个任务，则旧任务会被**取消并替换**为新任务。旧任务会直接从
+    /// `JoinMap` 中移除——后续对 [`join_next`] 的调用**不会**为它返回一个“被取消”的
+    /// [`JoinError`]。
     ///
-    /// Note that blocking tasks cannot be cancelled after execution starts.
-    /// Replaced blocking tasks will still run to completion if the task has begun
-    /// to execute when it is replaced. A blocking task which is replaced before
-    /// it has been scheduled on a blocking worker thread will be cancelled.
+    /// 注意：阻塞任务一旦开始执行便无法被取消。被替换掉的阻塞任务，若在替换发生时已经开始
+    /// 执行，仍会运行至结束；只有尚未被调度到阻塞工作线程上的阻塞任务才会真正被取消。
     ///
     /// # Panics
     ///
-    /// This method panics if called outside of a Tokio runtime.
+    /// 在 Tokio 运行时之外调用本方法会 panic。
     ///
     /// [`join_next`]: Self::join_next
     #[track_caller]
@@ -320,18 +306,15 @@ where
         self.insert(key, task)
     }
 
-    /// Spawn the blocking code on the blocking threadpool of the provided runtime and store it in this
-    /// `JoinMap` with the provided key.
+    /// 在指定运行时 `handle` 的阻塞线程池上派生一段阻塞代码，并以 `key` 为键存入本
+    /// `JoinMap`。
     ///
-    /// If a task previously existed in the `JoinMap` for this key, that task
-    /// will be cancelled and replaced with the new one. The previous task will
-    /// be removed from the `JoinMap`; a subsequent call to [`join_next`] will
-    /// *not* return a cancelled [`JoinError`] for that task.
+    /// 若该键此前已对应一个任务，则旧任务会被**取消并替换**为新任务。旧任务会直接从
+    /// `JoinMap` 中移除——后续对 [`join_next`] 的调用**不会**为它返回一个“被取消”的
+    /// [`JoinError`]。
     ///
-    /// Note that blocking tasks cannot be cancelled after execution starts.
-    /// Replaced blocking tasks will still run to completion if the task has begun
-    /// to execute when it is replaced. A blocking task which is replaced before
-    /// it has been scheduled on a blocking worker thread will be cancelled.
+    /// 注意：阻塞任务一旦开始执行便无法被取消。被替换掉的阻塞任务，若在替换发生时已经开始
+    /// 执行，仍会运行至结束；只有尚未被调度到阻塞工作线程上的阻塞任务才会真正被取消。
     ///
     /// [`join_next`]: Self::join_next
     #[track_caller]
@@ -345,17 +328,16 @@ where
         self.insert(key, task);
     }
 
-    /// Spawn the provided task on the current [`LocalSet`] or [`LocalRuntime`]
-    /// and store it in this `JoinMap` with the provided key.
+    /// 在当前 [`LocalSet`] 或 [`LocalRuntime`] 上派生给定任务，并以 `key` 为键存入本
+    /// `JoinMap`。
     ///
-    /// If a task previously existed in the `JoinMap` for this key, that task
-    /// will be cancelled and replaced with the new one. The previous task will
-    /// be removed from the `JoinMap`; a subsequent call to [`join_next`] will
-    /// *not* return a cancelled [`JoinError`] for that task.
+    /// 若该键此前已对应一个任务，则旧任务会被**取消并替换**为新任务。旧任务会直接从
+    /// `JoinMap` 中移除——后续对 [`join_next`] 的调用**不会**为它返回一个“被取消”的
+    /// [`JoinError`]。
     ///
     /// # Panics
     ///
-    /// This method panics if it is called outside of a `LocalSet` or `LocalRuntime`.
+    /// 在 `LocalSet` 或 `LocalRuntime` 之外调用本方法会 panic。
     ///
     /// [`LocalSet`]: tokio::task::LocalSet
     /// [`LocalRuntime`]: tokio::runtime::LocalRuntime
@@ -370,13 +352,11 @@ where
         self.insert(key, task);
     }
 
-    /// Spawn the provided task on the provided [`LocalSet`] and store it in
-    /// this `JoinMap` with the provided key.
+    /// 在指定的 [`LocalSet`] 上派生给定任务，并以 `key` 为键存入本 `JoinMap`。
     ///
-    /// If a task previously existed in the `JoinMap` for this key, that task
-    /// will be cancelled and replaced with the new one. The previous task will
-    /// be removed from the `JoinMap`; a subsequent call to [`join_next`] will
-    /// *not* return a cancelled [`JoinError`] for that task.
+    /// 若该键此前已对应一个任务，则旧任务会被**取消并替换**为新任务。旧任务会直接从
+    /// `JoinMap` 中移除——后续对 [`join_next`] 的调用**不会**为它返回一个“被取消”的
+    /// [`JoinError`]。
     ///
     /// [`LocalSet`]: tokio::task::LocalSet
     /// [`join_next`]: Self::join_next
@@ -390,68 +370,71 @@ where
         self.insert(key, task)
     }
 
+    /// 把新任务 `(key, abort)` 插入两张内部表，维持“按键”与“按 ID”双向映射的一致性。
+    ///
+    /// 这是所有 `spawn*` 方法的公共收口逻辑，也是“相同键替换旧任务”语义的实现处。
     fn insert(&mut self, mut key: K, mut abort: AbortHandle) {
         let hash_builder = self.hashes_by_task.hasher();
         let hash = hash_builder.hash_one(&key);
         let id = abort.id();
 
-        // Insert the new key into the map of tasks by keys.
+        // 在按键索引的表中查找该键的条目。闭包分别用于：判等（找到同键条目）与在 rehash
+        // 时重新计算条目哈希。
         let entry =
             self.tasks_by_key
                 .entry(hash, |(k, _)| *k == key, |(k, _)| hash_builder.hash_one(k));
         match entry {
             Entry::Occupied(occ) => {
-                // There was a previous task spawned with the same key! Cancel
-                // that task, and remove its ID from the map of hashes by task IDs.
+                // 该键此前已存在任务。把新的 `(key, abort)` 换入条目，同时把旧的换出到
+                // 局部变量 `(key, abort)` 中，稍后中止并丢弃。
                 (key, abort) = std::mem::replace(occ.into_mut(), (key, abort));
 
-                // Remove the old task ID.
+                // 旧任务 ID 不再有意义，从“ID -> 哈希”表中移除。
                 let _prev_hash = self.hashes_by_task.remove(&abort.id());
                 debug_assert_eq!(Some(hash), _prev_hash);
 
-                // Associate the key's hash with the new task's ID, for looking up tasks by ID.
+                // 为新任务 ID 建立“ID -> 键哈希”的映射，供按 ID 反查使用。
                 let _prev = self.hashes_by_task.insert(id, hash);
                 debug_assert!(_prev.is_none(), "no prior task should have had the same ID");
 
-                // Note: it's important to drop `key` and abort the task here.
-                // This defends against any panics during drop handling for causing inconsistent state.
+                // 注意：必须在这里中止旧任务并 drop 旧 `key`。把这两步放在所有表更新完成
+                // 之后，可以保证即便 `key` 的析构发生 panic，两张表也已处于一致状态，不会
+                // 留下半更新的脏数据。
                 abort.abort();
                 drop(key);
             }
             Entry::Vacant(vac) => {
                 vac.insert((key, abort));
 
-                // Associate the key's hash with this task's ID, for looking up tasks by ID.
+                // 为新任务 ID 建立“ID -> 键哈希”的映射，供按 ID 反查使用。
                 let _prev = self.hashes_by_task.insert(id, hash);
                 debug_assert!(_prev.is_none(), "no prior task should have had the same ID");
             }
         };
     }
 
-    /// Waits until one of the tasks in the map completes and returns its
-    /// output, along with the key corresponding to that task.
+    /// 等待 map 中**某个**任务完成，返回其输出以及对应的键。
     ///
-    /// Returns `None` if the map is empty.
+    /// 若 map 为空，返回 `None`。
     ///
-    /// # Cancel Safety
+    /// # 取消安全性（Cancel Safety）
     ///
-    /// This method is cancel safe. If `join_next` is used as the event in a [`tokio::select!`]
-    /// statement and some other branch completes first, it is guaranteed that no tasks were
-    /// removed from this `JoinMap`.
+    /// 本方法是取消安全的。若把 `join_next` 用作 [`tokio::select!`] 的一个分支，而其他分支
+    /// 先完成导致本 future 被丢弃，则保证不会有任何任务被从本 `JoinMap` 中移除。
     ///
-    /// # Returns
+    /// # 返回值
     ///
-    /// This function returns:
+    /// 本函数返回：
     ///
-    ///  * `Some((key, Ok(value)))` if one of the tasks in this `JoinMap` has
-    ///    completed. The `value` is the return value of that ask, and `key` is
-    ///    the key associated with the task.
-    ///  * `Some((key, Err(err))` if one of the tasks in this `JoinMap` has
-    ///    panicked or been aborted. `key` is the key associated  with the task
-    ///    that panicked or was aborted.
-    ///  * `None` if the `JoinMap` is empty.
+    ///  * `Some((key, Ok(value)))`：某个任务已成功完成，`value` 为其返回值，`key` 为其关联键。
+    ///  * `Some((key, Err(err)))`：某个任务发生 panic 或被中止，`key` 为该任务的关联键。
+    ///  * `None`：`JoinMap` 为空。
     ///
-    /// [`tokio::select!`]: https://docs.rs/tokio/latest/tokio/macro.select.html
+    /// # 内部循环说明
+    ///
+    /// 底层 `JoinSet` 完成时给出的是任务 ID。我们据此调用 `remove_by_id` 反查键；若反查不到
+    /// （即该任务的键已因“同键替换”被移除，不应再向用户报告），则丢弃这个结果并继续等待下一个
+    /// 完成的任务——这正是用 `loop` 而非单次取出的原因。
     pub async fn join_next(&mut self) -> Option<(K, Result<V, JoinError>)> {
         loop {
             let (res, id) = match self.tasks.join_next_with_id().await {
@@ -468,13 +451,12 @@ where
         }
     }
 
-    /// Aborts all tasks and waits for them to finish shutting down.
+    /// 中止所有任务并等待它们完成关闭。
     ///
-    /// Calling this method is equivalent to calling [`abort_all`] and then calling [`join_next`] in
-    /// a loop until it returns `None`.
+    /// 调用本方法等价于先调用 [`abort_all`]，再在循环中反复调用 [`join_next`] 直到返回
+    /// `None`。
     ///
-    /// This method ignores any panics in the tasks shutting down. When this call returns, the
-    /// `JoinMap` will be empty.
+    /// 本方法会忽略任务在关闭过程中产生的任何 panic。调用返回时，`JoinMap` 必为空。
     ///
     /// [`abort_all`]: fn@Self::abort_all
     /// [`join_next`]: fn@Self::join_next
@@ -483,15 +465,16 @@ where
         while self.join_next().await.is_some() {}
     }
 
-    /// Abort the task corresponding to the provided `key`.
+    /// 中止 `key` 对应的任务。
     ///
-    /// If this `JoinMap` contains a task corresponding to `key`, this method
-    /// will abort that task and return `true`. Otherwise, if no task exists for
-    /// `key`, this method returns `false`.
+    /// 若本 `JoinMap` 含有 `key` 对应的任务，则中止之并返回 `true`；否则返回 `false`。
+    ///
+    /// 注意：中止只是请求取消，**不会**立即把任务从 map 中移除——被中止的任务仍会在之后由
+    /// [`join_next`](Self::join_next) 以一个“被取消”的 `JoinError` 连同其键返回。
     ///
     /// # Examples
     ///
-    /// Aborting a task by key:
+    /// 按键中止任务：
     ///
     /// ```
     /// use tokio_util::task::JoinMap;
@@ -518,7 +501,7 @@ where
     /// # }
     /// ```
     ///
-    /// `abort` returns `true` if a task was aborted:
+    /// 若成功中止了任务，`abort` 返回 `true`：
     /// ```
     /// use tokio_util::task::JoinMap;
     ///
@@ -550,11 +533,13 @@ where
         }
     }
 
-    /// Aborts all tasks with keys matching `predicate`.
+    /// 中止所有键满足 `predicate` 的任务。
     ///
-    /// `predicate` is a function called with a reference to each key in the
-    /// map. If it returns `true` for a given key, the corresponding task will
-    /// be cancelled.
+    /// `predicate` 会以 map 中每个键的引用为参数被调用；对某个键返回 `true` 时，对应任务
+    /// 会被取消。
+    ///
+    /// 与 [`abort`](Self::abort) 一样，本方法只发出取消请求而**不移除**任何条目——被中止的
+    /// 任务仍会在之后由 `join_next` 以“被取消”的 `JoinError` 连同其键返回。
     ///
     /// # Examples
     /// ```
@@ -604,9 +589,8 @@ where
     /// # }
     /// ```
     pub fn abort_matching(&mut self, mut predicate: impl FnMut(&K) -> bool) {
-        // Note: this method iterates over the tasks and keys *without* removing
-        // any entries, so that the keys from aborted tasks can still be
-        // returned when calling `join_next` in the future.
+        // 注意：本方法在遍历键与任务时**不删除**任何条目，这样被中止任务的键日后仍能通过
+        // `join_next` 返回给用户（即“被取消”结果不会丢失）。
         for (key, task) in &self.tasks_by_key {
             if predicate(key) {
                 task.abort();
@@ -614,10 +598,9 @@ where
         }
     }
 
-    /// Returns an iterator visiting all keys in this `JoinMap` in arbitrary order.
+    /// 返回一个以任意顺序遍历本 `JoinMap` 中所有键的迭代器。
     ///
-    /// If a task has completed, but its output hasn't yet been consumed by a
-    /// call to [`join_next`], this method will still return its key.
+    /// 如果某个任务已经完成、但其输出尚未被 [`join_next`] 取走，本方法仍会返回它的键。
     ///
     /// [`join_next`]: fn@Self::join_next
     pub fn keys(&self) -> JoinMapKeys<'_, K, V> {
@@ -627,10 +610,9 @@ where
         }
     }
 
-    /// Returns `true` if this `JoinMap` contains a task for the provided key.
+    /// 若本 `JoinMap` 含有 `key` 对应的任务，返回 `true`。
     ///
-    /// If the task has completed, but its output hasn't yet been consumed by a
-    /// call to [`join_next`], this method will still return `true`.
+    /// 如果该任务已经完成、但其输出尚未被 [`join_next`] 取走，本方法仍会返回 `true`。
     ///
     /// [`join_next`]: fn@Self::join_next
     pub fn contains_key<Q>(&self, key: &Q) -> bool
@@ -641,11 +623,9 @@ where
         self.get_by_key(key).is_some()
     }
 
-    /// Returns `true` if this `JoinMap` contains a task with the provided
-    /// [task ID].
+    /// 若本 `JoinMap` 含有具备给定 [task ID] 的任务，返回 `true`。
     ///
-    /// If the task has completed, but its output hasn't yet been consumed by a
-    /// call to [`join_next`], this method will still return `true`.
+    /// 如果该任务已经完成、但其输出尚未被 [`join_next`] 取走，本方法仍会返回 `true`。
     ///
     /// [`join_next`]: fn@Self::join_next
     /// [task ID]: tokio::task::Id
@@ -653,16 +633,14 @@ where
         self.hashes_by_task.contains_key(task)
     }
 
-    /// Reserves capacity for at least `additional` more tasks to be spawned
-    /// on this `JoinMap` without reallocating for the map of task keys. The
-    /// collection may reserve more space to avoid frequent reallocations.
+    /// 预留容量，使本 `JoinMap` 至少能再派生 `additional` 个任务而无需为任务键映射重新分配。
+    /// 实际可能预留更多以减少频繁的重新分配。
     ///
-    /// Note that spawning a task will still cause an allocation for the task
-    /// itself.
+    /// 注意：派生任务本身仍会为任务分配内存，这与本方法预留的键映射容量无关。
     ///
     /// # Panics
     ///
-    /// Panics if the new allocation size overflows [`usize`].
+    /// 当新的分配大小溢出 [`usize`] 时 panic。
     ///
     /// # Examples
     ///
@@ -680,9 +658,8 @@ where
         self.hashes_by_task.reserve(additional);
     }
 
-    /// Shrinks the capacity of the `JoinMap` as much as possible. It will drop
-    /// down as much as possible while maintaining the internal rules
-    /// and possibly leaving some space in accordance with the resize policy.
+    /// 尽可能收缩 `JoinMap` 的容量。容量会在遵守内部规则的前提下尽量降低，并可能依据扩容
+    /// 策略保留少量富余空间。
     ///
     /// # Examples
     ///
@@ -706,11 +683,10 @@ where
             .shrink_to_fit(|(k, _)| self.hashes_by_task.hasher().hash_one(k));
     }
 
-    /// Shrinks the capacity of the map with a lower limit. It will drop
-    /// down no lower than the supplied limit while maintaining the internal rules
-    /// and possibly leaving some space in accordance with the resize policy.
+    /// 将 map 的容量收缩到一个下限。容量会在遵守内部规则的前提下尽量降低，但不会低于
+    /// `min_capacity`，并可能依据扩容策略保留少量富余空间。
     ///
-    /// If the current capacity is less than the lower limit, this is a no-op.
+    /// 若当前容量已低于该下限，则本方法不做任何操作。
     ///
     /// # Examples
     ///
@@ -737,7 +713,7 @@ where
         })
     }
 
-    /// Look up a task in the map by its key, returning the key and abort handle.
+    /// 按键在 map 中查找任务，返回 `(键, AbortHandle)` 的引用。
     fn get_by_key<'map, Q>(&'map self, key: &Q) -> Option<&'map (K, AbortHandle)>
     where
         Q: ?Sized + Hash + Eq,
@@ -747,12 +723,17 @@ where
         self.tasks_by_key.find(hash, |(k, _)| k.borrow() == key)
     }
 
-    /// Remove a task from the map by ID, returning the key for that task.
+    /// 按任务 ID 从 map 中移除任务，返回该任务的键。
+    ///
+    /// 流程：先从 `hashes_by_task` 取出该 ID 对应的键哈希（同时移除该条目）；再用这个哈希到
+    /// `tasks_by_key` 中定位条目，哈希冲突时通过比较 `AbortHandle::id()` 与目标 ID 消歧；命中
+    /// 后移除条目并返回其键。若任一步未命中（例如该任务的键早已被“同键替换”移除），返回
+    /// `None`。
     fn remove_by_id(&mut self, id: Id) -> Option<K> {
-        // Get the hash for the given ID.
+        // 取出给定 ID 对应的键哈希。
         let hash = self.hashes_by_task.remove(&id)?;
 
-        // Remove the entry for that hash.
+        // 用该哈希定位条目，并以任务 ID 作为冲突消歧条件。
         let entry = self
             .tasks_by_key
             .find_entry(hash, |(_, abort)| abort.id() == id);
@@ -768,18 +749,18 @@ impl<K, V, S> JoinMap<K, V, S>
 where
     V: 'static,
 {
-    /// Aborts all tasks on this `JoinMap`.
+    /// 中止本 `JoinMap` 中的所有任务。
     ///
-    /// This does not remove the tasks from the `JoinMap`. To wait for the tasks to complete
-    /// cancellation, you should call `join_next` in a loop until the `JoinMap` is empty.
+    /// 本方法**不会**把任务从 `JoinMap` 中移除。要等待这些任务完成取消，应在循环中调用
+    /// `join_next` 直到 `JoinMap` 为空。
     pub fn abort_all(&mut self) {
         self.tasks.abort_all()
     }
 
-    /// Removes all tasks from this `JoinMap` without aborting them.
+    /// 把所有任务从本 `JoinMap` 中移除，但**不中止**它们。
     ///
-    /// The tasks removed by this call will continue to run in the background even if the `JoinMap`
-    /// is dropped. They may still be aborted by key.
+    /// 被本方法移除的任务会继续在后台运行，即便该 `JoinMap` 随后被 drop 也不受影响。注意：
+    /// 由于底层 `JoinSet` 已 detach、且两张键映射表都被清空，这些任务**不再**能通过键来中止。
     pub fn detach_all(&mut self) {
         self.tasks.detach_all();
         self.tasks_by_key.clear();
@@ -787,14 +768,12 @@ where
     }
 }
 
-// Hand-written `fmt::Debug` implementation in order to avoid requiring `V:
-// Debug`, since no value is ever actually stored in the map.
+// 手写 `fmt::Debug` 实现，以避免要求 `V: Debug`——因为 map 中实际上从不存放任何 `V` 值
+// （值都在底层 `JoinSet` 的任务里）。
 impl<K: fmt::Debug, V, S> fmt::Debug for JoinMap<K, V, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // format the task keys and abort handles a little nicer by just
-        // printing the key and task ID pairs, without format the `Key` struct
-        // itself or the `AbortHandle`, which would just format the task's ID
-        // again.
+        // 为了把任务键与任务 ID 这一对信息打印得更友好，这里只输出“键 -> 任务 ID”，而不去
+        // 格式化 `Key` 结构本身，也不格式化 `AbortHandle`（后者格式化出来同样只是任务 ID）。
         struct KeySet<'a, K: fmt::Debug>(&'a HashTable<(K, AbortHandle)>);
         impl<K: fmt::Debug> fmt::Debug for KeySet<'_, K> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -805,10 +784,8 @@ impl<K: fmt::Debug, V, S> fmt::Debug for JoinMap<K, V, S> {
         }
 
         f.debug_struct("JoinMap")
-            // The `tasks_by_key` map is the only one that contains information
-            // that's really worth formatting for the user, since it contains
-            // the tasks' keys and IDs. The other fields are basically
-            // implementation details.
+            // 只有 `tasks_by_key` 含有真正值得呈现给用户的信息（任务的键与 ID）。其余字段
+            // 基本属于实现细节，故不打印。
             .field("tasks", &KeySet(&self.tasks_by_key))
             .finish()
     }
@@ -820,12 +797,12 @@ impl<K, V> Default for JoinMap<K, V> {
     }
 }
 
-/// An iterator over the keys of a [`JoinMap`].
+/// 遍历 [`JoinMap`] 各个键的迭代器。
 #[derive(Debug, Clone)]
 pub struct JoinMapKeys<'a, K, V> {
     iter: hashbrown::hash_table::Iter<'a, (K, AbortHandle)>,
-    /// To make it easier to change `JoinMap` in the future, keep V as a generic
-    /// parameter.
+    /// 保留 `V` 作为泛型参数，以便日后改动 `JoinMap` 的内部表示时更方便（当前迭代器本身并不
+    /// 涉及任何 `V` 值）。
     _value: PhantomData<&'a V>,
 }
 

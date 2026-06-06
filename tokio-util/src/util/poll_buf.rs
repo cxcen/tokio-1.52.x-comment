@@ -5,7 +5,11 @@ use std::io::{self, IoSlice};
 use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 
-/// Try to read data from an `AsyncRead` into an implementer of the [`BufMut`] trait.
+/// 尝试从一个 `AsyncRead` 读取数据，写入某个实现了 [`BufMut`] trait 的缓冲。
+///
+/// 该函数把 `AsyncRead::poll_read` 与 `bytes` 的 `BufMut` 缓冲对接起来：直接读进缓冲
+/// 尚未使用的写入区间，省去中转切片与额外拷贝。注意它**只调用一次** `poll_read`，因此可能
+/// 只读到部分数据；典型用法是在循环里反复调用直到返回 `0`（EOF）。
 ///
 /// [`BufMut`]: bytes::Buf
 ///
@@ -49,6 +53,7 @@ pub fn poll_read_buf<T: AsyncRead + ?Sized, B: BufMut>(
     cx: &mut Context<'_>,
     buf: &mut B,
 ) -> Poll<io::Result<usize>> {
+    // 缓冲已无可写空间时直接返回 0，避免无谓的 poll_read。
     if !buf.has_remaining_mut() {
         return Poll::Ready(Ok(0));
     }
@@ -56,20 +61,21 @@ pub fn poll_read_buf<T: AsyncRead + ?Sized, B: BufMut>(
     let n = {
         let dst = buf.chunk_mut();
 
-        // Safety: `chunk_mut()` returns a `&mut UninitSlice`, and `UninitSlice` is a
-        // transparent wrapper around `[MaybeUninit<u8>]`.
+        // 安全性：`chunk_mut()` 返回 `&mut UninitSlice`，而 `UninitSlice` 是
+        // `[MaybeUninit<u8>]` 的透明包装，因此可安全地把它重解释为未初始化字节切片，交给
+        // `ReadBuf::uninit`——后者只写入、不读取这块内存，不会触碰未初始化字节。
         let dst = unsafe { dst.as_uninit_slice_mut() };
         let mut buf = ReadBuf::uninit(dst);
         let ptr = buf.filled().as_ptr();
         ready!(io.poll_read(cx, &mut buf)?);
 
-        // Ensure the pointer does not change from under us
+        // 确认底层未在我们手下替换缓冲指针，否则下面按 `filled` 推进字节数将指向错误内存。
         assert_eq!(ptr, buf.filled().as_ptr());
         buf.filled().len()
     };
 
-    // Safety: This is guaranteed to be the number of initialized (and read)
-    // bytes due to the invariants provided by `ReadBuf::filled`.
+    // 安全性：根据 `ReadBuf::filled` 的不变量，`n` 必为已初始化且已读入的字节数，因此可安全
+    // 地把缓冲的已初始化长度前移 `n`。
     unsafe {
         buf.advance_mut(n);
     }
@@ -77,11 +83,12 @@ pub fn poll_read_buf<T: AsyncRead + ?Sized, B: BufMut>(
     Poll::Ready(Ok(n))
 }
 
-/// Try to write data from an implementer of the [`Buf`] trait to an
-/// [`AsyncWrite`], advancing the buffer's internal cursor.
+/// 尝试把某个实现了 [`Buf`] trait 的缓冲中的数据写入一个 [`AsyncWrite`]，并推进该缓冲的
+/// 内部游标。
 ///
-/// This function will use [vectored writes] when the [`AsyncWrite`] supports
-/// vectored writes.
+/// 当 [`AsyncWrite`] 支持[向量化写][vectored writes]时，本函数会使用向量化写一次提交多段
+/// 内存块（最多 `MAX_BUFS = 64` 段），减少系统调用次数。同样地，它**只调用一次**写操作，
+/// 可能只写出部分数据，需要时应循环调用直至 `buf` 耗尽。
 ///
 /// # Examples
 ///
@@ -123,20 +130,26 @@ pub fn poll_write_buf<T: AsyncWrite + ?Sized, B: Buf>(
     cx: &mut Context<'_>,
     buf: &mut B,
 ) -> Poll<io::Result<usize>> {
+    // 向量化写一次最多提交的内存块段数。
     const MAX_BUFS: usize = 64;
 
+    // 无待写数据时直接返回 0。
     if !buf.has_remaining() {
         return Poll::Ready(Ok(0));
     }
 
     let n = if io.is_write_vectored() {
+        // 底层支持向量化写：把 `Buf` 的多段非连续内存收集成至多 `MAX_BUFS` 个 `IoSlice`，
+        // 一次性提交，减少 syscall。
         let mut slices = [IoSlice::new(&[]); MAX_BUFS];
         let cnt = buf.chunks_vectored(&mut slices);
         ready!(io.poll_write_vectored(cx, &slices[..cnt]))?
     } else {
+        // 不支持向量化写：退化为写出当前这一段连续内存块。
         ready!(io.poll_write(cx, buf.chunk()))?
     };
 
+    // 按实际写出的字节数推进缓冲游标。
     buf.advance(n);
 
     Poll::Ready(Ok(n))

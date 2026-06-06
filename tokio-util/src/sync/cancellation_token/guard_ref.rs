@@ -1,9 +1,9 @@
 use crate::sync::CancellationToken;
 
-/// A wrapper for cancellation token which automatically cancels
-/// it on drop. It is created using [`drop_guard_ref`] method on the [`CancellationToken`].
+/// 对取消令牌的包装：在被丢弃（drop）时自动取消该令牌。
+/// 通过 [`CancellationToken`] 上的 [`drop_guard_ref`] 方法创建。
 ///
-/// This is a borrowed version of [`DropGuard`].
+/// 这是 [`DropGuard`] 的“借用版本”：它只持有令牌的引用，而不取得其所有权。
 ///
 /// [`drop_guard_ref`]: CancellationToken::drop_guard_ref
 /// [`DropGuard`]: super::DropGuard
@@ -13,9 +13,8 @@ pub struct DropGuardRef<'a> {
 }
 
 impl<'a> DropGuardRef<'a> {
-    /// Returns stored cancellation token and removes this drop guard instance
-    /// (i.e. it will no longer cancel token). Other guards for this token
-    /// are not affected.
+    /// 取回内部存放的取消令牌，并解除（disarm）本守卫实例
+    /// （即它在丢弃时不再触发取消）。指向同一令牌的其他守卫不受影响。
     pub fn disarm(mut self) -> &'a CancellationToken {
         self.inner
             .take()

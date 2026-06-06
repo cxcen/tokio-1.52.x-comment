@@ -1,17 +1,16 @@
 #![cfg_attr(not(feature = "full"), allow(dead_code))]
-// It doesn't make sense to enforce `unsafe_op_in_unsafe_fn` for this module because
+// 该模块不适合强制启用 `unsafe_op_in_unsafe_fn`，原因如下：
 //
-// * The intrusive linked list naturally relies on unsafe operations.
-// * Excessive `unsafe {}` blocks hurt readability significantly.
-// TODO: replace with `#[expect(unsafe_op_in_unsafe_fn)]` after bumpping
-// the MSRV to 1.81.0.
+// - 侵入式链表天然依赖 unsafe 操作。
+// - 过多的 `unsafe {}` 块会显著损害可读性。
+//
+// TODO: 将 MSRV 提升到 1.81.0 后，替换为 `#[expect(unsafe_op_in_unsafe_fn)]`。
 #![allow(unsafe_op_in_unsafe_fn)]
 
-//! An intrusive double linked list of data.
+//! 数据的侵入式双向链表。
 //!
-//! The data structure supports tracking pinned nodes. Most of the data
-//! structure's APIs are `unsafe` as they require the caller to ensure the
-//! specified node is actually contained by the list.
+//! 该数据结构支持跟踪已固定的节点。它的大多数 API 都是 `unsafe`，
+//! 因为调用者需要保证指定节点确实包含在链表中。
 
 use core::cell::UnsafeCell;
 use core::fmt;
@@ -19,90 +18,83 @@ use core::marker::{PhantomData, PhantomPinned};
 use core::mem::ManuallyDrop;
 use core::ptr::{self, NonNull};
 
-/// An intrusive linked list.
+/// 侵入式链表。
 ///
-/// Currently, the list is not emptied on drop. It is the caller's
-/// responsibility to ensure the list is empty before dropping it.
+/// 当前，该链表不会在 drop 时清空。调用者负责保证在丢弃前链表为空。
 pub(crate) struct LinkedList<L, T> {
-    /// Linked list head
+    /// 链表头节点。
     head: Option<NonNull<T>>,
 
-    /// Linked list tail
+    /// 链表尾节点。
     tail: Option<NonNull<T>>,
 
-    /// Node type marker.
+    /// 节点类型标记。
     _marker: PhantomData<*const L>,
 }
 
 unsafe impl<L: Link> Send for LinkedList<L, L::Target> where L::Target: Send {}
 unsafe impl<L: Link> Sync for LinkedList<L, L::Target> where L::Target: Sync {}
 
-/// Defines how a type is tracked within a linked list.
+/// 定义如何在链表中跟踪某个类型。
 ///
-/// In order to support storing a single type within multiple lists, accessing
-/// the list pointers is decoupled from the entry type.
+/// 为支持将同一个类型存储在多个链表中，对链表指针的访问与条目类型解耦。
 ///
 /// # Safety
 ///
-/// Implementations must guarantee that `Target` types are pinned in memory. In
-/// other words, when a node is inserted, the value will not be moved as long as
-/// it is stored in the list.
+/// 实现必须保证 `Target` 类型在内存中被固定。
+///
+/// 换句话说，节点插入后，只要它仍存储在链表中，该值就不会被移动。
 pub(crate) unsafe trait Link {
-    /// Handle to the list entry.
+    /// 链表条目的句柄。
     ///
-    /// This is usually a pointer-ish type.
+    /// 这通常是类似指针的类型。
     type Handle;
 
-    /// Node type.
+    /// 节点类型。
     type Target;
 
-    /// Convert the handle to a raw pointer without consuming the handle.
+    /// 在不消费句柄的情况下，将句柄转换为原始指针。
     #[allow(clippy::wrong_self_convention)]
     fn as_raw(handle: &Self::Handle) -> NonNull<Self::Target>;
 
-    /// Convert the raw pointer to a handle
+    /// 将原始指针转换为句柄。
     unsafe fn from_raw(ptr: NonNull<Self::Target>) -> Self::Handle;
 
-    /// Return the pointers for a node
+    /// 返回节点对应的指针集合。
     ///
     /// # Safety
     ///
-    /// The resulting pointer should have the same tag in the stacked-borrows
-    /// stack as the argument. In particular, the method may not create an
-    /// intermediate reference in the process of creating the resulting raw
-    /// pointer.
+    /// 结果指针应在 stacked-borrows 栈中具有与参数相同的 tag。
     ///
-    /// The `target` pointer must be valid.
+    /// 尤其是，该方法在创建结果原始指针的过程中不得创建中间引用。
+    ///
+    /// `target` 指针必须有效。
     unsafe fn pointers(target: NonNull<Self::Target>) -> NonNull<Pointers<Self::Target>>;
 }
 
-/// Previous / next pointers.
+/// 前驱/后继指针。
 pub(crate) struct Pointers<T> {
     inner: UnsafeCell<PointersInner<T>>,
 }
-/// We do not want the compiler to put the `noalias` attribute on mutable
-/// references to this type, so the type has been made `!Unpin` with a
-/// `PhantomPinned` field.
+/// 不希望编译器为该类型的可变引用加上 `noalias` 属性，因此通过
+/// `PhantomPinned` 字段将该类型设为 `!Unpin`。
 ///
-/// Additionally, we never access the `prev` or `next` fields directly, as any
-/// such access would implicitly involve the creation of a reference to the
-/// field, which we want to avoid since the fields are not `!Unpin`, and would
-/// hence be given the `noalias` attribute if we were to do such an access. As
-/// an alternative to accessing the fields directly, the `Pointers` type
-/// provides getters and setters for the two fields, and those are implemented
-/// using `ptr`-specific methods which avoids the creation of intermediate
-/// references.
+/// 另外，永远不要直接访问 `prev` 或 `next` 字段。任何这种访问都会隐式创建指向字段的引用；
+/// 我们需要避免这一点，因为字段本身不是 `!Unpin`，直接访问会使它们被赋予 `noalias` 属性。
 ///
-/// See this link for more information:
+/// 作为直接访问字段的替代方案，`Pointers` 类型为这两个字段提供 getter 和 setter，
+/// 并用 `ptr` 专用方法实现，从而避免创建中间引用。
+///
+/// 更多信息见：
 /// <https://github.com/rust-lang/rust/pull/82834>
 struct PointersInner<T> {
-    /// The previous node in the list. null if there is no previous node.
+    /// 链表中的前一个节点；如果没有前一个节点，则为 null。
     prev: Option<NonNull<T>>,
 
-    /// The next node in the list. null if there is no previous node.
+    /// 链表中的后一个节点；如果没有后一个节点，则为 null。
     next: Option<NonNull<T>>,
 
-    /// This type is !Unpin due to the heuristic from:
+    /// 由于以下启发式规则，该类型是 `!Unpin`：
     /// <https://github.com/rust-lang/rust/pull/82834>
     _pin: PhantomPinned,
 }
@@ -110,10 +102,10 @@ struct PointersInner<T> {
 unsafe impl<T: Send> Send for Pointers<T> {}
 unsafe impl<T: Sync> Sync for Pointers<T> {}
 
-// ===== impl LinkedList =====
+// ## impl LinkedList
 
 impl<L, T> LinkedList<L, T> {
-    /// Creates an empty linked list.
+    /// 创建空链表。
     pub(crate) const fn new() -> LinkedList<L, T> {
         LinkedList {
             head: None,
@@ -124,9 +116,9 @@ impl<L, T> LinkedList<L, T> {
 }
 
 impl<L: Link> LinkedList<L, L::Target> {
-    /// Adds an element first in the list.
+    /// 将元素添加到链表头部。
     pub(crate) fn push_front(&mut self, val: L::Handle) {
-        // The value should not be dropped, it is being inserted into the list
+        // 该值正在插入链表中，因此不应被丢弃。
         let val = ManuallyDrop::new(val);
         let ptr = L::as_raw(&val);
         assert_ne!(self.head, Some(ptr));
@@ -146,8 +138,9 @@ impl<L: Link> LinkedList<L, L::Target> {
         }
     }
 
-    /// Removes the first element from a list and returns it, or None if it is
-    /// empty.
+    /// 从链表中移除第一个元素并返回。
+    ///
+    /// 如果链表为空，则返回 `None`。
     pub(crate) fn pop_front(&mut self) -> Option<L::Handle> {
         unsafe {
             let head = self.head?;
@@ -166,8 +159,9 @@ impl<L: Link> LinkedList<L, L::Target> {
         }
     }
 
-    /// Removes the last element from a list and returns it, or None if it is
-    /// empty.
+    /// 从链表中移除最后一个元素并返回。
+    ///
+    /// 如果链表为空，则返回 `None`。
     pub(crate) fn pop_back(&mut self) -> Option<L::Handle> {
         unsafe {
             let last = self.tail?;
@@ -186,7 +180,7 @@ impl<L: Link> LinkedList<L, L::Target> {
         }
     }
 
-    /// Returns whether the linked list does not contain any node
+    /// 返回链表是否不包含任何节点。
     pub(crate) fn is_empty(&self) -> bool {
         if self.head.is_some() {
             return false;
@@ -196,16 +190,16 @@ impl<L: Link> LinkedList<L, L::Target> {
         true
     }
 
-    /// Removes the specified node from the list
+    /// 从链表中移除指定节点。
     ///
     /// # Safety
     ///
-    /// The caller **must** ensure that exactly one of the following is true:
-    /// - `node` is currently contained by `self`,
-    /// - `node` is not contained by any list,
-    /// - `node` is currently contained by some other `GuardedLinkedList` **and**
-    ///   the caller has an exclusive access to that list. This condition is
-    ///   used by the linked list in `sync::Notify`.
+    /// 调用者 **必须** 确保下面恰好有一项成立：
+    ///
+    /// - `node` 当前包含在 `self` 中；
+    /// - `node` 不包含在任何链表中；
+    /// - `node` 当前包含在其他某个 `GuardedLinkedList` 中，**并且**
+    ///   调用者对该链表拥有独占访问权。`sync::Notify` 中的链表会使用这个条件。
     pub(crate) unsafe fn remove(&mut self, node: NonNull<L::Target>) -> Option<L::Handle> {
         if let Some(prev) = L::pointers(node).as_ref().get_prev() {
             debug_assert_eq!(L::pointers(prev).as_ref().get_next(), Some(node));
@@ -226,7 +220,7 @@ impl<L: Link> LinkedList<L, L::Target> {
                 .as_mut()
                 .set_prev(L::pointers(node).as_ref().get_prev());
         } else {
-            // This might be the last item in the list
+            // 这可能是链表中的最后一个条目。
             if self.tail != Some(node) {
                 return None;
             }
@@ -270,7 +264,7 @@ impl<L: Link> Default for LinkedList<L, L::Target> {
     }
 }
 
-// ===== impl DrainFilter =====
+// ## impl DrainFilter
 
 cfg_io_driver_impl! {
     pub(crate) struct DrainFilter<'a, T: Link, F> {
@@ -302,10 +296,10 @@ cfg_io_driver_impl! {
 
         fn next(&mut self) -> Option<Self::Item> {
             while let Some(curr) = self.curr {
-                // safety: the pointer references data contained by the list
+                // SAFETY: 该指针引用链表中包含的数据。
                 self.curr = unsafe { T::pointers(curr).as_ref() }.get_next();
 
-                // safety: the value is still owned by the linked list.
+                // SAFETY: 该值仍由链表拥有。
                 if (self.filter)(unsafe { &mut *curr.as_ptr() }) {
                     return unsafe { self.list.remove(curr) };
                 }
@@ -335,7 +329,7 @@ cfg_taskdump! {
     }
 }
 
-// ===== impl GuardedLinkedList =====
+// ## impl GuardedLinkedList
 
 feature! {
     #![any(
@@ -345,27 +339,27 @@ feature! {
         feature = "signal",
     )]
 
-    /// An intrusive linked list, but instead of keeping pointers to the head
-    /// and tail nodes, it uses a special guard node linked with those nodes.
-    /// It means that the list is circular and every pointer of a node from
-    /// the list is not `None`, including pointers from the guard node.
+    /// 一种侵入式链表。
     ///
-    /// If a list is empty, then both pointers of the guard node are pointing
-    /// at the guard node itself.
+    /// 它不保存指向头尾节点的指针，而是使用一个特殊的 guard 节点与这些节点相连。
+    /// 这意味着链表是环形的，并且链表中每个节点的指针都不是 `None`，
+    /// 包括来自 guard 节点的指针。
+    ///
+    /// 如果链表为空，guard 节点的两个指针都指向 guard 节点自身。
     pub(crate) struct GuardedLinkedList<L, T> {
-        /// Pointer to the guard node.
+        /// 指向 guard 节点的指针。
         guard: NonNull<T>,
 
-        /// Node type marker.
+        /// 节点类型标记。
         _marker: PhantomData<*const L>,
     }
 
     impl<L: Link> LinkedList<L, L::Target> {
-        /// Turns a linked list into the guarded version by linking the guard node
-        /// with the head and tail nodes. Like with other nodes, you should guarantee
-        /// that the guard node is pinned in memory.
+        /// 通过将 guard 节点与头尾节点相连，把链表转换为带 guard 的版本。
+        ///
+        /// 与其他节点一样，必须保证 guard 节点在内存中被固定。
         pub(crate) fn into_guarded(self, guard_handle: L::Handle) -> GuardedLinkedList<L, L::Target> {
-            // `guard_handle` is a NonNull pointer, we don't have to care about dropping it.
+            // `guard_handle` 是 `NonNull` 指针，因此不必关心丢弃它。
             let guard = L::as_raw(&guard_handle);
 
             unsafe {
@@ -374,13 +368,13 @@ feature! {
                     L::pointers(head).as_mut().set_prev(Some(guard));
                     L::pointers(guard).as_mut().set_next(Some(head));
 
-                    // The list is not empty, so the tail cannot be `None`.
+                    // 链表非空，因此 tail 不可能是 `None`。
                     let tail = self.tail.unwrap();
                     debug_assert!(L::pointers(tail).as_ref().get_next().is_none());
                     L::pointers(tail).as_mut().set_next(Some(guard));
                     L::pointers(guard).as_mut().set_prev(Some(tail));
                 } else {
-                    // The list is empty.
+                    // 链表为空。
                     L::pointers(guard).as_mut().set_prev(Some(guard));
                     L::pointers(guard).as_mut().set_next(Some(guard));
                 }
@@ -396,9 +390,8 @@ feature! {
                 L::pointers(self.guard).as_ref().get_prev().unwrap()
             };
 
-            // Compare the tail pointer with the address of the guard node itself.
-            // If the guard points at itself, then there are no other nodes and
-            // the list is considered empty.
+            // 将尾指针与 guard 节点自身的地址比较。
+            // 如果 guard 指向自身，则没有其他节点，链表视为空。
             if tail_ptr != self.guard {
                 Some(tail_ptr)
             } else {
@@ -406,8 +399,9 @@ feature! {
             }
         }
 
-        /// Removes the last element from a list and returns it, or None if it is
-        /// empty.
+        /// 从链表中移除最后一个元素并返回。
+        ///
+        /// 如果链表为空，则返回 `None`。
         pub(crate) fn pop_back(&mut self) -> Option<L::Handle> {
             unsafe {
                 let last = self.tail()?;
@@ -425,10 +419,10 @@ feature! {
     }
 }
 
-// ===== impl Pointers =====
+// ## impl Pointers
 
 impl<T> Pointers<T> {
-    /// Create a new set of empty pointers
+    /// 创建一组新的空指针。
     pub(crate) fn new() -> Pointers<T> {
         Pointers {
             inner: UnsafeCell::new(PointersInner {
@@ -440,22 +434,22 @@ impl<T> Pointers<T> {
     }
 
     pub(crate) fn get_prev(&self) -> Option<NonNull<T>> {
-        // SAFETY: Field is accessed immutably through a reference.
+        // SAFETY: 通过引用不可变地访问字段。
         unsafe { ptr::addr_of!((*self.inner.get()).prev).read() }
     }
     pub(crate) fn get_next(&self) -> Option<NonNull<T>> {
-        // SAFETY: Field is accessed immutably through a reference.
+        // SAFETY: 通过引用不可变地访问字段。
         unsafe { ptr::addr_of!((*self.inner.get()).next).read() }
     }
 
     fn set_prev(&mut self, value: Option<NonNull<T>>) {
-        // SAFETY: Field is accessed mutably through a mutable reference.
+        // SAFETY: 通过可变引用可变地访问字段。
         unsafe {
             ptr::addr_of_mut!((*self.inner.get()).prev).write(value);
         }
     }
     fn set_next(&mut self, value: Option<NonNull<T>>) {
-        // SAFETY: Field is accessed mutably through a mutable reference.
+        // SAFETY: 通过可变引用可变地访问字段。
         unsafe {
             ptr::addr_of_mut!((*self.inner.get()).next).write(value);
         }
@@ -545,7 +539,7 @@ pub(crate) mod tests {
     #[cfg(test)]
     macro_rules! assert_ptr_eq {
         ($a:expr, $b:expr) => {{
-            // Deal with mapping a Pin<&mut T> -> Option<NonNull<T>>
+            // 处理 `Pin<&mut T> -> Option<NonNull<T>>` 的映射。
             assert_eq!(Some($a.as_ref().get_ref().into()), $b)
         }};
     }
@@ -604,31 +598,31 @@ pub(crate) mod tests {
         let c = entry(31);
 
         unsafe {
-            // Remove first
+            // 移除第一个条目。
             let mut list = LinkedList::new();
 
             push_all(&mut list, &[c.as_ref(), b.as_ref(), a.as_ref()]);
             assert!(list.remove(ptr(&a)).is_some());
             assert_clean!(a);
-            // `a` should be no longer there and can't be removed twice
+            // `a` 应该已经不在链表中，不能被移除两次。
             assert!(list.remove(ptr(&a)).is_none());
             assert!(!list.is_empty());
 
             assert!(list.remove(ptr(&b)).is_some());
             assert_clean!(b);
-            // `b` should be no longer there and can't be removed twice
+            // `b` 应该已经不在链表中，不能被移除两次。
             assert!(list.remove(ptr(&b)).is_none());
             assert!(!list.is_empty());
 
             assert!(list.remove(ptr(&c)).is_some());
             assert_clean!(c);
-            // `b` should be no longer there and can't be removed twice
+            // `b` 应该已经不在链表中，不能被移除两次。
             assert!(list.remove(ptr(&c)).is_none());
             assert!(list.is_empty());
         }
 
         unsafe {
-            // Remove middle
+            // 移除中间条目。
             let mut list = LinkedList::new();
 
             push_all(&mut list, &[c.as_ref(), b.as_ref(), a.as_ref()]);
@@ -645,7 +639,7 @@ pub(crate) mod tests {
         }
 
         unsafe {
-            // Remove middle
+            // 移除中间条目。
             let mut list = LinkedList::new();
 
             push_all(&mut list, &[c.as_ref(), b.as_ref(), a.as_ref()]);
@@ -661,8 +655,8 @@ pub(crate) mod tests {
         }
 
         unsafe {
-            // Remove last
-            // Remove middle
+            // 移除最后一个条目。
+            // 移除中间条目。
             let mut list = LinkedList::new();
 
             push_all(&mut list, &[c.as_ref(), b.as_ref(), a.as_ref()]);
@@ -678,7 +672,7 @@ pub(crate) mod tests {
         }
 
         unsafe {
-            // Remove first of two
+            // 移除两个条目中的第一个。
             let mut list = LinkedList::new();
 
             push_all(&mut list, &[b.as_ref(), a.as_ref()]);
@@ -687,7 +681,7 @@ pub(crate) mod tests {
 
             assert_clean!(a);
 
-            // a should be no longer there and can't be removed twice
+            // `a` 应该已经不在链表中，不能被移除两次。
             assert!(list.remove(ptr(&a)).is_none());
 
             assert_ptr_eq!(b, list.head);
@@ -701,7 +695,7 @@ pub(crate) mod tests {
         }
 
         unsafe {
-            // Remove last of two
+            // 移除两个条目中的最后一个。
             let mut list = LinkedList::new();
 
             push_all(&mut list, &[b.as_ref(), a.as_ref()]);
@@ -721,7 +715,7 @@ pub(crate) mod tests {
         }
 
         unsafe {
-            // Remove last item
+            // 移除最后一个条目。
             let mut list = LinkedList::new();
 
             push_all(&mut list, &[a.as_ref()]);
@@ -736,7 +730,7 @@ pub(crate) mod tests {
         }
 
         unsafe {
-            // Remove missing
+            // 移除不存在的条目。
             let mut list = LinkedList::<&Entry, <&Entry as Link>::Target>::new();
 
             list.push_front(b.as_ref());
@@ -746,7 +740,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// This is a fuzz test. You run it by entering `cargo fuzz run fuzz_linked_list` in CLI in `/tokio/` module.
+    /// Fuzz 测试。
+    ///
+    /// 在 `/tokio/` 模块的 CLI 中运行 `cargo fuzz run fuzz_linked_list` 可执行该测试。
     #[cfg(fuzzing)]
     pub fn fuzz_linked_list(ops: &[u8]) {
         enum Op {

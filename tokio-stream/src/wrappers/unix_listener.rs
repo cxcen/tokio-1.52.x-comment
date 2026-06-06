@@ -4,7 +4,14 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::net::{UnixListener, UnixStream};
 
-/// A wrapper around [`UnixListener`] that implements [`Stream`].
+/// 将 [`UnixListener`] 适配为 [`Stream`] 的包装器。
+///
+/// 把 Unix 域套接字监听器的「`accept().await` 循环」封装成 `Stream`，每次产出一个
+/// 新接入的连接 `io::Result<UnixStream>`。语义与 `TcpListenerStream` 一致：
+///
+/// - 流**永不返回 `None`**，`while let Some(..)` 会持续运行。
+/// - accept 出错时产出 `Some(Err(_))` 但**不终止**流，可继续接受后续连接。
+/// - 丢弃了 `poll_accept` 返回的对端地址，只保留 `UnixStream`。
 ///
 /// # Example
 ///
@@ -34,12 +41,12 @@ pub struct UnixListenerStream {
 }
 
 impl UnixListenerStream {
-    /// Create a new `UnixListenerStream`.
+    /// 创建一个 `UnixListenerStream`。
     pub fn new(listener: UnixListener) -> Self {
         Self { inner: listener }
     }
 
-    /// Get back the inner `UnixListener`.
+    /// 取回内部的 `UnixListener`。
     pub fn into_inner(self) -> UnixListener {
         self.inner
     }

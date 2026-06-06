@@ -3,7 +3,16 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::sync::mpsc::Receiver;
 
-/// A wrapper around [`tokio::sync::mpsc::Receiver`] that implements [`Stream`].
+/// 将 [`tokio::sync::mpsc::Receiver`]（有界 mpsc 接收端）适配为 [`Stream`] 的包装器。
+///
+/// 把 `Receiver::recv().await` 封装成 `Stream`，逐条产出通道中的消息。
+///
+/// # 取值语义
+///
+/// - 收到消息：产出 `Some(T)`。
+/// - 所有发送端（含所有 `Sender` 克隆与未用尽的 `Permit`）都被 drop 且缓冲耗尽：
+///   产出 `None`，流结束。
+/// - 调用 [`close`](Self::close) 后仍可继续把缓冲中剩余消息读完，直到 `None`。
 ///
 /// # Example
 ///
@@ -17,7 +26,7 @@ use tokio::sync::mpsc::Receiver;
 /// let (tx, rx) = mpsc::channel(2);
 /// tx.send(10).await?;
 /// tx.send(20).await?;
-/// # // prevent the doc test from hanging
+/// # // 提前 drop 发送端，避免 doc test 在等待消息时挂起
 /// drop(tx);
 ///
 /// let mut stream = ReceiverStream::new(rx);
@@ -36,24 +45,22 @@ pub struct ReceiverStream<T> {
 }
 
 impl<T> ReceiverStream<T> {
-    /// Create a new `ReceiverStream`.
+    /// 创建一个 `ReceiverStream`。
     pub fn new(recv: Receiver<T>) -> Self {
         Self { inner: recv }
     }
 
-    /// Get back the inner `Receiver`.
+    /// 取回内部的 `Receiver`。
     pub fn into_inner(self) -> Receiver<T> {
         self.inner
     }
 
-    /// Closes the receiving half of a channel without dropping it.
+    /// 关闭通道的接收端，但不丢弃它。
     ///
-    /// This prevents any further messages from being sent on the channel while
-    /// still enabling the receiver to drain messages that are buffered. Any
-    /// outstanding [`Permit`] values will still be able to send messages.
+    /// 关闭后，发送端无法再投递新消息，但接收端仍可把已缓冲的消息**全部读出**。
+    /// 任何已签发但尚未使用的 [`Permit`] 仍能成功发送其那一条消息。
     ///
-    /// To guarantee no messages are dropped, after calling `close()`, you must
-    /// receive all items from the stream until `None` is returned.
+    /// 要保证不丢消息，调用 `close()` 之后必须继续从流中接收，直到返回 `None`。
     ///
     /// [`Permit`]: struct@tokio::sync::mpsc::Permit
     pub fn close(&mut self) {
@@ -68,14 +75,14 @@ impl<T> Stream for ReceiverStream<T> {
         self.inner.poll_recv(cx)
     }
 
-    /// Returns the bounds of the stream based on the underlying receiver.
+    /// 基于底层接收端返回流的长度边界。
     ///
-    /// For open channels, it returns `(receiver.len(), None)`.
-    ///
-    /// For closed channels, it returns `(receiver.len(), Some(used_capacity))`
-    /// where `used_capacity` is calculated as `receiver.max_capacity() -
-    /// receiver.capacity()`. This accounts for any [`Permit`] that is still
-    /// able to send a message.
+    /// - 通道开启时返回 `(receiver.len(), None)`：已知至少有 `len` 条缓冲消息，
+    ///   但上界未知（发送端还可能继续投递）。
+    /// - 通道已关闭时返回 `(receiver.len(), Some(used_capacity))`，其中
+    ///   `used_capacity = receiver.max_capacity() - receiver.capacity()`。
+    ///   这把仍能发送一条消息的未用尽 [`Permit`] 也计入了上界，因此上界可能大于当前
+    ///   缓冲条数 `len`。
     ///
     /// [`Permit`]: struct@tokio::sync::mpsc::Permit
     fn size_hint(&self) -> (usize, Option<usize>) {

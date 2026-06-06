@@ -23,7 +23,6 @@ pub(crate) fn check_socket_for_blocking<S: AsFd>(s: &S) -> crate::io::Result<()>
 #[cfg(not(unix))]
 #[allow(unused_variables)]
 pub(crate) fn check_socket_for_blocking<S>(s: &S) -> crate::io::Result<()> {
-    // we cannot retrieve the nonblocking status on windows
-    // and i dont know how to support wasi yet
+    // Windows 上无法取回 nonblocking 状态；WASI 路径目前也没有可用实现。
     Ok(())
 }

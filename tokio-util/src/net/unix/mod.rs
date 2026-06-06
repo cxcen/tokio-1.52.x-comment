@@ -1,4 +1,7 @@
-//! Unix domain socket helpers.
+//! Unix 域套接字相关辅助工具。
+//!
+//! 本模块为 [`tokio::net::UnixListener`] 实现 [`Listener`] trait，使其能与 `TcpListener`
+//! 一样通过统一抽象接受连接。
 
 use super::Listener;
 use std::io::Result;

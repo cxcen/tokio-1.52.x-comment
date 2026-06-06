@@ -1,6 +1,6 @@
-//! Types related to the [`TaskTracker`] collection.
+//! 与 [`TaskTracker`] 集合相关的类型。
 //!
-//! See the documentation of [`TaskTracker`] for more information.
+//! 详见 [`TaskTracker`] 的文档。
 
 use pin_project_lite::pin_project;
 use std::fmt;
@@ -17,51 +17,43 @@ use tokio::{
     task::{JoinHandle, LocalSet},
 };
 
-/// A task tracker used for waiting until tasks exit.
+/// 用于等待一组任务全部退出的任务跟踪器。
 ///
-/// This is usually used together with [`CancellationToken`] to implement [graceful shutdown]. The
-/// `CancellationToken` is used to signal to tasks that they should shut down, and the
-/// `TaskTracker` is used to wait for them to finish shutting down.
+/// 它通常与 [`CancellationToken`] 配合实现[优雅关闭][graceful shutdown]：用
+/// `CancellationToken` 向任务发出“该关闭了”的信号，再用 `TaskTracker` 等待它们真正完成关闭。
 ///
-/// The `TaskTracker` will also keep track of a `closed` boolean. This is used to handle the case
-/// where the `TaskTracker` is empty, but we don't want to shut down yet. This means that the
-/// [`wait`] method will wait until *both* of the following happen at the same time:
+/// `TaskTracker` 还维护一个 `closed`（已关闭）布尔标志。它用于处理“跟踪器当前为空、但我们
+/// 还不想关闭”的情形。因此，[`wait`] 方法会等到**以下两件事同时成立**才返回：
 ///
-///  * The `TaskTracker` must be closed using the [`close`] method.
-///  * The `TaskTracker` must be empty, that is, all tasks that it is tracking must have exited.
+///  * 跟踪器已经通过 [`close`] 方法被关闭；
+///  * 跟踪器为空，即它跟踪的所有任务都已退出。
 ///
-/// When a call to [`wait`] returns, it is guaranteed that all tracked tasks have exited and that
-/// the destructor of the future has finished running. However, there might be a short amount of
-/// time where [`JoinHandle::is_finished`] returns false.
+/// 当一次 [`wait`] 调用返回时，可以保证所有被跟踪任务都已退出、且其 future 的析构函数也已
+/// 运行完毕。不过此后可能仍有极短的时间窗口内 [`JoinHandle::is_finished`] 返回 false。
 ///
-/// # Comparison to `JoinSet`
+/// # 与 `JoinSet` 的对比
 ///
-/// The main Tokio crate has a similar collection known as [`JoinSet`]. The `JoinSet` type has a
-/// lot more features than `TaskTracker`, so `TaskTracker` should only be used when one of its
-/// unique features is required:
+/// Tokio 主 crate 中有一个类似的集合 [`JoinSet`]。`JoinSet` 功能远比 `TaskTracker` 丰富，
+/// 因此只有在需要 `TaskTracker` 独有特性之一时才应选用它：
 ///
-///  1. When tasks exit, a `TaskTracker` will allow the task to immediately free its memory.
-///  2. By not closing the `TaskTracker`, [`wait`] will be prevented from returning even if
-///     the `TaskTracker` is empty.
-///  3. A `TaskTracker` does not require mutable access to insert tasks.
-///  4. A `TaskTracker` can be cloned to share it with many tasks.
+///  1. 任务退出后，`TaskTracker` 允许任务**立即释放自身内存**。
+///  2. 只要不关闭 `TaskTracker`，即便它为空，[`wait`] 也不会返回。
+///  3. `TaskTracker` 插入任务**无需可变（`&mut`）访问**。
+///  4. `TaskTracker` 可被克隆，从而与大量任务共享。
 ///
-/// The first point is the most important one. A [`JoinSet`] keeps track of the return value of
-/// every inserted task. This means that if the caller keeps inserting tasks and never calls
-/// [`join_next`], then their return values will keep building up and consuming memory, _even if_
-/// most of the tasks have already exited. This can cause the process to run out of memory. With a
-/// `TaskTracker`, this does not happen. Once tasks exit, they are immediately removed from the
-/// `TaskTracker`.
+/// 其中第 1 点最为关键。[`JoinSet`] 会保存每个任务的返回值；若调用方不断插入任务却从不调用
+/// [`join_next`]，这些返回值会持续堆积、占用内存——**即便**大多数任务早已退出，最终可能导致
+/// 进程内存耗尽。`TaskTracker` 不会有此问题：任务一旦退出便立即从跟踪器中移除。
 ///
-/// Note that unlike [`JoinSet`], dropping a `TaskTracker` does not abort the tasks.
+/// 注意：与 [`JoinSet`] 不同，drop 一个 `TaskTracker` **不会**中止任务。
 ///
 /// # Examples
 ///
-/// For more examples, please see the topic page on [graceful shutdown].
+/// 更多示例请见[优雅关闭][graceful shutdown]专题页。
 ///
-/// ## Spawn tasks and wait for them to exit
+/// ## 派生任务并等待它们退出
 ///
-/// This is a simple example. For this case, [`JoinSet`] should probably be used instead.
+/// 这是一个简单示例。对于这种场景，其实更适合直接用 [`JoinSet`]。
 ///
 /// ```
 /// use tokio_util::task::TaskTracker;
@@ -85,10 +77,9 @@ use tokio::{
 /// # }
 /// ```
 ///
-/// ## Wait for tasks to exit
+/// ## 等待任务退出
 ///
-/// This example shows the intended use-case of `TaskTracker`. It is used together with
-/// [`CancellationToken`] to implement graceful shutdown.
+/// 本示例展示 `TaskTracker` 的预期用法：配合 [`CancellationToken`] 实现优雅关闭。
 /// ```
 /// use tokio_util::sync::CancellationToken;
 /// use tokio_util::task::TaskTracker;
@@ -159,7 +150,7 @@ pub struct TaskTracker {
     inner: Arc<TaskTrackerInner>,
 }
 
-/// Represents a task tracked by a [`TaskTracker`].
+/// 表示一个被 [`TaskTracker`] 跟踪的任务。
 #[must_use]
 #[derive(Debug)]
 pub struct TaskTrackerToken {
@@ -167,22 +158,27 @@ pub struct TaskTrackerToken {
 }
 
 struct TaskTrackerInner {
-    /// Keeps track of the state.
+    /// 用一个原子整数同时编码两部分状态：
     ///
-    /// The lowest bit is whether the task tracker is closed.
+    /// - 最低位（bit 0）：跟踪器是否已关闭（closed）。
+    /// - 其余高位：当前被跟踪任务的数量。
     ///
-    /// The rest of the bits count the number of tracked tasks.
+    /// 因此 `state == 1` 恰好表示“已关闭且为空”，这也是 [`wait`](TaskTracker::wait) 的完成
+    /// 条件；任务计数以 2 为步长增减（见 `add_task` / `drop_task`），关闭位的翻转则不影响计数。
     state: AtomicUsize,
-    /// Used to notify when the last task exits.
+    /// 用于在最后一个任务退出（且已关闭）时通知所有等待者。
     on_last_exit: Notify,
 }
 
 pin_project! {
-    /// A future that is tracked as a task by a [`TaskTracker`].
+    /// 一个被 [`TaskTracker`] 当作任务来跟踪的 future。
     ///
-    /// The associated [`TaskTracker`] cannot complete until this future is dropped.
+    /// 在该 future 被 drop 之前，与之关联的 [`TaskTracker`] 无法完成（即 [`wait`] 不会返回）。
+    /// 注意计数的减少发生在**该 future 被 drop 时**，而非其 `poll` 返回 [`Poll::Ready`] 时。
     ///
-    /// This future is returned by [`TaskTracker::track_future`].
+    /// 本 future 由 [`TaskTracker::track_future`] 返回。
+    ///
+    /// [`wait`]: TaskTracker::wait
     #[must_use = "futures do nothing unless polled"]
     pub struct TrackedFuture<F> {
         #[pin]
@@ -192,9 +188,10 @@ pin_project! {
 }
 
 pin_project! {
-    /// A future that completes when the [`TaskTracker`] is empty and closed.
+    /// 一个在 [`TaskTracker`] 变为“空且已关闭”时完成的 future。
     ///
-    /// This future is returned by [`TaskTracker::wait`].
+    /// 本 future 由 [`TaskTracker::wait`] 返回。`inner` 为 `None` 表示在创建时跟踪器就已经
+    /// “空且关闭”，此时 future 会立即就绪，无需真正在 `Notify` 上等待。
     #[must_use = "futures do nothing unless polled"]
     pub struct TaskTrackerWaitFuture<'a> {
         #[pin]
@@ -214,33 +211,33 @@ impl TaskTrackerInner {
 
     #[inline]
     fn is_closed_and_empty(&self) -> bool {
-        // If empty and closed bit set, then we are done.
+        // 当且仅当“为空且关闭位置 1”时整个 state 等于 1，此时即已完成。
         //
-        // The acquire load will synchronize with the release store of any previous call to
-        // `set_closed` and `drop_task`.
+        // 这里的 Acquire 读会与此前任何 `set_closed`、`drop_task` 中的 Release 写建立同步
+        // 关系，从而保证那些调用之前发生的写入在本次读之后均可见。
         self.state.load(Ordering::Acquire) == 1
     }
 
     #[inline]
     fn set_closed(&self) -> bool {
-        // The AcqRel ordering makes the closed bit behave like a `Mutex<bool>` for synchronization
-        // purposes. We do this because it makes the return value of `TaskTracker::{close,reopen}`
-        // more meaningful for the user. Without these orderings, this assert could fail:
+        // 这里使用 AcqRel 序，使关闭位在同步语义上表现得像一个 `Mutex<bool>`。之所以这样做，
+        // 是为了让 `TaskTracker::{close,reopen}` 的返回值对用户更有意义。若没有这些序，下面
+        // 这个断言可能失败：
         // ```
-        // // thread 1
+        // // 线程 1
         // some_other_atomic.store(true, Relaxed);
         // tracker.close();
         //
-        // // thread 2
+        // // 线程 2
         // if tracker.reopen() {
         //     assert!(some_other_atomic.load(Relaxed));
         // }
         // ```
-        // However, with the AcqRel ordering, we establish a happens-before relationship from the
-        // call to `close` and the later call to `reopen` that returned true.
+        // 而采用 AcqRel 序后，我们便在“`close` 调用”与“之后那次返回 true 的 `reopen` 调用”
+        // 之间建立了 happens-before 关系。
         let state = self.state.fetch_or(1, Ordering::AcqRel);
 
-        // If there are no tasks, and if it was not already closed:
+        // 若此前没有任务、且此前并未关闭：
         if state == 0 {
             self.notify_now();
         }
@@ -250,21 +247,25 @@ impl TaskTrackerInner {
 
     #[inline]
     fn set_open(&self) -> bool {
-        // See `set_closed` regarding the AcqRel ordering.
+        // 关于 AcqRel 序的原因，见 `set_closed`。
         let state = self.state.fetch_and(!1, Ordering::AcqRel);
         (state & 1) == 1
     }
 
     #[inline]
     fn add_task(&self) {
+        // 任务计数位于 bit 1 及以上，故以 +2 表示新增一个任务。这里用 Relaxed 即可：仅仅
+        // 增加计数本身不需要与其他内存操作建立同步关系（真正的同步发生在归零通知路径上）。
         self.state.fetch_add(2, Ordering::Relaxed);
     }
 
     #[inline]
     fn drop_task(&self) {
+        // 以 -2 表示移除一个任务。使用 Release 序，使本任务退出前的所有写入对“后续被唤醒
+        // 的等待者”可见。
         let state = self.state.fetch_sub(2, Ordering::Release);
 
-        // If this was the last task and we are closed:
+        // 若这是最后一个任务（计数为 2 即 1 个任务）且已关闭（state == 3，即计数 2 + 关闭位 1）：
         if state == 3 {
             self.notify_now();
         }
@@ -272,13 +273,12 @@ impl TaskTrackerInner {
 
     #[cold]
     fn notify_now(&self) {
-        // Insert an acquire fence. This matters for `drop_task` but doesn't matter for
-        // `set_closed` since it already uses AcqRel.
+        // 插入一个 Acquire 栅栏。这对 `drop_task` 路径很重要；对 `set_closed` 则无所谓，因为
+        // 它本身已使用 AcqRel。
         //
-        // This synchronizes with the release store of any other call to `drop_task`, and with the
-        // release store in the call to `set_closed`. That ensures that everything that happened
-        // before those other calls to `drop_task` or `set_closed` will be visible after this load,
-        // and those things will also be visible to anything woken by the call to `notify_waiters`.
+        // 该读会与其他 `drop_task` 的 Release 写、以及 `set_closed` 中的 Release 写建立同步：
+        // 确保那些调用之前发生的一切在本次读之后可见，并进一步对被 `notify_waiters` 唤醒的
+        // 任务可见。
         self.state.load(Ordering::Acquire);
 
         self.on_last_exit.notify_waiters();
@@ -286,9 +286,9 @@ impl TaskTrackerInner {
 }
 
 impl TaskTracker {
-    /// Creates a new `TaskTracker`.
+    /// 创建一个新的 `TaskTracker`。
     ///
-    /// The `TaskTracker` will start out as open.
+    /// 新建的 `TaskTracker` 初始处于“打开（open）”状态。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -296,28 +296,29 @@ impl TaskTracker {
         }
     }
 
-    /// Waits until this `TaskTracker` is both closed and empty.
+    /// 等待本 `TaskTracker` 同时变为“已关闭且为空”。
     ///
-    /// If the `TaskTracker` is already closed and empty when this method is called, then it
-    /// returns immediately.
+    /// 若调用时跟踪器已经处于“已关闭且为空”，则本方法立即返回。
     ///
-    /// The `wait` future is resistant against [ABA problems][aba]. That is, if the `TaskTracker`
-    /// becomes both closed and empty for a short amount of time, then it is guarantee that all
-    /// `wait` futures that were created before the short time interval will trigger, even if they
-    /// are not polled during that short time interval.
+    /// `wait` future 对 [ABA 问题][aba] 具有抗性：即便跟踪器只在极短时间内变为“已关闭且
+    /// 为空”，也能保证所有在该时间窗口之前创建的 `wait` future 都会被触发——哪怕它们在那段
+    /// 时间里并未被 poll。
     ///
-    /// # Cancel safety
+    /// # 取消安全性（Cancel safety）
     ///
-    /// This method is cancel safe.
+    /// 本方法是取消安全的。
     ///
-    /// However, the resistance against [ABA problems][aba] is lost when using `wait` as the
-    /// condition in a `tokio::select!` loop.
+    /// 不过，一旦把 `wait` 用作 `tokio::select!` 循环中的条件，上述对 [ABA 问题][aba] 的
+    /// 抗性就会失去。
     ///
     /// [aba]: https://en.wikipedia.org/wiki/ABA_problem
     #[inline]
     pub fn wait(&self) -> TaskTrackerWaitFuture<'_> {
         TaskTrackerWaitFuture {
             future: self.inner.on_last_exit.notified(),
+            // 若创建时就已“关闭且空”，把 inner 置为 None，使 future 直接就绪；否则持有 inner
+            // 引用以便在 `Notify` 上等待。注意：必须**先**调用 `notified()` 注册等待者、**再**
+            // 检查状态，才能避免错过在二者之间发生的通知（这正是 ABA 抗性的关键）。
             inner: if self.inner.is_closed_and_empty() {
                 None
             } else {
@@ -326,11 +327,11 @@ impl TaskTracker {
         }
     }
 
-    /// Close this `TaskTracker`.
+    /// 关闭本 `TaskTracker`。
     ///
-    /// This allows [`wait`] futures to complete. It does not prevent you from spawning new tasks.
+    /// 关闭允许 [`wait`] future 完成。它并**不**阻止你继续派生新任务。
     ///
-    /// Returns `true` if this closed the `TaskTracker`, or `false` if it was already closed.
+    /// 若本次调用确实把跟踪器从打开变为关闭，返回 `true`；若它本就已关闭，返回 `false`。
     ///
     /// [`wait`]: Self::wait
     #[inline]
@@ -338,11 +339,11 @@ impl TaskTracker {
         self.inner.set_closed()
     }
 
-    /// Reopen this `TaskTracker`.
+    /// 重新打开本 `TaskTracker`。
     ///
-    /// This prevents [`wait`] futures from completing even if the `TaskTracker` is empty.
+    /// 重新打开会阻止 [`wait`] future 完成——即便跟踪器此刻为空也是如此。
     ///
-    /// Returns `true` if this reopened the `TaskTracker`, or `false` if it was already open.
+    /// 若本次调用确实把跟踪器从关闭变为打开，返回 `true`；若它本就已打开，返回 `false`。
     ///
     /// [`wait`]: Self::wait
     #[inline]
@@ -350,30 +351,33 @@ impl TaskTracker {
         self.inner.set_open()
     }
 
-    /// Returns `true` if this `TaskTracker` is [closed](Self::close).
+    /// 若本 `TaskTracker` 处于[已关闭](Self::close)状态，返回 `true`。
     #[inline]
     #[must_use]
     pub fn is_closed(&self) -> bool {
+        // 关闭位是 state 的最低位。
         (self.inner.state.load(Ordering::Acquire) & 1) != 0
     }
 
-    /// Returns the number of tasks tracked by this `TaskTracker`.
+    /// 返回本 `TaskTracker` 当前跟踪的任务数量。
     #[inline]
     #[must_use]
     pub fn len(&self) -> usize {
+        // 任务计数位于 bit 1 及以上，右移一位即得真实计数。
         self.inner.state.load(Ordering::Acquire) >> 1
     }
 
-    /// Returns `true` if there are no tasks in this `TaskTracker`.
+    /// 若本 `TaskTracker` 中没有任务，返回 `true`。
     #[inline]
     #[must_use]
     pub fn is_empty(&self) -> bool {
+        // state <= 1 表示任务计数为 0（剩下的至多是关闭位）。
         self.inner.state.load(Ordering::Acquire) <= 1
     }
 
-    /// Spawn the provided future on the current Tokio runtime, and track it in this `TaskTracker`.
+    /// 在当前 Tokio 运行时上派生给定 future，并在本 `TaskTracker` 中跟踪它。
     ///
-    /// This is equivalent to `tokio::spawn(tracker.track_future(task))`.
+    /// 等价于 `tokio::spawn(tracker.track_future(task))`。
     #[inline]
     #[track_caller]
     #[cfg(feature = "rt")]
@@ -386,9 +390,9 @@ impl TaskTracker {
         tokio::task::spawn(self.track_future(task))
     }
 
-    /// Spawn the provided future on the provided Tokio runtime, and track it in this `TaskTracker`.
+    /// 在指定的 Tokio 运行时 `handle` 上派生给定 future，并在本 `TaskTracker` 中跟踪它。
     ///
-    /// This is equivalent to `handle.spawn(tracker.track_future(task))`.
+    /// 等价于 `handle.spawn(tracker.track_future(task))`。
     #[inline]
     #[track_caller]
     #[cfg(feature = "rt")]
@@ -401,14 +405,14 @@ impl TaskTracker {
         handle.spawn(self.track_future(task))
     }
 
-    /// Spawn the provided future on the current [`LocalSet`] or [`LocalRuntime`]
-    /// and track it in this `TaskTracker`.
+    /// 在当前 [`LocalSet`] 或 [`LocalRuntime`] 上派生给定 future，并在本 `TaskTracker` 中
+    /// 跟踪它。
     ///
-    /// This is equivalent to `tokio::task::spawn_local(tracker.track_future(task))`.
+    /// 等价于 `tokio::task::spawn_local(tracker.track_future(task))`。
     ///
     /// # Panics
     ///
-    /// This method panics if it is called outside of a `LocalSet` or `LocalRuntime`.
+    /// 在 `LocalSet` 或 `LocalRuntime` 之外调用本方法会 panic。
     ///
     /// [`LocalSet`]: tokio::task::LocalSet
     /// [`LocalRuntime`]: tokio::runtime::LocalRuntime
@@ -424,9 +428,9 @@ impl TaskTracker {
         tokio::task::spawn_local(self.track_future(task))
     }
 
-    /// Spawn the provided future on the provided [`LocalSet`], and track it in this `TaskTracker`.
+    /// 在指定的 [`LocalSet`] 上派生给定 future，并在本 `TaskTracker` 中跟踪它。
     ///
-    /// This is equivalent to `local_set.spawn_local(tracker.track_future(task))`.
+    /// 等价于 `local_set.spawn_local(tracker.track_future(task))`。
     ///
     /// [`LocalSet`]: tokio::task::LocalSet
     #[inline]
@@ -441,9 +445,13 @@ impl TaskTracker {
         local_set.spawn_local(self.track_future(task))
     }
 
-    /// Spawn the provided blocking task on the current Tokio runtime, and track it in this `TaskTracker`.
+    /// 在当前 Tokio 运行时的阻塞线程池上派生给定阻塞任务，并在本 `TaskTracker` 中跟踪它。
     ///
-    /// This is equivalent to `tokio::task::spawn_blocking(tracker.track_future(task))`.
+    /// 等价于 `tokio::task::spawn_blocking(tracker.track_future(task))`。
+    ///
+    /// 实现上不能直接用 `track_future`（阻塞任务是闭包而非 future），而是先取得一个
+    /// `token`，把它 move 进闭包，待闭包执行完再 drop——这样跟踪计数就与阻塞任务的整个执行
+    /// 周期对齐。
     #[inline]
     #[track_caller]
     #[cfg(feature = "rt")]
@@ -463,9 +471,10 @@ impl TaskTracker {
         })
     }
 
-    /// Spawn the provided blocking task on the provided Tokio runtime, and track it in this `TaskTracker`.
+    /// 在指定 Tokio 运行时 `handle` 的阻塞线程池上派生给定阻塞任务，并在本 `TaskTracker`
+    /// 中跟踪它。
     ///
-    /// This is equivalent to `handle.spawn_blocking(tracker.track_future(task))`.
+    /// 等价于 `handle.spawn_blocking(tracker.track_future(task))`。
     #[inline]
     #[track_caller]
     #[cfg(feature = "rt")]
@@ -485,17 +494,17 @@ impl TaskTracker {
         })
     }
 
-    /// Track the provided future.
+    /// 跟踪给定的 future。
     ///
-    /// The returned [`TrackedFuture`] will count as a task tracked by this collection, and will
-    /// prevent calls to [`wait`] from returning until the task is dropped.
+    /// 返回的 [`TrackedFuture`] 会被计入本集合的任务数，并在它被 drop 之前阻止 [`wait`] 返回。
     ///
-    /// The task is removed from the collection when it is dropped, not when [`poll`] returns
-    /// [`Poll::Ready`].
+    /// 关键点：任务从集合中移除发生在它被 **drop** 时，而不是它的 [`poll`] 返回
+    /// [`Poll::Ready`] 时。也就是说，即使 future 已经产出了输出，只要它本体尚未析构，跟踪
+    /// 计数就仍然占用。
     ///
     /// # Examples
     ///
-    /// Track a future spawned with [`tokio::spawn`].
+    /// 跟踪一个用 [`tokio::spawn`] 派生的 future。
     ///
     /// ```
     /// # async fn my_async_fn() {}
@@ -509,7 +518,7 @@ impl TaskTracker {
     /// # }
     /// ```
     ///
-    /// Track a future spawned on a [`JoinSet`].
+    /// 跟踪一个派生到 [`JoinSet`] 上的 future。
     /// ```
     /// # async fn my_async_fn() {}
     /// use tokio::task::JoinSet;
@@ -536,15 +545,16 @@ impl TaskTracker {
         }
     }
 
-    /// Creates a [`TaskTrackerToken`] representing a task tracked by this `TaskTracker`.
+    /// 创建一个表示“被本 `TaskTracker` 跟踪的任务”的 [`TaskTrackerToken`]。
     ///
-    /// This token is a lower-level utility than the spawn methods. Each token is considered to
-    /// correspond to a task. As long as the token exists, the `TaskTracker` cannot complete.
-    /// Furthermore, the count returned by the [`len`] method will include the tokens in the count.
+    /// 这是比各 `spawn` 方法更底层的工具。每个 token 都被视为对应一个任务：只要 token 存在，
+    /// `TaskTracker` 就无法完成（[`wait`] 不会返回）；并且 [`len`] 返回的计数也会把这些 token
+    /// 计入其中。
     ///
-    /// Dropping the token indicates to the `TaskTracker` that the task has exited.
+    /// drop 该 token 即向 `TaskTracker` 表明对应任务已退出。
     ///
     /// [`len`]: TaskTracker::len
+    /// [`wait`]: TaskTracker::wait
     #[inline]
     pub fn token(&self) -> TaskTrackerToken {
         self.inner.add_task();
@@ -553,7 +563,7 @@ impl TaskTracker {
         }
     }
 
-    /// Returns `true` if both task trackers correspond to the same set of tasks.
+    /// 若两个 `TaskTracker` 对应同一组任务（即共享同一个内部 `Arc`），返回 `true`。
     ///
     /// # Examples
     ///
@@ -575,9 +585,9 @@ impl TaskTracker {
 }
 
 impl Default for TaskTracker {
-    /// Creates a new `TaskTracker`.
+    /// 创建一个新的 `TaskTracker`。
     ///
-    /// The `TaskTracker` will start out as open.
+    /// 新建的 `TaskTracker` 初始处于“打开”状态。
     #[inline]
     fn default() -> TaskTracker {
         TaskTracker::new()
@@ -585,10 +595,10 @@ impl Default for TaskTracker {
 }
 
 impl Clone for TaskTracker {
-    /// Returns a new `TaskTracker` that tracks the same set of tasks.
+    /// 返回一个与本对象跟踪**同一组任务**的新 `TaskTracker`。
     ///
-    /// Since the new `TaskTracker` shares the same set of tasks, changes to one set are visible in
-    /// all other clones.
+    /// 由于新 `TaskTracker` 与原对象共享同一组任务（共享内部 `Arc`），对其中一个所做的更改
+    /// （派生、关闭、重开等）在所有克隆体上都可见。
     ///
     /// # Examples
     ///
@@ -646,7 +656,7 @@ impl fmt::Debug for TaskTracker {
 }
 
 impl TaskTrackerToken {
-    /// Returns the [`TaskTracker`] that this token is associated with.
+    /// 返回本 token 所关联的 [`TaskTracker`]。
     #[inline]
     #[must_use]
     pub fn task_tracker(&self) -> &TaskTracker {
@@ -655,9 +665,9 @@ impl TaskTrackerToken {
 }
 
 impl Clone for TaskTrackerToken {
-    /// Returns a new `TaskTrackerToken` associated with the same [`TaskTracker`].
+    /// 返回一个关联到**同一** [`TaskTracker`] 的新 `TaskTrackerToken`。
     ///
-    /// This is equivalent to `token.task_tracker().token()`.
+    /// 等价于 `token.task_tracker().token()`，因此会使被跟踪任务计数加一。
     #[inline]
     fn clone(&self) -> TaskTrackerToken {
         self.task_tracker.token()
@@ -665,7 +675,7 @@ impl Clone for TaskTrackerToken {
 }
 
 impl Drop for TaskTrackerToken {
-    /// Dropping the token indicates to the [`TaskTracker`] that the task has exited.
+    /// drop 该 token 即向 [`TaskTracker`] 表明对应任务已退出（使被跟踪任务计数减一）。
     #[inline]
     fn drop(&mut self) {
         self.task_tracker.inner.drop_task();
@@ -697,13 +707,17 @@ impl<'a> Future for TaskTrackerWaitFuture<'a> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let me = self.project();
 
+        // `inner` 为 None 表示在创建该 future 时跟踪器就已“关闭且空”，直接就绪。
         let inner = match me.inner.as_ref() {
             None => return Poll::Ready(()),
             Some(inner) => inner,
         };
 
+        // 两条就绪路径：跟踪器现在已“关闭且空”，或底层 `Notified` 被唤醒。注意短路顺序——先
+        // 检查状态可以覆盖“通知发生在注册之后、poll 之前”的窗口。
         let ready = inner.is_closed_and_empty() || me.future.poll(cx).is_ready();
         if ready {
+            // 置空 `inner`，标记本 future 已完成，避免后续重复 poll 时再次等待。
             *me.inner = None;
             Poll::Ready(())
         } else {

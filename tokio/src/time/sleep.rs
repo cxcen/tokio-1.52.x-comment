@@ -8,22 +8,20 @@ use std::panic::Location;
 use std::pin::Pin;
 use std::task::{self, ready, Poll};
 
-/// Waits until `deadline` is reached.
+/// 等待直到 `deadline` 到达。
 ///
-/// No work is performed while awaiting on the sleep future to complete. `Sleep`
-/// operates at millisecond granularity and should not be used for tasks that
-/// require high-resolution timers.
+/// 等待该 sleep future 完成期间不会执行额外工作。`Sleep` 以毫秒粒度工作，不适合需要
+/// 高精度 timer 的任务。
 ///
-/// To run something regularly on a schedule, see [`interval`].
+/// 如果需要按固定计划定期执行某项工作，参见 [`interval`]。
 ///
-/// # Cancellation
+/// # 取消
 ///
-/// Canceling a sleep instance is done by dropping the returned future. No additional
-/// cleanup work is required.
+/// 取消 sleep 实例只需要丢弃返回的 future，不需要额外清理。
 ///
-/// # Examples
+/// # 示例
 ///
-/// Wait 100ms and print "100 ms have elapsed".
+/// 等待 `100ms` 后打印消息：
 ///
 /// ```
 /// use tokio::time::{sleep_until, Instant, Duration};
@@ -35,55 +33,48 @@ use std::task::{self, ready, Poll};
 /// # }
 /// ```
 ///
-/// See the documentation for the [`Sleep`] type for more examples.
+/// 更多用法示例见 [`Sleep`] 类型文档。
 ///
-/// # Panics
+/// # Panic 条件
 ///
-/// This function panics if there is no current timer set.
+/// 如果当前没有可用 timer，该函数会 panic。
 ///
-/// It can be triggered when [`Builder::enable_time`] or
-/// [`Builder::enable_all`] are not included in the builder.
+/// 例如，使用 builder 创建 runtime 但没有调用 [`Builder::enable_time`] 或
+/// [`Builder::enable_all`] 时会触发该 panic。
 ///
-/// It can also panic whenever a timer is created outside of a
-/// Tokio runtime. That is why `rt.block_on(sleep(...))` will panic,
-/// since the function is executed outside of the runtime.
-/// Whereas `rt.block_on(async {sleep(...).await})` doesn't panic.
-/// And this is because wrapping the function on an async makes it lazy,
-/// and so gets executed inside the runtime successfully without
-/// panicking.
+/// 在 Tokio runtime 外部创建 timer 也会 panic。因此 `rt.block_on(sleep(...))` 会 panic，
+/// 因为 `sleep(...)` 在进入 runtime 前已经执行；而
+/// `rt.block_on(async { sleep(...).await })` 不会 panic，因为把调用包进 async block 后，
+/// `sleep(...)` 会惰性地在 runtime 内执行。
 ///
 /// [`Sleep`]: struct@crate::time::Sleep
 /// [`interval`]: crate::time::interval()
 /// [`Builder::enable_time`]: crate::runtime::Builder::enable_time
 /// [`Builder::enable_all`]: crate::runtime::Builder::enable_all
-// Alias for old name in 0.x
+// 兼容 0.x 时代的旧名称。
 #[cfg_attr(docsrs, doc(alias = "delay_until"))]
 #[track_caller]
 pub fn sleep_until(deadline: Instant) -> Sleep {
     Sleep::new_timeout(deadline, trace::caller_location())
 }
 
-/// Waits until `duration` has elapsed.
+/// 等待直到 `duration` 经过。
 ///
-/// Equivalent to `sleep_until(Instant::now() + duration)`. An asynchronous
-/// analog to `std::thread::sleep`.
+/// 这等价于 `sleep_until(Instant::now() + duration)`，是 `std::thread::sleep` 的异步版本。
 ///
-/// No work is performed while awaiting on the sleep future to complete. `Sleep`
-/// operates at millisecond granularity and should not be used for tasks that
-/// require high-resolution timers. The implementation is platform specific,
-/// and some platforms (specifically Windows) will provide timers with a
-/// larger resolution than 1 ms.
+/// 等待该 sleep future 完成期间不会执行额外工作。`Sleep` 以毫秒粒度工作，不适合需要
+/// 高精度 timer 的任务。具体实现依赖平台，某些平台，尤其是 Windows，提供的 timer
+/// 分辨率可能大于 `1ms`。
 ///
-/// To run something regularly on a schedule, see [`interval`].
+/// 如果需要按固定计划定期执行某项工作，参见 [`interval`]。
 ///
-/// # Cancellation
+/// # 取消
 ///
-/// Canceling a sleep instance is done by dropping the returned future. No additional
-/// cleanup work is required.
+/// 取消 sleep 实例只需要丢弃返回的 future，不需要额外清理。
 ///
-/// # Examples
+/// # 示例
 ///
-/// Wait 100ms and print "100 ms have elapsed".
+/// 等待 `100ms` 后打印消息：
 ///
 /// ```
 /// use tokio::time::{sleep, Duration};
@@ -95,28 +86,25 @@ pub fn sleep_until(deadline: Instant) -> Sleep {
 /// # }
 /// ```
 ///
-/// See the documentation for the [`Sleep`] type for more examples.
+/// 更多用法示例见 [`Sleep`] 类型文档。
 ///
-/// # Panics
+/// # Panic 条件
 ///
-/// This function panics if there is no current timer set.
+/// 如果当前没有可用 timer，该函数会 panic。
 ///
-/// It can be triggered when [`Builder::enable_time`] or
-/// [`Builder::enable_all`] are not included in the builder.
+/// 例如，使用 builder 创建 runtime 但没有调用 [`Builder::enable_time`] 或
+/// [`Builder::enable_all`] 时会触发该 panic。
 ///
-/// It can also panic whenever a timer is created outside of a
-/// Tokio runtime. That is why `rt.block_on(sleep(...))` will panic,
-/// since the function is executed outside of the runtime.
-/// Whereas `rt.block_on(async {sleep(...).await})` doesn't panic.
-/// And this is because wrapping the function on an async makes it lazy,
-/// and so gets executed inside the runtime successfully without
-/// panicking.
+/// 在 Tokio runtime 外部创建 timer 也会 panic。因此 `rt.block_on(sleep(...))` 会 panic，
+/// 因为 `sleep(...)` 在进入 runtime 前已经执行；而
+/// `rt.block_on(async { sleep(...).await })` 不会 panic，因为把调用包进 async block 后，
+/// `sleep(...)` 会惰性地在 runtime 内执行。
 ///
 /// [`Sleep`]: struct@crate::time::Sleep
 /// [`interval`]: crate::time::interval()
 /// [`Builder::enable_time`]: crate::runtime::Builder::enable_time
 /// [`Builder::enable_all`]: crate::runtime::Builder::enable_all
-// Alias for old name in 0.x
+// 兼容 0.x 时代的旧名称。
 #[cfg_attr(docsrs, doc(alias = "delay_for"))]
 #[cfg_attr(docsrs, doc(alias = "wait"))]
 #[track_caller]
@@ -130,15 +118,14 @@ pub fn sleep(duration: Duration) -> Sleep {
 }
 
 pin_project! {
-    /// Future returned by [`sleep`](sleep) and [`sleep_until`](sleep_until).
+    /// [`sleep`](sleep) 和 [`sleep_until`](sleep_until) 返回的 future。
     ///
-    /// This type does not implement the `Unpin` trait, which means that if you
-    /// use it with [`select!`] or by calling `poll`, you have to pin it first.
-    /// If you use it with `.await`, this does not apply.
+    /// 该类型不实现 `Unpin`。这意味着如果要在 [`select!`] 中复用它，或者手动调用
+    /// `poll`，必须先 pin 住它。直接 `.await` 时不需要额外处理。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Wait 100ms and print "100 ms have elapsed".
+    /// 等待 `100ms` 后打印消息：
     ///
     /// ```
     /// use tokio::time::{sleep, Duration};
@@ -150,8 +137,8 @@ pin_project! {
     /// # }
     /// ```
     ///
-    /// Use with [`select!`]. Pinning the `Sleep` with [`tokio::pin!`] is
-    /// necessary when the same `Sleep` is selected on multiple times.
+    /// 配合 [`select!`] 使用。如果同一个 `Sleep` 会被多次放入 `select!`，则需要用
+    /// [`tokio::pin!`] pin 住它。
     /// ```no_run
     /// use tokio::time::{self, Duration, Instant};
     ///
@@ -170,8 +157,8 @@ pin_project! {
     /// }
     /// # }
     /// ```
-    /// Use in a struct with boxing. By pinning the `Sleep` with a `Box`, the
-    /// `HasSleep` struct implements `Unpin`, even though `Sleep` does not.
+    /// 放在结构体中并通过 `Box` pin 住。虽然 `Sleep` 本身不是 `Unpin`，但这样可以让
+    /// `HasSleep` 结构体实现 `Unpin`。
     /// ```
     /// use std::future::Future;
     /// use std::pin::Pin;
@@ -190,8 +177,8 @@ pin_project! {
     ///     }
     /// }
     /// ```
-    /// Use in a struct with pin projection. This method avoids the `Box`, but
-    /// the `HasSleep` struct will not be `Unpin` as a consequence.
+    /// 放在结构体中并使用 pin projection。该方法避免了 `Box`，但结果是 `HasSleep`
+    /// 结构体不会实现 `Unpin`。
     /// ```
     /// use std::future::Future;
     /// use std::pin::Pin;
@@ -218,14 +205,14 @@ pin_project! {
     /// [`select!`]: ../macro.select.html
     /// [`tokio::pin!`]: ../macro.pin.html
     #[project(!Unpin)]
-    // Alias for old name in 0.2
+    // 兼容 0.2 时代的旧名称。
     #[cfg_attr(docsrs, doc(alias = "Delay"))]
     #[derive(Debug)]
     #[must_use = "futures do nothing unless you `.await` or poll them"]
     pub struct Sleep {
         inner: Inner,
 
-        // The link between the `Sleep` instance and the timer that drives it.
+        // `Sleep` 实例与驱动它的 timer 之间的连接。
         #[pin]
         entry: Timer,
     }
@@ -307,31 +294,27 @@ impl Sleep {
         Self::new_timeout(Instant::far_future(), location)
     }
 
-    /// Returns the instant at which the future will complete.
+    /// 返回该 future 将会完成的时间点。
     pub fn deadline(&self) -> Instant {
         self.entry.deadline()
     }
 
-    /// Returns `true` if `Sleep` has elapsed.
+    /// 如果 `Sleep` 已经到期，则返回 `true`。
     ///
-    /// A `Sleep` instance is elapsed when the requested duration has elapsed.
+    /// 当请求的时长已经经过时，`Sleep` 实例就处于已到期状态。
     pub fn is_elapsed(&self) -> bool {
         self.entry.is_elapsed()
     }
 
-    /// Resets the `Sleep` instance to a new deadline.
+    /// 将 `Sleep` 实例重置到新的 deadline。
     ///
-    /// Calling this function allows changing the instant at which the `Sleep`
-    /// future completes without having to create new associated state.
+    /// 调用该函数可以修改 `Sleep` future 完成的时间点，而不需要创建新的关联状态。
     ///
-    /// This function can be called both before and after the future has
-    /// completed.
+    /// future 完成前和完成后都可以调用该函数。
     ///
-    /// To call this method, you will usually combine the call with
-    /// [`Pin::as_mut`], which lets you call the method without consuming the
-    /// `Sleep` itself.
+    /// 调用该方法时通常会配合 [`Pin::as_mut`]，这样可以在不消耗 `Sleep` 本身的情况下调用。
     ///
-    /// # Example
+    /// # 示例
     ///
     /// ```
     /// use tokio::time::{Duration, Instant};
@@ -345,21 +328,18 @@ impl Sleep {
     /// # }
     /// ```
     ///
-    /// See also the top-level examples.
+    /// 也可以参考本类型顶部的示例。
     ///
     /// [`Pin::as_mut`]: fn@std::pin::Pin::as_mut
     pub fn reset(self: Pin<&mut Self>, deadline: Instant) {
         self.reset_inner(deadline);
     }
 
-    /// Resets the `Sleep` instance to a new deadline without reregistering it
-    /// to be woken up.
+    /// 将 `Sleep` 实例重置到新的 deadline，但不重新注册唤醒。
     ///
-    /// Calling this function allows changing the instant at which the `Sleep`
-    /// future completes without having to create new associated state and
-    /// without having it registered. This is required in e.g. the
-    /// [`crate::time::Interval`] where we want to reset the internal [Sleep]
-    /// without having it wake up the last task that polled it.
+    /// 调用该函数可以修改 `Sleep` future 完成的时间点，既不创建新的关联状态，也不重新注册。
+    /// 例如 [`crate::time::Interval`] 会用它重置内部 [`Sleep`]，同时避免唤醒上一次 poll
+    /// 该 `Sleep` 的任务。
     pub(crate) fn reset_without_reregister(self: Pin<&mut Self>, deadline: Instant) {
         let mut me = self.project();
         match me.entry.as_ref().flavor() {
@@ -419,7 +399,7 @@ impl Sleep {
 
         ready!(crate::trace::trace_leaf(cx));
 
-        // Keep track of task budget
+        // 跟踪协作式调度预算。
         #[cfg(all(tokio_unstable, feature = "tracing"))]
         let coop = ready!(trace_poll_op!(
             "poll_elapsed",
@@ -445,15 +425,13 @@ impl Sleep {
 impl Future for Sleep {
     type Output = ();
 
-    // `poll_elapsed` can return an error in two cases:
+    // `poll_elapsed` 可能在两种情况下返回错误：
     //
-    // - AtCapacity: this is a pathological case where far too many
-    //   sleep instances have been scheduled.
-    // - Shutdown: No timer has been setup, which is a misuse error.
+    // - `AtCapacity`：调度了过多 sleep 实例，属于极端异常情况。
+    // - `Shutdown`：没有设置 timer，属于误用错误。
     //
-    // Both cases are extremely rare, and pretty accurately fit into
-    // "logic errors", so we just panic in this case. A user couldn't
-    // really do much better if we passed the error onwards.
+    // 这两类情况都非常少见，也更接近逻辑错误，因此这里直接 panic。
+    // 即使把错误继续传给用户，调用方也很难做出更好的恢复处理。
     fn poll(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Self::Output> {
         #[cfg(all(tokio_unstable, feature = "tracing"))]
         let _res_span = self.inner.ctx.resource_span.clone().entered();

@@ -4,7 +4,14 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::fs::{DirEntry, ReadDir};
 
-/// A wrapper around [`tokio::fs::ReadDir`] that implements [`Stream`].
+/// 将 [`tokio::fs::ReadDir`] 适配为 [`Stream`] 的包装器。
+///
+/// 把目录遍历器的 `next_entry().await` 封装成 `Stream`，逐个产出目录项
+/// `io::Result<DirEntry>`。遍历到目录末尾返回 `None`，流结束。
+///
+/// 不保证目录项的返回顺序（取决于底层文件系统），也不会递归进入子目录。
+/// `poll_next` 内部用 `Result::transpose` 把 `Result<Option<_>>` 转成
+/// `Option<Result<_>>` 以契合 `Stream` 约定。
 ///
 /// # Example
 ///
@@ -33,12 +40,12 @@ pub struct ReadDirStream {
 }
 
 impl ReadDirStream {
-    /// Create a new `ReadDirStream`.
+    /// 创建一个 `ReadDirStream`。
     pub fn new(read_dir: ReadDir) -> Self {
         Self { inner: read_dir }
     }
 
-    /// Get back the inner `ReadDir`.
+    /// 取回内部的 `ReadDir`。
     pub fn into_inner(self) -> ReadDir {
         self.inner
     }

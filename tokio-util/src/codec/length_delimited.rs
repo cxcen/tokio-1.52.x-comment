@@ -1,18 +1,14 @@
-//! Frame a stream of bytes based on a length prefix
+//! 基于长度前缀对字节流进行分帧。
 //!
-//! Many protocols delimit their frames by prefacing frame data with a
-//! frame head that specifies the length of the frame. The
-//! `length_delimited` module provides utilities for handling the length
-//! based framing. This allows the consumer to work with entire frames
-//! without having to worry about buffering or other framing logic.
+//! 许多协议通过在帧数据前加一个「帧头」(frame head) 来界定帧边界，帧头指明该帧的长度。
+//! `length_delimited` 模块提供处理这类「基于长度的分帧」的工具，让使用者可以直接以完整
+//! 帧为单位工作，无需操心缓冲或其它分帧细节。
 //!
-//! # Getting started
+//! # 入门
 //!
-//! If implementing a protocol from scratch, using length delimited framing
-//! is an easy way to get started. [`LengthDelimitedCodec::new()`] will
-//! return a length delimited codec using default configuration values.
-//! This can then be used to construct a framer to adapt a full-duplex
-//! byte stream into a stream of frames.
+//! 若要从零实现一个协议，使用长度分帧是一种轻松的起步方式。[`LengthDelimitedCodec::new()`]
+//! 会返回一个采用默认配置的长度分帧编解码器，可据此构造一个分帧器，把一个全双工字节流
+//! 适配成帧流。
 //!
 //! ```
 //! use tokio::io::{AsyncRead, AsyncWrite};
@@ -26,9 +22,8 @@
 //! # pub fn main() {}
 //! ```
 //!
-//! The returned transport implements `Sink + Stream` for `BytesMut`. It
-//! encodes the frame with a big-endian `u32` header denoting the frame
-//! payload length:
+//! 返回的传输对 `BytesMut` 实现了 `Sink + Stream`。它用一个大端 `u32` 帧头来表示帧
+//! 负载的长度：
 //!
 //! ```text
 //! +----------+--------------------------------+
@@ -36,7 +31,7 @@
 //! +----------+--------------------------------+
 //! ```
 //!
-//! Specifically, given the following:
+//! 具体而言，给定如下代码：
 //!
 //! ```
 //! use tokio::io::{AsyncRead, AsyncWrite};
@@ -57,7 +52,7 @@
 //! }
 //! ```
 //!
-//! The encoded frame will look like this:
+//! 编码后的帧形如：
 //!
 //! ```text
 //! +---- len: u32 ----+---- data ----+
@@ -65,18 +60,15 @@
 //! +------------------+--------------+
 //! ```
 //!
-//! # Decoding
+//! # 解码
 //!
-//! [`FramedRead`] adapts an [`AsyncRead`] into a `Stream` of [`BytesMut`],
-//! such that each yielded [`BytesMut`] value contains the contents of an
-//! entire frame. There are many configuration parameters enabling
-//! [`FramedRead`] to handle a wide range of protocols. Here are some
-//! examples that will cover the various options at a high level.
+//! [`FramedRead`] 把一个 [`AsyncRead`] 适配为 [`BytesMut`] 的 `Stream`，使得每个产出的
+//! [`BytesMut`] 值恰好包含一个完整帧的内容。它提供了众多配置参数，足以应对各类协议。
+//! 下面通过若干示例从总体上介绍这些选项。
 //!
-//! ## Example 1
+//! ## 示例 1
 //!
-//! The following will parse a `u16` length field at offset 0, omitting the
-//! frame head in the yielded `BytesMut`.
+//! 下例在偏移 0 处解析一个 `u16` 长度字段，且在产出的 `BytesMut` 中**省略**帧头。
 //!
 //! ```
 //! # use tokio_stream::StreamExt;
@@ -94,7 +86,7 @@
 //! # }
 //! ```
 //!
-//! The following frame will be decoded as such:
+//! 下面这个帧会被这样解码：
 //!
 //! ```text
 //!          INPUT                        DECODED
@@ -103,16 +95,13 @@
 //! +----------+---------------+     +---------------+
 //! ```
 //!
-//! The value of the length field is 11 (`\x0B`) which represents the length
-//! of the payload, `hello world`. By default, [`FramedRead`] assumes that
-//! the length field represents the number of bytes that **follows** the
-//! length field. Thus, the entire frame has a length of 13: 2 bytes for the
-//! frame head + 11 bytes for the payload.
+//! 长度字段的值是 11（`\x0B`），代表负载 `hello world` 的长度。默认情况下，
+//! [`FramedRead`] 认为长度字段表示「长度字段**之后**的字节数」。因此整帧长度为 13：
+//! 帧头 2 字节 + 负载 11 字节。
 //!
-//! ## Example 2
+//! ## 示例 2
 //!
-//! The following will parse a `u16` length field at offset 0, including the
-//! frame head in the yielded `BytesMut`.
+//! 下例在偏移 0 处解析一个 `u16` 长度字段，且在产出的 `BytesMut` 中**包含**帧头。
 //!
 //! ```
 //! # use tokio_stream::StreamExt;
@@ -131,7 +120,7 @@
 //! # }
 //! ```
 //!
-//! The following frame will be decoded as such:
+//! 下面这个帧会被这样解码：
 //!
 //! ```text
 //!          INPUT                           DECODED
@@ -140,16 +129,13 @@
 //! +----------+---------------+     +----------+---------------+
 //! ```
 //!
-//! This is similar to the first example, the only difference is that the
-//! frame head is **included** in the yielded `BytesMut` value. To achieve
-//! this, we need to add the header size to the length with `length_adjustment`,
-//! and set `num_skip` to `0` to prevent skipping the head.
+//! 这与第一个示例类似，唯一区别是产出的 `BytesMut` 值里**包含**了帧头。为此，我们用
+//! `length_adjustment` 把帧头大小加到长度上，并把 `num_skip` 设为 `0` 以阻止跳过帧头。
 //!
-//! ## Example 3
+//! ## 示例 3
 //!
-//! The following will parse a `u16` length field at offset 0, omitting the
-//! frame head in the yielded `BytesMut`. In this case, the length field
-//! **includes** the frame head length.
+//! 下例在偏移 0 处解析一个 `u16` 长度字段，且在产出的 `BytesMut` 中**省略**帧头。
+//! 此情形下长度字段**包含**帧头的长度。
 //!
 //! ```
 //! # use tokio_stream::StreamExt;
@@ -167,7 +153,7 @@
 //! # }
 //! ```
 //!
-//! The following frame will be decoded as such:
+//! 下面这个帧会被这样解码：
 //!
 //! ```text
 //!          INPUT                           DECODED
@@ -176,16 +162,14 @@
 //! +----------+---------------+     +---------------+
 //! ```
 //!
-//! In most cases, the length field represents the length of the payload
-//! only, as shown in the previous examples. However, in some protocols the
-//! length field represents the length of the whole frame, including the
-//! head. In such cases, we specify a negative `length_adjustment` to adjust
-//! the value provided in the frame head to represent the payload length.
+//! 多数情况下，长度字段只表示负载本身的长度（如前面的示例）。但在某些协议里，长度字段
+//! 表示的是包含帧头在内的整帧长度。这种情况下，我们指定一个负的 `length_adjustment`，
+//! 把帧头里给出的值调整为「负载长度」。
 //!
-//! ## Example 4
+//! ## 示例 4
 //!
-//! The following will parse a 3 byte length field at offset 0 in a 5 byte
-//! frame head, including the frame head in the yielded `BytesMut`.
+//! 下例在一个 5 字节的帧头中、偏移 0 处解析一个 3 字节长度字段，且在产出的 `BytesMut`
+//! 中**包含**帧头。
 //!
 //! ```
 //! # use tokio_stream::StreamExt;
@@ -204,7 +188,7 @@
 //! # }
 //! ```
 //!
-//! The following frame will be decoded as such:
+//! 下面这个帧会被这样解码：
 //!
 //! ```text
 //!                  INPUT
@@ -218,21 +202,15 @@
 //! +--------------+--------+---------------+
 //! ```
 //!
-//! A more advanced example that shows a case where there is extra frame
-//! head data between the length field and the payload. In such cases, it is
-//! usually desirable to include the frame head as part of the yielded
-//! `BytesMut`. This lets consumers of the length delimited framer to
-//! process the frame head as needed.
+//! 这是个更进阶的例子，展示了「长度字段与负载之间还夹着额外帧头数据」的情形。这种情况下，
+//! 通常希望把帧头作为产出 `BytesMut` 的一部分，让长度分帧器的使用者能按需处理帧头。
 //!
-//! The positive `length_adjustment` value lets `FramedRead` factor in the
-//! additional head into the frame length calculation.
+//! 正的 `length_adjustment` 值让 `FramedRead` 在计算帧长度时把额外的帧头一并算进去。
 //!
-//! ## Example 5
+//! ## 示例 5
 //!
-//! The following will parse a `u16` length field at offset 1 of a 4 byte
-//! frame head. The first byte and the length field will be omitted from the
-//! yielded `BytesMut`, but the trailing 2 bytes of the frame head will be
-//! included.
+//! 下例在一个 4 字节帧头中、偏移 1 处解析一个 `u16` 长度字段。产出的 `BytesMut` 中将
+//! 省略首字节和长度字段，但保留帧头末尾的 2 个字节。
 //!
 //! ```
 //! # use tokio_stream::StreamExt;
@@ -251,7 +229,7 @@
 //! # }
 //! ```
 //!
-//! The following frame will be decoded as such:
+//! 下面这个帧会被这样解码：
 //!
 //! ```text
 //!                  INPUT
@@ -265,23 +243,16 @@
 //! +--------+---------------+
 //! ```
 //!
-//! The length field is situated in the middle of the frame head. In this
-//! case, the first byte in the frame head could be a version or some other
-//! identifier that is not needed for processing. On the other hand, the
-//! second half of the head is needed.
+//! 长度字段位于帧头中间。此情形下，帧头首字节可能是版本号或其它无需处理的标识符；而帧头
+//! 的后半部分则是需要保留的。
 //!
-//! `length_field_offset` indicates how many bytes to skip before starting
-//! to read the length field.  `length_adjustment` is the number of bytes to
-//! skip starting at the end of the length field. In this case, it is the
-//! second half of the head.
+//! `length_field_offset` 指明在开始读取长度字段前要跳过多少字节；`length_adjustment`
+//! 是从长度字段末尾起要跳过的字节数——在本例中即帧头的后半部分。
 //!
-//! ## Example 6
+//! ## 示例 6
 //!
-//! The following will parse a `u16` length field at offset 1 of a 4 byte
-//! frame head. The first byte and the length field will be omitted from the
-//! yielded `BytesMut`, but the trailing 2 bytes of the frame head will be
-//! included. In this case, the length field **includes** the frame head
-//! length.
+//! 下例在一个 4 字节帧头中、偏移 1 处解析一个 `u16` 长度字段。产出的 `BytesMut` 中将
+//! 省略首字节和长度字段，但保留帧头末尾的 2 个字节。此情形下长度字段**包含**帧头长度。
 //!
 //! ```
 //! # use tokio_stream::StreamExt;
@@ -300,7 +271,7 @@
 //! # }
 //! ```
 //!
-//! The following frame will be decoded as such:
+//! 下面这个帧会被这样解码：
 //!
 //! ```text
 //!                  INPUT
@@ -314,17 +285,14 @@
 //! +--------+---------------+
 //! ```
 //!
-//! Similar to the example above, the difference is that the length field
-//! represents the length of the entire frame instead of just the payload.
-//! The length of `hdr1` and `len` must be counted in `length_adjustment`.
-//! Note that the length of `hdr2` does **not** need to be explicitly set
-//! anywhere because it already is factored into the total frame length that
-//! is read from the byte stream.
+//! 与上一个示例类似，区别在于长度字段表示的是整帧（而非仅负载）的长度。`hdr1` 与 `len`
+//! 的长度都必须计入 `length_adjustment`。注意 `hdr2` 的长度无需在任何地方显式设置，
+//! 因为它已经被算进从字节流读出的整帧长度里了。
 //!
-//! ## Example 7
+//! ## 示例 7
 //!
-//! The following will parse a 3 byte length field at offset 0 in a 4 byte
-//! frame head, excluding the 4th byte from the yielded `BytesMut`.
+//! 下例在一个 4 字节帧头中、偏移 0 处解析一个 3 字节长度字段，并把第 4 个字节从产出的
+//! `BytesMut` 中排除。
 //!
 //! ```
 //! # use tokio_stream::StreamExt;
@@ -343,7 +311,7 @@
 //! # }
 //! ```
 //!
-//! The following frame will be decoded as such:
+//! 下面这个帧会被这样解码：
 //!
 //! ```text
 //!                  INPUT                       DECODED
@@ -352,19 +320,15 @@
 //! +------------------+---------------+    +---------------+
 //! ```
 //!
-//! A simple example where there are unused bytes between the length field
-//! and the payload.
+//! 一个简单示例：长度字段与负载之间有若干未使用的字节。
 //!
-//! # Encoding
+//! # 编码
 //!
-//! [`FramedWrite`] adapts an [`AsyncWrite`] into a `Sink` of [`BytesMut`],
-//! such that each submitted [`BytesMut`] is prefaced by a length field.
-//! There are fewer configuration options than [`FramedRead`]. Given
-//! protocols that have more complex frame heads, an encoder should probably
-//! be written by hand using [`Encoder`].
+//! [`FramedWrite`] 把一个 [`AsyncWrite`] 适配为 [`BytesMut`] 的 `Sink`，使得每个提交的
+//! [`BytesMut`] 前面都被加上一个长度字段。相比 [`FramedRead`]，编码侧的配置项要少得多。
+//! 对于帧头更复杂的协议，编码器最好用 [`Encoder`] 手写。
 //!
-//! Here is a simple example, given a `FramedWrite` with the following
-//! configuration:
+//! 这里是一个简单示例，给定一个如下配置的 `FramedWrite`：
 //!
 //! ```
 //! # use tokio::io::AsyncWrite;
@@ -378,7 +342,7 @@
 //! # pub fn main() {}
 //! ```
 //!
-//! A payload of `hello world` will be encoded as:
+//! 负载 `hello world` 会被编码为：
 //!
 //! ```text
 //! +- len: u16 -+---- data ----+
@@ -403,59 +367,57 @@ use std::error::Error as StdError;
 use std::io::{self, Cursor};
 use std::{cmp, fmt, mem};
 
-/// Configure length delimited `LengthDelimitedCodec`s.
+/// 配置长度分帧编解码器 `LengthDelimitedCodec` 的构建器。
 ///
-/// `Builder` enables constructing configured length delimited codecs. Note
-/// that not all configuration settings apply to both encoding and decoding. See
-/// the documentation for specific methods for more detail.
+/// `Builder` 用于构造经过配置的长度分帧编解码器。注意并非所有配置项都同时影响编码与解码，
+/// 具体见各方法的文档说明。
 ///
-/// Note that the if the value of [`Builder::max_frame_length`] becomes larger than
-/// what can actually fit in [`Builder::length_field_length`], it will be clipped to
-/// the maximum value that can fit.
+/// 另请注意：若 [`Builder::max_frame_length`] 的取值大于 [`Builder::length_field_length`]
+/// 所能实际表示的最大值，它会被裁剪到该字段所能容纳的最大值。
 #[derive(Debug, Clone, Copy)]
 pub struct Builder {
-    // Maximum frame length
+    // 最大帧长度。
     max_frame_len: usize,
 
-    // Number of bytes representing the field length
+    // 表示长度字段所占的字节数。
     length_field_len: usize,
 
-    // Number of bytes in the header before the length field
+    // 长度字段之前的帧头字节数（偏移）。
     length_field_offset: usize,
 
-    // Adjust the length specified in the header field by this amount
+    // 对帧头中读出的长度值施加的增量调整。
     length_adjustment: isize,
 
-    // Total number of bytes to skip before reading the payload, if not set,
-    // `length_field_len + length_field_offset`
+    // 读取负载前要跳过的总字节数；若未显式设置，则为
+    // `length_field_len + length_field_offset`。
     num_skip: Option<usize>,
 
-    // Length field byte order (little or big endian)
+    // 长度字段的字节序（小端或大端）。
     length_field_is_big_endian: bool,
 }
 
-/// An error when the number of bytes read is more than max frame length.
+/// 当读取到的字节数超过最大帧长度时产生的错误。
 pub struct LengthDelimitedCodecError {
     _priv: (),
 }
 
-/// A codec for frames delimited by a frame head specifying their lengths.
+/// 一个按「指明帧长度的帧头」来界定帧边界的编解码器。
 ///
-/// This allows the consumer to work with entire frames without having to worry
-/// about buffering or other framing logic.
+/// 它让使用者可以直接以完整帧为单位工作，无需操心缓冲或其它分帧逻辑。
 ///
-/// See [module level] documentation for more detail.
+/// 更多细节见[模块级]文档。
 ///
-/// [module level]: index.html
+/// [模块级]: index.html
 #[derive(Debug, Clone)]
 pub struct LengthDelimitedCodec {
-    // Configuration values
+    // 配置值。
     builder: Builder,
 
-    // Read state
+    // 读取状态。
     state: DecodeState,
 }
 
+// 解码状态机：要么在等待读取帧头，要么已知负载长度、正在等待读取该长度的数据体。
 #[derive(Debug, Clone, Copy)]
 enum DecodeState {
     Head,
@@ -465,7 +427,7 @@ enum DecodeState {
 // ===== impl LengthDelimitedCodec ======
 
 impl LengthDelimitedCodec {
-    /// Creates a new `LengthDelimitedCodec` with the default configuration values.
+    /// 用默认配置值创建一个 `LengthDelimitedCodec`。
     pub fn new() -> Self {
         Self {
             builder: Builder::new(),
@@ -473,52 +435,52 @@ impl LengthDelimitedCodec {
         }
     }
 
-    /// Creates a new length delimited codec builder with default configuration
-    /// values.
+    /// 用默认配置值创建一个长度分帧编解码器构建器。
     pub fn builder() -> Builder {
         Builder::new()
     }
 
-    /// Returns the current max frame setting
+    /// 返回当前的最大帧长度设置。
     ///
-    /// This is the largest size this codec will accept from the wire. Larger
-    /// frames will be rejected.
+    /// 这是本编解码器能从线路上接受的最大帧大小；更大的帧会被拒绝。
     pub fn max_frame_length(&self) -> usize {
         self.builder.max_frame_len
     }
 
-    /// Updates the max frame setting.
+    /// 更新最大帧长度设置。
     ///
-    /// The change takes effect the next time a frame is decoded. In other
-    /// words, if a frame is currently in process of being decoded with a frame
-    /// size greater than `val` but less than the max frame length in effect
-    /// before calling this function, then the frame will be allowed.
+    /// 改动在下一次解码帧时生效。换言之，如果当前正有一帧在解码中、其帧大小大于 `val`
+    /// 但小于「调用本函数前生效的最大帧长度」，那么该帧仍会被允许通过。
     pub fn set_max_frame_length(&mut self, val: usize) {
         self.builder.max_frame_length(val);
     }
 
+    // 解码帧头：从缓冲区里读出长度字段、做边界与调整校验，返回负载长度 n。
+    // 返回 Ok(None) 表示帧头尚未到齐，需要更多数据。
     fn decode_head(&mut self, src: &mut BytesMut) -> io::Result<Option<usize>> {
         let head_len = self.builder.num_head_bytes();
         let field_len = self.builder.length_field_len;
 
         if src.len() < head_len {
-            // Not enough data
+            // 数据不足，帧头还没到齐。
             return Ok(None);
         }
 
         let n = {
+            // 用 Cursor 只读地遍历帧头，不直接消费 src（确认能完整解析后才推进）。
             let mut src = Cursor::new(&mut *src);
 
-            // Skip the required bytes
+            // 跳过长度字段之前的偏移字节。
             src.advance(self.builder.length_field_offset);
 
-            // match endianness
+            // 按配置的字节序读取长度字段。
             let n = if self.builder.length_field_is_big_endian {
                 src.get_uint(field_len)
             } else {
                 src.get_uint_le(field_len)
             };
 
+            // 先按「调整前」的原始长度对照 max_frame_len 校验，超限即报错。
             if n > self.builder.max_frame_len as u64 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -526,17 +488,17 @@ impl LengthDelimitedCodec {
                 ));
             }
 
-            // The check above ensures there is no overflow
+            // 上面的校验保证了这里转换为 usize 不会溢出。
             let n = n as usize;
 
-            // Adjust `n` with bounds checking
+            // 用带边界检查的方式对 n 施加 length_adjustment 调整。
             let n = if self.builder.length_adjustment < 0 {
                 n.checked_sub(-self.builder.length_adjustment as usize)
             } else {
                 n.checked_add(self.builder.length_adjustment as usize)
             };
 
-            // Error handling
+            // 调整后若发生上溢/下溢，视为非法输入。
             match n {
                 Some(n) => n,
                 None => {
@@ -548,18 +510,18 @@ impl LengthDelimitedCodec {
             }
         };
 
+        // 帧头解析成功，正式从 src 推进、跳过帧头部分（num_skip 字节）。
         src.advance(self.builder.get_num_skip());
 
-        // Ensure that the buffer has enough space to read the incoming
-        // payload
+        // 预留足够空间以容纳即将到来的负载，减少后续重分配。
         src.reserve(n.saturating_sub(src.len()));
 
         Ok(Some(n))
     }
 
+    // 解码数据体：帧头解析阶段已预留好容量，这里只需在缓冲区攒够 n 字节后切出负载。
     fn decode_data(&self, n: usize, src: &mut BytesMut) -> Option<BytesMut> {
-        // At this point, the buffer has already had the required capacity
-        // reserved. All there is to do is read.
+        // 此时缓冲区容量已经预留妥当，剩下的只是等数据读齐后读取。
         if src.len() < n {
             return None;
         }
@@ -573,6 +535,8 @@ impl Decoder for LengthDelimitedCodec {
     type Error = io::Error;
 
     fn decode(&mut self, src: &mut BytesMut) -> io::Result<Option<BytesMut>> {
+        // 两阶段状态机：先在 Head 状态解析帧头得到负载长度 n，转入 Data(n) 状态；
+        // 然后在 Data 状态等待负载攒齐后切出整帧，再回到 Head 状态等待下一帧。
         let n = match self.state {
             DecodeState::Head => match self.decode_head(src)? {
                 Some(n) => {
@@ -586,10 +550,10 @@ impl Decoder for LengthDelimitedCodec {
 
         match self.decode_data(n, src) {
             Some(data) => {
-                // Update the decode state
+                // 一帧已读完，复位为 Head 状态准备下一帧。
                 self.state = DecodeState::Head;
 
-                // Make sure the buffer has enough space to read the next head
+                // 预留足够空间以读取下一帧的帧头。
                 src.reserve(self.builder.num_head_bytes().saturating_sub(src.len()));
 
                 Ok(Some(data))
@@ -605,6 +569,7 @@ impl Encoder<Bytes> for LengthDelimitedCodec {
     fn encode(&mut self, data: Bytes, dst: &mut BytesMut) -> Result<(), io::Error> {
         let n = data.len();
 
+        // 编码时按「负载实际长度」对照 max_frame_len 校验，超限即报错。
         if n > self.builder.max_frame_len {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -612,7 +577,7 @@ impl Encoder<Bytes> for LengthDelimitedCodec {
             ));
         }
 
-        // Adjust `n` with bounds checking
+        // 用带边界检查的方式对 n 施加 length_adjustment 调整（与解码相反方向）。
         let n = if self.builder.length_adjustment < 0 {
             n.checked_add(-self.builder.length_adjustment as usize)
         } else {
@@ -626,17 +591,17 @@ impl Encoder<Bytes> for LengthDelimitedCodec {
             )
         })?;
 
-        // Reserve capacity in the destination buffer to fit the frame and
-        // length field (plus adjustment).
+        // 预留容量以容纳长度字段与帧负载（含调整）。
         dst.reserve(self.builder.length_field_len + n);
 
+        // 按配置的字节序写出长度字段。
         if self.builder.length_field_is_big_endian {
             dst.put_uint(n as u64, self.builder.length_field_len);
         } else {
             dst.put_uint_le(n as u64, self.builder.length_field_len);
         }
 
-        // Write the frame to the buffer
+        // 把帧负载写入缓冲区。
         dst.extend_from_slice(&data[..]);
 
         Ok(())
@@ -652,7 +617,10 @@ impl Default for LengthDelimitedCodec {
 // ===== impl Builder =====
 
 mod builder {
-    /// Types that can be used with `Builder::length_field_type`.
+    /// 可用于 `Builder::length_field_type` 的类型集合。
+    ///
+    /// 这是一个 sealed 风格的约束：只为受支持的无符号整型实现，从而把长度字段类型限制为
+    /// `u8` / `u16` / `u32` / `u64`（以及 64 位以下平台上不会过宽的 `usize`）。
     pub trait LengthFieldType {}
 
     impl LengthFieldType for u8 {}
@@ -660,6 +628,7 @@ mod builder {
     impl LengthFieldType for u32 {}
     impl LengthFieldType for u64 {}
 
+    // 仅在指针宽度 ≤ 64 位的平台上为 `usize` 实现，确保它不会超出 u64 能表示的范围。
     #[cfg(any(
         target_pointer_width = "16",
         target_pointer_width = "32",
@@ -669,10 +638,12 @@ mod builder {
 }
 
 impl Builder {
-    /// Creates a new length delimited codec builder with default configuration
-    /// values.
+    /// 用默认配置值创建一个长度分帧编解码器构建器。
     ///
-    /// # Examples
+    /// 默认值为：最大帧长度 8MB、长度字段 4 字节、长度字段偏移 0、长度调整 0、
+    /// 大端（网络字节序）。
+    ///
+    /// # 示例
     ///
     /// ```
     /// # use tokio::io::AsyncRead;
@@ -690,31 +661,31 @@ impl Builder {
     /// ```
     pub fn new() -> Builder {
         Builder {
-            // Default max frame length of 8MB
+            // 默认最大帧长度 8MB。
             max_frame_len: 8 * 1_024 * 1_024,
 
-            // Default byte length of 4
+            // 默认长度字段字节数为 4。
             length_field_len: 4,
 
-            // Default to the header field being at the start of the header.
+            // 默认长度字段位于帧头起始处。
             length_field_offset: 0,
 
             length_adjustment: 0,
 
-            // Total number of bytes to skip before reading the payload, if not set,
-            // `length_field_len + length_field_offset`
+            // 读取负载前要跳过的总字节数；若未设置，则为
+            // `length_field_len + length_field_offset`。
             num_skip: None,
 
-            // Default to reading the length field in network (big) endian.
+            // 默认以网络字节序（大端）读取长度字段。
             length_field_is_big_endian: true,
         }
     }
 
-    /// Read the length field as a big endian integer
+    /// 以大端整数读取长度字段。
     ///
-    /// This is the default setting.
+    /// 这是默认设置。
     ///
-    /// This configuration option applies to both encoding and decoding.
+    /// 此配置项同时影响编码与解码。
     ///
     /// # Examples
     ///
@@ -734,11 +705,11 @@ impl Builder {
         self
     }
 
-    /// Read the length field as a little endian integer
+    /// 以小端整数读取长度字段。
     ///
-    /// The default setting is big endian.
+    /// 默认设置是大端。
     ///
-    /// This configuration option applies to both encoding and decoding.
+    /// 此配置项同时影响编码与解码。
     ///
     /// # Examples
     ///
@@ -758,11 +729,11 @@ impl Builder {
         self
     }
 
-    /// Read the length field as a native endian integer
+    /// 以本机字节序读取长度字段。
     ///
-    /// The default setting is big endian.
+    /// 默认设置是大端。
     ///
-    /// This configuration option applies to both encoding and decoding.
+    /// 此配置项同时影响编码与解码。
     ///
     /// # Examples
     ///
@@ -785,18 +756,15 @@ impl Builder {
         }
     }
 
-    /// Sets the max frame length in bytes
+    /// 设置最大帧长度（字节）。
     ///
-    /// This configuration option applies to both encoding and decoding. The
-    /// default value is 8MB.
+    /// 此配置项同时影响编码与解码，默认值为 8MB。
     ///
-    /// When decoding, the length field read from the byte stream is checked
-    /// against this setting **before** any adjustments are applied. When
-    /// encoding, the length of the submitted payload is checked against this
-    /// setting.
+    /// 解码时，从字节流读出的长度字段会在施加任何调整**之前**对照本设置校验；编码时，
+    /// 则校验所提交负载的长度。
     ///
-    /// When frames exceed the max length, an `io::Error` with the custom value
-    /// of the `LengthDelimitedCodecError` type will be returned.
+    /// 当帧超过最大长度时，会返回一个 `io::Error`，其自定义错误值为
+    /// `LengthDelimitedCodecError` 类型。
     ///
     /// # Examples
     ///
@@ -816,12 +784,11 @@ impl Builder {
         self
     }
 
-    /// Sets the unsigned integer type used to represent the length field.
+    /// 设置用于表示长度字段的无符号整数类型。
     ///
-    /// The default type is [`u32`]. The max type is [`u64`] (or [`usize`] on
-    /// 64-bit targets).
+    /// 默认类型是 [`u32`]。最大可用类型是 [`u64`]（在 64 位目标上也可用 [`usize`]）。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # use tokio::io::AsyncRead;
@@ -835,8 +802,8 @@ impl Builder {
     /// # pub fn main() {}
     /// ```
     ///
-    /// Unlike [`Builder::length_field_length`], this does not fail at runtime
-    /// and instead produces a compile error:
+    /// 与 [`Builder::length_field_length`] 不同，本方法不会在运行时失败，而是在传入
+    /// 不受支持的类型时产生编译错误：
     ///
     /// ```compile_fail
     /// # use tokio::io::AsyncRead;
@@ -852,11 +819,11 @@ impl Builder {
         self.length_field_length(mem::size_of::<T>())
     }
 
-    /// Sets the number of bytes used to represent the length field
+    /// 设置用于表示长度字段的字节数。
     ///
-    /// The default value is `4`. The max value is `8`.
+    /// 默认值为 `4`，最大值为 `8`。
     ///
-    /// This configuration option applies to both encoding and decoding.
+    /// 此配置项同时影响编码与解码。
     ///
     /// # Examples
     ///
@@ -877,9 +844,9 @@ impl Builder {
         self
     }
 
-    /// Sets the number of bytes in the header before the length field
+    /// 设置长度字段之前的帧头字节数（偏移）。
     ///
-    /// This configuration option only applies to decoding.
+    /// 此配置项**仅影响解码**。
     ///
     /// # Examples
     ///
@@ -899,8 +866,10 @@ impl Builder {
         self
     }
 
-    /// Delta between the payload length specified in the header and the real
-    /// payload length
+    /// 帧头中所标明的负载长度与真实负载长度之间的增量（delta）。
+    ///
+    /// 解码时把帧头读出的长度值加上本增量得到真实长度；编码时则反向（见 `encode`）。
+    /// 当长度字段表示整帧（含帧头）长度时，常用负值来扣除帧头部分。
     ///
     /// # Examples
     ///
@@ -920,11 +889,11 @@ impl Builder {
         self
     }
 
-    /// Sets the number of bytes to skip before reading the payload
+    /// 设置在读取负载前要跳过的字节数。
     ///
-    /// Default value is `length_field_len + length_field_offset`
+    /// 默认值为 `length_field_len + length_field_offset`。
     ///
-    /// This configuration option only applies to decoding
+    /// 此配置项**仅影响解码**。
     ///
     /// # Examples
     ///
@@ -944,7 +913,10 @@ impl Builder {
         self
     }
 
-    /// Create a configured length delimited `LengthDelimitedCodec`
+    /// 创建一个配置好的长度分帧编解码器 `LengthDelimitedCodec`。
+    ///
+    /// 构造时会调用 `adjust_max_frame_len`，确保 `max_frame_len` 不超过
+    /// `length_field_len` 所能表示的范围（必要时裁剪）。
     ///
     /// # Examples
     ///
@@ -970,7 +942,7 @@ impl Builder {
         }
     }
 
-    /// Create a configured length delimited `FramedRead`
+    /// 创建一个配置好的长度分帧 `FramedRead`。
     ///
     /// # Examples
     ///
@@ -995,7 +967,7 @@ impl Builder {
         FramedRead::new(upstream, self.new_codec())
     }
 
-    /// Create a configured length delimited `FramedWrite`
+    /// 创建一个配置好的长度分帧 `FramedWrite`。
     ///
     /// # Examples
     ///
@@ -1016,7 +988,7 @@ impl Builder {
         FramedWrite::new(inner, self.new_codec())
     }
 
-    /// Create a configured length delimited `Framed`
+    /// 创建一个配置好的长度分帧 `Framed`。
     ///
     /// # Examples
     ///
@@ -1038,25 +1010,33 @@ impl Builder {
         Framed::new(inner, self.new_codec())
     }
 
+    // 解码时帧头所占的字节数：取「偏移 + 长度字段长度」与 num_skip 中的较大者，
+    // 以保证在尝试解析长度字段前，缓冲区里已攒够覆盖整个帧头/跳过区的字节。
     fn num_head_bytes(&self) -> usize {
         let num = self.length_field_offset + self.length_field_len;
         cmp::max(num, self.num_skip.unwrap_or(0))
     }
 
+    // 读取负载前要跳过的字节数：若未显式设置 num_skip，则默认跳过「偏移 + 长度字段」。
     fn get_num_skip(&self) -> usize {
         self.num_skip
             .unwrap_or(self.length_field_offset + self.length_field_len)
     }
 
+    // 把 max_frame_len 裁剪到 length_field_len 所能表示的范围内。
     fn adjust_max_frame_len(&mut self) {
-        // Calculate the maximum number that can be represented using `length_field_len` bytes.
+        // 计算用 `length_field_len` 个字节最大能表示的数值。
+        // 1u64 << (8 * len) 在 len == 8 时会移出 u64 范围，此时 checked_shl 返回 None，
+        // 退化为 u64::MAX。
         let max_number = match 1u64.checked_shl((8 * self.length_field_len) as u32) {
             Some(shl) => shl - 1,
             None => u64::MAX,
         };
 
+        // 把 length_adjustment 计入后得到实际允许的最大长度（saturating 防止溢出）。
         let max_allowed_len = max_number.saturating_add_signed(self.length_adjustment as i64);
 
+        // 若配置的 max_frame_len 超过了字段所能表示的上限，则裁剪到该上限。
         if self.max_frame_len as u64 > max_allowed_len {
             self.max_frame_len = usize::try_from(max_allowed_len).unwrap_or(usize::MAX);
         }

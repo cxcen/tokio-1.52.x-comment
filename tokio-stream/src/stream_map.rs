@@ -6,49 +6,38 @@ use std::hash::Hash;
 use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 
-/// Combine many streams into one, indexing each source stream with a unique
-/// key.
+/// 把多条流合并为一条，并用一个唯一的**键**为每条源流编号。
 ///
-/// `StreamMap` is similar to [`StreamExt::merge`] in that it combines source
-/// streams into a single merged stream that yields values in the order that
-/// they arrive from the source streams. However, `StreamMap` has a lot more
-/// flexibility in usage patterns.
+/// `StreamMap` 与 [`StreamExt::merge`] 类似，都会把多条源流合并成一条，按值
+/// 到达的先后顺序产出。但 `StreamMap` 在使用方式上灵活得多。
 ///
-/// `StreamMap` can:
+/// `StreamMap` 能够：
 ///
-/// * Merge an arbitrary number of streams.
-/// * Track which source stream the value was received from.
-/// * Handle inserting and removing streams from the set of managed streams at
-///   any point during iteration.
+/// * 合并任意数量的流；
+/// * 追踪每个值来自哪条源流（通过键）；
+/// * 在迭代过程中的任意时刻动态插入或移除被管理的流。
 ///
-/// All source streams held by `StreamMap` are indexed using a key. This key is
-/// included with the value when a source stream yields a value. The key is also
-/// used to remove the stream from the `StreamMap` before the stream has
-/// completed streaming.
+/// `StreamMap` 持有的每条源流都用一个键来索引。源流产出值时，该键会随值一起
+/// 返回；这个键同样可用于在源流尚未结束前就把它从 `StreamMap` 中移除。
 ///
 /// # `Unpin`
 ///
-/// Because the `StreamMap` API moves streams during runtime, both streams and
-/// keys must be `Unpin`. In order to insert a `!Unpin` stream into a
-/// `StreamMap`, use [`pin!`] to pin the stream to the stack or [`Box::pin`] to
-/// pin the stream in the heap.
+/// 由于 `StreamMap` 的 API 会在运行期**移动**所持有的流（例如插入、`swap_remove`
+/// 移除），所以键和流都必须是 `Unpin`。若要把一个 `!Unpin` 的流放进
+/// `StreamMap`，请先用 [`pin!`] 把它固定到栈上，或用 [`Box::pin`] 固定到堆上。
 ///
-/// # Implementation
+/// # 实现
 ///
-/// `StreamMap` is backed by a `Vec<(K, V)>`. There is no guarantee that this
-/// internal implementation detail will persist in future versions, but it is
-/// important to know the runtime implications. In general, `StreamMap` works
-/// best with a "smallish" number of streams as all entries are scanned on
-/// insert, remove, and polling. In cases where a large number of streams need
-/// to be merged, it may be advisable to use tasks sending values on a shared
-/// [`mpsc`] channel.
+/// `StreamMap` 底层由 `Vec<(K, V)>` 支撑。这一内部细节不保证在未来版本中保持
+/// 不变，但它带来的运行时影响值得了解：插入、移除、轮询时都会**线性扫描**所有
+/// 条目。因此 `StreamMap` 最适合管理“数量不多”的流。若需要合并大量流，更好的
+/// 做法是用多个任务往一个共享的 [`mpsc`] channel 发送值。
 ///
-/// # Notes
+/// # 注意
 ///
-/// `StreamMap` removes finished streams automatically, without alerting the user.
-/// In some scenarios, the caller would want to know on closed streams.
-/// To do this, use [`StreamNotifyClose`] as a wrapper to your stream.
-/// It will return None when the stream is closed.
+/// `StreamMap` 会在源流结束后**自动、静默地**将其移除，不会通知调用方。某些
+/// 场景下调用方希望感知到流的关闭，此时可用 [`StreamNotifyClose`] 包裹源流：
+/// 流关闭时它会产出一个 `None`。
 ///
 /// [`StreamExt::merge`]: crate::StreamExt::merge
 /// [`mpsc`]: https://docs.rs/tokio/1.0/tokio/sync/mpsc/index.html
@@ -56,9 +45,9 @@ use std::task::{ready, Context, Poll};
 /// [`Box::pin`]: std::boxed::Box::pin
 /// [`StreamNotifyClose`]: crate::StreamNotifyClose
 ///
-/// # Examples
+/// # 示例
 ///
-/// Merging two streams, then remove them after receiving the first value
+/// 合并两条流，并在收到首个值后将它们移除：
 ///
 /// ```
 /// use tokio_stream::{StreamExt, StreamMap, Stream};
@@ -70,7 +59,7 @@ use std::task::{ready, Context, Poll};
 /// let (tx1, mut rx1) = mpsc::channel::<usize>(10);
 /// let (tx2, mut rx2) = mpsc::channel::<usize>(10);
 ///
-/// // Convert the channels to a `Stream`.
+/// // 把这两个 channel 转换为 `Stream`。
 /// let rx1 = Box::pin(async_stream::stream! {
 ///     while let Some(item) = rx1.recv().await {
 ///         yield item;
@@ -86,8 +75,8 @@ use std::task::{ready, Context, Poll};
 /// tokio::spawn(async move {
 ///     tx1.send(1).await.unwrap();
 ///
-///     // This value will never be received. The send may or may not return
-///     // `Err` depending on if the remote end closed first or not.
+///     // 这个值永远不会被接收到。这次 send 可能返回 `Err`，也可能不返回，
+///     // 取决于对端是否先一步关闭。
 ///     let _ = tx1.send(2).await;
 /// });
 ///
@@ -98,11 +87,11 @@ use std::task::{ready, Context, Poll};
 ///
 /// let mut map = StreamMap::new();
 ///
-/// // Insert both streams
+/// // 插入两条流
 /// map.insert("one", rx1);
 /// map.insert("two", rx2);
 ///
-/// // Read twice
+/// // 读取两次
 /// for _ in 0..2 {
 ///     let (key, val) = map.next().await.unwrap();
 ///
@@ -112,18 +101,17 @@ use std::task::{ready, Context, Poll};
 ///         assert_eq!(val, 3);
 ///     }
 ///
-///     // Remove the stream to prevent reading the next value
+///     // 移除该流，以避免读取它的下一个值
 ///     map.remove(key);
 /// }
 /// # }
 /// ```
 ///
-/// This example models a read-only client to a chat system with channels. The
-/// client sends commands to join and leave channels. `StreamMap` is used to
-/// manage active channel subscriptions.
+/// 下面的示例模拟一个聊天系统的只读客户端：客户端通过命令加入/离开频道，
+/// `StreamMap` 用来管理当前订阅的各个频道。
 ///
-/// For simplicity, messages are displayed with `println!`, but they could be
-/// sent to the client over a socket.
+/// 为简单起见，消息直接用 `println!` 打印，但实际中它们可以通过 socket 发送
+/// 给客户端。
 ///
 /// ```no_run
 /// use tokio_stream::{Stream, StreamExt, StreamMap};
@@ -134,13 +122,13 @@ use std::task::{ready, Context, Poll};
 /// }
 ///
 /// fn commands() -> impl Stream<Item = Command> {
-///     // Streams in user commands by parsing `stdin`.
+///     // 通过解析 `stdin` 流式产生用户命令。
 /// # tokio_stream::pending()
 /// }
 ///
-/// // Join a channel, returns a stream of messages received on the channel.
+/// // 加入一个频道，返回该频道上接收到的消息流。
 /// fn join(channel: &str) -> impl Stream<Item = String> + Unpin {
-///     // left as an exercise to the reader
+///     // 留给读者作为练习
 /// # tokio_stream::pending()
 /// }
 ///
@@ -148,7 +136,7 @@ use std::task::{ready, Context, Poll};
 /// async fn main() {
 ///     let mut channels = StreamMap::new();
 ///
-///     // Input commands (join / leave channels).
+///     // 输入命令（加入 / 离开频道）。
 ///     let cmds = commands();
 ///     tokio::pin!(cmds);
 ///
@@ -157,8 +145,7 @@ use std::task::{ready, Context, Poll};
 ///             Some(cmd) = cmds.next() => {
 ///                 match cmd {
 ///                     Command::Join(chan) => {
-///                         // Join the channel and add it to the `channels`
-///                         // stream map
+///                         // 加入该频道，并把它加入 `channels` stream map
 ///                         let msgs = join(&chan);
 ///                         channels.insert(chan, msgs);
 ///                     }
@@ -168,19 +155,17 @@ use std::task::{ready, Context, Poll};
 ///                 }
 ///             }
 ///             Some((chan, msg)) = channels.next() => {
-///                 // Received a message, display it on stdout with the channel
-///                 // it originated from.
+///                 // 收到一条消息，连同它来自的频道一起打印到 stdout。
 ///                 println!("{}: {}", chan, msg);
 ///             }
-///             // Both the `commands` stream and the `channels` stream are
-///             // complete. There is no more work to do, so leave the loop.
+///             // `commands` 流和 `channels` 流都已结束，再无事可做，退出循环。
 ///             else => break,
 ///         }
 ///     }
 /// }
 /// ```
 ///
-/// Using `StreamNotifyClose` to handle closed streams with `StreamMap`.
+/// 借助 `StreamNotifyClose` 在 `StreamMap` 中感知流的关闭：
 ///
 /// ```
 /// use tokio_stream::{StreamExt, StreamMap, StreamNotifyClose};
@@ -203,16 +188,16 @@ use std::task::{ready, Context, Poll};
 
 #[derive(Debug)]
 pub struct StreamMap<K, V> {
-    /// Streams stored in the map
+    /// 存放在 map 中的各条流，以 `(键, 流)` 的形式线性存储。
     entries: Vec<(K, V)>,
 }
 
 impl<K, V> StreamMap<K, V> {
-    /// An iterator visiting all key-value pairs in arbitrary order.
+    /// 返回一个以任意顺序遍历所有键值对的迭代器。
     ///
-    /// The iterator element type is `&'a (K, V)`.
+    /// 迭代器元素类型为 `&'a (K, V)`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio_stream::{StreamMap, pending};
@@ -231,11 +216,11 @@ impl<K, V> StreamMap<K, V> {
         self.entries.iter()
     }
 
-    /// An iterator visiting all key-value pairs mutably in arbitrary order.
+    /// 返回一个以任意顺序可变遍历所有键值对的迭代器。
     ///
-    /// The iterator element type is `&'a mut (K, V)`.
+    /// 迭代器元素类型为 `&'a mut (K, V)`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio_stream::{StreamMap, pending};
@@ -254,12 +239,11 @@ impl<K, V> StreamMap<K, V> {
         self.entries.iter_mut()
     }
 
-    /// Creates an empty `StreamMap`.
+    /// 创建一个空的 `StreamMap`。
     ///
-    /// The stream map is initially created with a capacity of `0`, so it will
-    /// not allocate until it is first inserted into.
+    /// 初始容量为 `0`，因此在首次插入之前不会进行任何堆分配。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio_stream::{StreamMap, Pending};
@@ -270,12 +254,12 @@ impl<K, V> StreamMap<K, V> {
         StreamMap { entries: vec![] }
     }
 
-    /// Creates an empty `StreamMap` with the specified capacity.
+    /// 创建一个具有指定容量的空 `StreamMap`。
     ///
-    /// The stream map will be able to hold at least `capacity` elements without
-    /// reallocating. If `capacity` is 0, the stream map will not allocate.
+    /// 该 stream map 将至少能容纳 `capacity` 个元素而无需重新分配。若
+    /// `capacity` 为 0，则不会进行堆分配。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio_stream::{StreamMap, Pending};
@@ -288,11 +272,11 @@ impl<K, V> StreamMap<K, V> {
         }
     }
 
-    /// Returns an iterator visiting all keys in arbitrary order.
+    /// 返回一个以任意顺序遍历所有键的迭代器。
     ///
-    /// The iterator element type is `&'a K`.
+    /// 迭代器元素类型为 `&'a K`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio_stream::{StreamMap, pending};
@@ -311,11 +295,11 @@ impl<K, V> StreamMap<K, V> {
         self.iter().map(|(k, _)| k)
     }
 
-    /// An iterator visiting all values in arbitrary order.
+    /// 返回一个以任意顺序遍历所有值（流）的迭代器。
     ///
-    /// The iterator element type is `&'a V`.
+    /// 迭代器元素类型为 `&'a V`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio_stream::{StreamMap, pending};
@@ -334,11 +318,11 @@ impl<K, V> StreamMap<K, V> {
         self.iter().map(|(_, v)| v)
     }
 
-    /// An iterator visiting all values mutably in arbitrary order.
+    /// 返回一个以任意顺序可变遍历所有值（流）的迭代器。
     ///
-    /// The iterator element type is `&'a mut V`.
+    /// 迭代器元素类型为 `&'a mut V`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio_stream::{StreamMap, pending};
@@ -357,12 +341,11 @@ impl<K, V> StreamMap<K, V> {
         self.iter_mut().map(|(_, v)| v)
     }
 
-    /// Returns the number of streams the map can hold without reallocating.
+    /// 返回该 map 在不重新分配的前提下可容纳的流数量。
     ///
-    /// This number is a lower bound; the `StreamMap` might be able to hold
-    /// more, but is guaranteed to be able to hold at least this many.
+    /// 这是一个下界；`StreamMap` 实际可能容纳更多，但保证至少能容纳这么多。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio_stream::{StreamMap, Pending};
@@ -374,9 +357,9 @@ impl<K, V> StreamMap<K, V> {
         self.entries.capacity()
     }
 
-    /// Returns the number of streams in the map.
+    /// 返回 map 中当前的流数量。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio_stream::{StreamMap, pending};
@@ -390,9 +373,9 @@ impl<K, V> StreamMap<K, V> {
         self.entries.len()
     }
 
-    /// Returns `true` if the map contains no elements.
+    /// 当 map 不含任何元素时返回 `true`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio_stream::{StreamMap, pending};
@@ -406,10 +389,9 @@ impl<K, V> StreamMap<K, V> {
         self.entries.is_empty()
     }
 
-    /// Clears the map, removing all key-stream pairs. Keeps the allocated
-    /// memory for reuse.
+    /// 清空 map，移除所有“键-流”对。已分配的内存会被保留以供复用。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio_stream::{StreamMap, pending};
@@ -423,14 +405,14 @@ impl<K, V> StreamMap<K, V> {
         self.entries.clear();
     }
 
-    /// Insert a key-stream pair into the map.
+    /// 向 map 中插入一个“键-流”对。
     ///
-    /// If the map did not have this key present, `None` is returned.
+    /// 如果该键此前不存在，返回 `None`。
     ///
-    /// If the map did have this key present, the new `stream` replaces the old
-    /// one and the old stream is returned.
+    /// 如果该键此前已存在，新的 `stream` 会替换旧的流，并返回被替换掉的旧流。
+    /// （内部实现是先 `remove` 同键的旧条目，再把新条目 push 到末尾。）
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio_stream::{StreamMap, pending};
@@ -453,12 +435,15 @@ impl<K, V> StreamMap<K, V> {
         ret
     }
 
-    /// Removes a key from the map, returning the stream at the key if the key was previously in the map.
+    /// 从 map 中移除一个键；若该键此前存在，返回它对应的流。
     ///
-    /// The key may be any borrowed form of the map's key type, but `Hash` and
-    /// `Eq` on the borrowed form must match those for the key type.
+    /// 传入的键可以是 map 键类型的任意借用形式，但该借用形式上的 `Hash` 与
+    /// `Eq` 行为必须与键类型本身一致。
     ///
-    /// # Examples
+    /// 注意：内部用 `swap_remove` 移除，会把末尾条目交换到被删位置，因此
+    /// **不保留**剩余条目的相对顺序（但顺序对 `StreamMap` 的语义并不重要）。
+    ///
+    /// # 示例
     ///
     /// ```
     /// use tokio_stream::{StreamMap, pending};
@@ -482,12 +467,12 @@ impl<K, V> StreamMap<K, V> {
         None
     }
 
-    /// Returns `true` if the map contains a stream for the specified key.
+    /// 当 map 中存在指定键对应的流时返回 `true`。
     ///
-    /// The key may be any borrowed form of the map's key type, but `Hash` and
-    /// `Eq` on the borrowed form must match those for the key type.
+    /// 传入的键可以是 map 键类型的任意借用形式，但该借用形式上的 `Hash` 与
+    /// `Eq` 行为必须与键类型本身一致。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio_stream::{StreamMap, pending};
@@ -517,7 +502,23 @@ where
     K: Unpin,
     V: Stream + Unpin,
 {
-    /// Polls the next value, includes the vec entry index
+    /// 轮询下一个值，并返回它所在的 vec 条目下标。
+    ///
+    /// # 公平轮询与随机起点
+    ///
+    /// 为避免“总是优先轮询第一条流”导致的饥饿，本方法**每次都从一个随机下标
+    /// 开始**（`thread_rng_n` 给出 `[0, len)` 内的随机起点），再环绕扫描全部
+    /// 条目。这样能在多条流同时就绪时让它们获得大致公平的被选中机会。
+    ///
+    /// 扫描过程中对每条流的处理：
+    /// - 产出值：立即返回该值及其下标；
+    /// - 流结束（`Ready(None)`）：用 `swap_remove` 把它移除，并小心地调整游标
+    ///   （见下方注释），使得被交换到当前位置、且本轮已经轮询过的那条流不会被
+    ///   重复轮询；
+    /// - `Pending`：游标环绕前移，继续看下一条。
+    ///
+    /// 若整轮扫描结束仍无任何流产出值：当 map 已空时返回 `Ready(None)`（整体
+    /// 结束），否则返回 `Pending`。
     fn poll_next_entry(&mut self, cx: &mut Context<'_>) -> Poll<Option<(usize, V::Item)>> {
         let start = self::rand::thread_rng_n(self.entries.len() as u32) as usize;
         let mut idx = start;
@@ -528,16 +529,16 @@ where
             match Pin::new(stream).poll_next(cx) {
                 Poll::Ready(Some(val)) => return Poll::Ready(Some((idx, val))),
                 Poll::Ready(None) => {
-                    // Remove the entry
+                    // 移除该已结束的条目（swap_remove 会把末尾条目换到 idx）。
                     self.entries.swap_remove(idx);
 
-                    // Check if this was the last entry, if so the cursor needs
-                    // to wrap
+                    // 若刚移除的就是末尾条目，idx 现在越界，需要把游标绕回 0。
                     if idx == self.entries.len() {
                         idx = 0;
                     } else if idx < start && start <= self.entries.len() {
-                        // The stream being swapped into the current index has
-                        // already been polled, so skip it.
+                        // 被交换到当前 idx 的那条流位于本轮起点 start 之后，
+                        // 本轮其实已经轮询过它，因此跳过它、前移游标，避免重复
+                        // 轮询。
                         idx = idx.wrapping_add(1) % self.entries.len();
                     }
                 }
@@ -547,7 +548,7 @@ where
             }
         }
 
-        // If the map is empty, then the stream is complete.
+        // 整轮无人产出：map 为空说明整体已结束，否则只是当前都未就绪。
         if self.entries.is_empty() {
             Poll::Ready(None)
         } else {
@@ -567,39 +568,37 @@ where
     K: Clone + Unpin,
     V: Stream + Unpin,
 {
-    /// Receives multiple items on this [`StreamMap`], extending the provided `buffer`.
+    /// 从该 [`StreamMap`] 一次性接收多个值，追加写入到给定的 `buffer`。
     ///
-    /// This method returns the number of items that is appended to the `buffer`.
+    /// 返回本次追加到 `buffer` 的元素个数。
     ///
-    /// Note that this method does not guarantee that exactly `limit` items
-    /// are received. Rather, if at least one item is available, it returns
-    /// as many items as it can up to the given limit. This method returns
-    /// zero only if the `StreamMap` is empty (or if `limit` is zero).
+    /// 注意：该方法**不保证**恰好接收 `limit` 个值。只要至少有一个值可用，它就
+    /// 尽量取到 `limit` 个为止。仅当 `StreamMap` 为空（或 `limit` 为 0）时才
+    /// 返回 0。
     ///
-    /// # Cancel safety
+    /// # 取消安全性（Cancel safety）
     ///
-    /// This method is cancel safe. If `next_many` is used as the event in a
-    /// [`tokio::select!`] statement and some other branch completes first,
-    /// it is guaranteed that no items were received on any of the underlying
-    /// streams.
+    /// 该方法是取消安全的。如果把 `next_many` 用作 [`tokio::select!`] 的一个
+    /// 分支而其它分支先完成（本分支被取消、其 future 被丢弃），可保证此时没有
+    /// 任何底层流上的值被接收并丢失。
     ///
     /// [`tokio::select!`]: https://docs.rs/tokio/latest/tokio/macro.select.html
     pub async fn next_many(&mut self, buffer: &mut Vec<(K, V::Item)>, limit: usize) -> usize {
         poll_fn(|cx| self.poll_next_many(cx, buffer, limit)).await
     }
 
-    /// Polls to receive multiple items on this `StreamMap`, extending the provided `buffer`.
+    /// `next_many` 的 poll 版本：从该 `StreamMap` 接收多个值并追加到 `buffer`。
     ///
-    /// This method returns:
-    /// * `Poll::Pending` if no items are available but the `StreamMap` is not empty.
-    /// * `Poll::Ready(count)` where `count` is the number of items successfully received and
-    ///   stored in `buffer`. This can be less than, or equal to, `limit`.
-    /// * `Poll::Ready(0)` if `limit` is set to zero or when the `StreamMap` is empty.
+    /// 返回值：
+    /// * `Poll::Pending`：当前没有可用的值，但 `StreamMap` 非空（仍有流尚未
+    ///   就绪）。
+    /// * `Poll::Ready(count)`：成功接收并写入 `buffer` 的元素个数 `count`，
+    ///   该值可能小于或等于 `limit`。
+    /// * `Poll::Ready(0)`：`limit` 为 0，或 `StreamMap` 为空。
     ///
-    /// Note that this method does not guarantee that exactly `limit` items
-    /// are received. Rather, if at least one item is available, it returns
-    /// as many items as it can up to the given limit. This method returns
-    /// zero only if the `StreamMap` is empty (or if `limit` is zero).
+    /// 注意：该方法**不保证**恰好接收 `limit` 个值。只要至少有一个值可用，它就
+    /// 尽量取到 `limit` 个为止。仅当 `StreamMap` 为空（或 `limit` 为 0）时才
+    /// 返回 0。
     pub fn poll_next_many(
         &mut self,
         cx: &mut Context<'_>,
@@ -612,11 +611,12 @@ where
 
         let mut added = 0;
 
+        // 与 `poll_next_entry` 一样采用随机起点 + 环绕扫描以保证公平。
         let start = self::rand::thread_rng_n(self.entries.len() as u32) as usize;
         let mut idx = start;
 
         while added < limit {
-            // Indicates whether at least one stream returned a value when polled or not
+            // 标记本轮全量扫描中是否至少有一条流产出了值。
             let mut should_loop = false;
 
             for _ in 0..self.entries.len() {
@@ -634,16 +634,14 @@ where
                         idx = idx.wrapping_add(1) % self.entries.len();
                     }
                     Poll::Ready(None) => {
-                        // Remove the entry
+                        // 移除已结束的条目（语义同 `poll_next_entry`）。
                         self.entries.swap_remove(idx);
 
-                        // Check if this was the last entry, if so the cursor needs
-                        // to wrap
+                        // 若移除的是末尾条目，游标越界，需绕回 0。
                         if idx == self.entries.len() {
                             idx = 0;
                         } else if idx < start && start <= self.entries.len() {
-                            // The stream being swapped into the current index has
-                            // already been polled, so skip it.
+                            // 被交换到当前位置的流本轮已轮询过，跳过它。
                             idx = idx.wrapping_add(1) % self.entries.len();
                         }
                     }
@@ -653,11 +651,13 @@ where
                 }
             }
 
+            // 本轮一个值都没取到，再扫也不会有进展，跳出循环。
             if !should_loop {
                 break;
             }
         }
 
+        // 取到了至少一个值就返回数量；否则按“是否已空”区分 Ready(0) 与 Pending。
         if added > 0 {
             Poll::Ready(added)
         } else if self.entries.is_empty() {
@@ -676,6 +676,8 @@ where
     type Item = (K, V::Item);
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        // 委托给 `poll_next_entry` 取得 `(下标, 值)`，再克隆对应键，组装成
+        // `(K, V::Item)` 返回。`ready!` 会在内部为 `Pending` 时提前返回。
         if let Some((idx, val)) = ready!(self.poll_next_entry(cx)) {
             let key = self.entries[idx].0.clone();
             Poll::Ready(Some((key, val)))
@@ -684,6 +686,8 @@ where
         }
     }
 
+    // 合并所有子流的大小提示：下界相加；上界仅在所有子流上界均为 Some 时相加，
+    // 任一子流上界未知则整体上界为 None。
     fn size_hint(&self) -> (usize, Option<usize>) {
         let mut ret = (0, Some(0));
 
@@ -707,6 +711,8 @@ impl<K, V> FromIterator<(K, V)> for StreamMap<K, V>
 where
     K: Hash + Eq,
 {
+    // 注意：这里逐个调用 `insert`，因此**会按键去重**——迭代器中后出现的同键
+    // 条目会覆盖先出现的。先用 size_hint 的下界预留容量以减少重分配。
     fn from_iter<T: IntoIterator<Item = (K, V)>>(iter: T) -> Self {
         let iterator = iter.into_iter();
         let (lower_bound, _) = iterator.size_hint();
@@ -721,6 +727,8 @@ where
 }
 
 impl<K, V> Extend<(K, V)> for StreamMap<K, V> {
+    // 与 `FromIterator` 不同：`extend` 直接把条目追加到底层 `Vec`，**不做按键
+    // 去重**，因此可能引入重复键。其约束也更宽松（无需 `K: Hash + Eq`）。
     fn extend<T>(&mut self, iter: T)
     where
         T: IntoIterator<Item = (K, V)>,
@@ -729,10 +737,14 @@ impl<K, V> Extend<(K, V)> for StreamMap<K, V> {
     }
 }
 
+// 供 `StreamMap` 内部使用的轻量随机数生成器，用于挑选公平轮询的随机起点。
+// 独立实现是为了不引入额外依赖。
 mod rand {
     use std::cell::Cell;
 
     mod loom {
+        // 非 loom 构建：用 `RandomState`（HashMap 的随机哈希种子源）混合一个
+        // 全局自增计数器，为每个线程的 RNG 生成各不相同的初始种子。
         #[cfg(not(loom))]
         pub(crate) mod rand {
             use std::collections::hash_map::RandomState;
@@ -743,11 +755,12 @@ mod rand {
             static COUNTER: AtomicU32 = AtomicU32::new(1);
 
             pub(crate) fn seed() -> u64 {
-                // Hash some unique-ish data to generate some new state
+                // 哈希一份“大致唯一”的数据来产生新的种子状态。
                 RandomState::new().hash_one(COUNTER.fetch_add(1, Relaxed))
             }
         }
 
+        // loom 构建：使用固定种子，以保证并发模型检查的可重现性（确定性）。
         #[cfg(loom)]
         pub(crate) mod rand {
             pub(crate) fn seed() -> u64 {
@@ -756,13 +769,16 @@ mod rand {
         }
     }
 
-    /// Fast random number generate
+    /// 快速随机数生成器。
     ///
-    /// Implement `xorshift64+`: 2 32-bit `xorshift` sequences added together.
-    /// Shift triplet `[17,7,16]` was calculated as indicated in Marsaglia's
-    /// `Xorshift` paper: <https://www.jstatsoft.org/article/view/v008i14/xorshift.pdf>
-    /// This generator passes the SmallCrush suite, part of TestU01 framework:
+    /// 实现 `xorshift64+`：把两条 32 位 `xorshift` 序列相加。位移三元组
+    /// `[17,7,16]` 取自 Marsaglia 的 `Xorshift` 论文中的计算方式：
+    /// <https://www.jstatsoft.org/article/view/v008i14/xorshift.pdf>
+    /// 该生成器通过了 TestU01 框架中的 SmallCrush 测试套件：
     /// <http://simul.iro.umontreal.ca/testu01/tu01.html>
+    ///
+    /// 内部以 `Cell` 持有状态，因此可在 `&self` 下推进序列（用于线程局部
+    /// 存储，无需可变借用）。
     #[derive(Debug)]
     pub(crate) struct FastRand {
         one: Cell<u32>,
@@ -770,13 +786,13 @@ mod rand {
     }
 
     impl FastRand {
-        /// Initialize a new, thread-local, fast random number generator.
+        /// 用给定种子初始化一个新的（线程局部用）快速随机数生成器。
         pub(crate) fn new(seed: u64) -> FastRand {
             let one = (seed >> 32) as u32;
             let mut two = seed as u32;
 
             if two == 0 {
-                // This value cannot be zero
+                // xorshift 的状态字之一不能为 0，否则序列会退化，这里强制改为 1。
                 two = 1;
             }
 
@@ -787,12 +803,14 @@ mod rand {
         }
 
         pub(crate) fn fastrand_n(&self, n: u32) -> u32 {
-            // This is similar to fastrand() % n, but faster.
-            // See https://lemire.me/blog/2016/06/27/a-fast-alternative-to-the-modulo-reduction/
+            // 效果类似 `fastrand() % n`，但更快：用 Lemire 的乘法-取高位法把
+            // 随机值映射到 `[0, n)`，避免代价较高的取模。
+            // 见 https://lemire.me/blog/2016/06/27/a-fast-alternative-to-the-modulo-reduction/
             let mul = (self.fastrand() as u64).wrapping_mul(n as u64);
             (mul >> 32) as u32
         }
 
+        // 推进 xorshift64+ 序列一步并返回新的 32 位随机数。
         fn fastrand(&self) -> u32 {
             let mut s1 = self.one.get();
             let s0 = self.two.get();
@@ -807,7 +825,8 @@ mod rand {
         }
     }
 
-    // Used by `StreamMap`
+    // 供 `StreamMap` 使用：返回 `[0, n)` 范围内的随机数，RNG 为线程局部，
+    // 首次访问当前线程时按 `loom::rand::seed()` 惰性初始化。
     pub(crate) fn thread_rng_n(n: u32) -> u32 {
         thread_local! {
             static THREAD_RNG: FastRand = FastRand::new(loom::rand::seed());

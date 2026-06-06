@@ -1,67 +1,59 @@
 macro_rules! doc {
     ($join:item) => {
-        /// Waits on multiple concurrent branches, returning when **all** branches
-        /// complete.
+        /// 等待多个并发分支，并在 **所有** 分支完成后返回。
         ///
-        /// The `join!` macro must be used inside of async functions, closures, and
-        /// blocks.
+        /// `join!` 宏必须在 async 函数、闭包或代码块内部使用。
         ///
-        /// The `join!` macro takes a list of async expressions and evaluates them
-        /// concurrently on the same task. Each async expression evaluates to a future
-        /// and the futures from each expression are multiplexed on the current task.
+        /// `join!` 宏接受一组 async 表达式，并在同一个任务上并发求值。
+        /// 每个 async 表达式都会求值得到一个 future，这些 future 会在当前任务上复用轮询。
         ///
-        /// When working with async expressions returning `Result`, `join!` will wait
-        /// for **all** branches complete regardless if any complete with `Err`. Use
-        /// [`try_join!`] to return early when `Err` is encountered.
+        /// 当 async 表达式返回 `Result` 时，即使某个分支以 `Err` 完成，`join!`
+        /// 也会等待 **所有** 分支完成。若希望遇到 `Err` 时提前返回，请使用
+        /// [`try_join!`]。
         ///
         /// [`try_join!`]: crate::try_join
         ///
-        /// # Notes
+        /// # 说明
         ///
-        /// The supplied futures are stored inline and do not require allocating a
-        /// `Vec`.
+        /// 提供的 future 会以内联方式存储，不需要分配 `Vec`。
         ///
-        /// ## Runtime characteristics
+        /// ## 运行时特征
         ///
-        /// By running all async expressions on the current task, the expressions are
-        /// able to run **concurrently** but not in **parallel**. This means all
-        /// expressions are run on the same thread and if one branch blocks the thread,
-        /// all other expressions will be unable to continue. If parallelism is
-        /// required, spawn each async expression using [`tokio::spawn`] and pass the
-        /// join handle to `join!`.
+        /// 所有 async 表达式都运行在当前任务上，因此这些表达式可以 **并发**
+        /// 运行，但不会 **并行** 运行。这意味着所有表达式都运行在同一个线程上；
+        /// 如果某个分支阻塞该线程，其它分支也无法继续推进。
+        ///
+        /// 如果需要并行性，请使用 [`tokio::spawn`] 生成每个 async 表达式，
+        /// 再把 join handle 传给 `join!`。
         ///
         /// [`tokio::spawn`]: crate::spawn
         ///
-        /// ## Fairness
+        /// ## 公平性
         ///
-        /// By default, `join!`'s generated future rotates which contained
-        /// future is polled first whenever it is woken.
+        /// 默认情况下，`join!` 生成的 future 每次被唤醒时，都会轮换哪个内部 future
+        /// 先被轮询。
         ///
-        /// This behavior can be overridden by adding `biased;` to the beginning of the
-        /// macro usage. See the examples for details. This will cause `join` to poll
-        /// the futures in the order they appear from top to bottom.
+        /// 可以在宏调用开头添加 `biased;` 来覆盖该行为。详见下面的示例。
+        /// 这会让 `join!` 按 future 从上到下出现的顺序进行轮询。
         ///
-        /// You may want this if your futures may interact in a way where known polling order is significant.
+        /// 如果 future 之间会交互，并且已知轮询顺序很重要，可以使用该模式。
         ///
-        /// But there is an important caveat to this mode. It becomes your responsibility
-        /// to ensure that the polling order of your futures is fair. If for example you
-        /// are joining a stream and a shutdown future, and the stream has a
-        /// huge volume of messages that takes a long time to finish processing per poll, you should
-        /// place the shutdown future earlier in the `join!` list to ensure that it is
-        /// always polled, and will not be delayed due to the stream future taking a long time to return
-        /// `Poll::Pending`.
+        /// 但该模式有一个重要限制：调用者需要自行保证 future 的轮询顺序是公平的。
+        /// 例如同时 join 一个 stream 和一个 shutdown future，而该 stream 每次 poll
+        /// 都要处理大量消息、耗时很长，那么应把 shutdown future 放在 `join!` 列表前面，
+        /// 确保它总能被轮询，不会因为 stream future 很久才返回 `Poll::Pending` 而延迟。
         ///
-        /// # Examples
+        /// # 示例
         ///
-        /// Basic join with two branches
+        /// 包含两个分支的基础 join：
         ///
         /// ```
         /// async fn do_stuff_async() {
-        ///     // async work
+        ///     // 异步工作。
         /// }
         ///
         /// async fn more_async_work() {
-        ///     // more here
+        ///     // 更多异步工作。
         /// }
         ///
         /// # #[tokio::main(flavor = "current_thread")]
@@ -70,21 +62,21 @@ macro_rules! doc {
         ///     do_stuff_async(),
         ///     more_async_work());
         ///
-        /// // do something with the values
+        /// // 使用这些值。
         /// # }
         /// ```
         ///
-        /// Using the `biased;` mode to control polling order.
+        /// 使用 `biased;` 模式控制轮询顺序：
         ///
         /// ```
         /// # #[cfg(not(target_family = "wasm"))]
         /// # {
         /// async fn do_stuff_async() {
-        ///     // async work
+        ///     // 异步工作。
         /// }
         ///
         /// async fn more_async_work() {
-        ///     // more here
+        ///     // 更多异步工作。
         /// }
         ///
         /// # #[tokio::main(flavor = "current_thread")]
@@ -95,7 +87,7 @@ macro_rules! doc {
         ///     more_async_work()
         /// );
         ///
-        /// // do something with the values
+        /// // 使用这些值。
         /// # }
         /// # }
         /// ```
@@ -114,38 +106,34 @@ doc! {macro_rules! join {
 #[cfg(not(doc))]
 doc! {macro_rules! join {
     (@ {
-        // Type of rotator that controls which inner future to start with
-        // when polling our output future.
+        // 控制轮询输出 future 时从哪个内部 future 开始的 rotator 类型。
         rotator_select=$rotator_select:ty;
 
-        // One `_` for each branch in the `join!` macro. This is not used once
-        // normalization is complete.
+        // `join!` 宏中每个分支对应一个 `_`。归一化完成后不再使用它。
         ( $($count:tt)* )
 
-        // The expression `0+1+1+ ... +1` equal to the number of branches.
+        // 表达式 `0+1+1+ ... +1`，等于分支数量。
         ( $($total:tt)* )
 
-        // Normalized join! branches
+        // 已归一化的 `join!` 分支。
         $( ( $($skip:tt)* ) $e:expr, )*
 
     }) => {{
-        // Safety: nothing must be moved out of `futures`. This is to satisfy
-        // the requirement of `Pin::new_unchecked` called below.
+        // SAFETY: 不能从 `futures` 中移出任何内容，这用于满足下面调用
+        // `Pin::new_unchecked` 的要求。
         //
-        // We can't use the `pin!` macro for this because `futures` is a tuple
-        // and the standard library provides no way to pin-project to the fields
-        // of a tuple.
+        // 这里不能使用 `pin!` 宏，因为 `futures` 是 tuple，而标准库没有提供
+        // 对 tuple 字段进行 pin projection 的方法。
         let mut futures = ( $( $crate::macros::support::maybe_done($e), )* );
 
-        // This assignment makes sure that the `poll_fn` closure only has a
-        // reference to the futures, instead of taking ownership of them. This
-        // mitigates the issue described in
+        // 该赋值确保 `poll_fn` 闭包只持有这些 future 的引用，而不是取得它们的所有权。
+        // 这可以缓解下面链接中描述的问题：
         // <https://internals.rust-lang.org/t/surprising-soundness-trouble-around-pollfn/17484>
         let mut futures = &mut futures;
 
-        // Each time the future created by poll_fn is polled, if not using biased mode,
-        // a different future is polled first to ensure every future passed to join!
-        // can make progress even if one of the futures consumes the whole budget.
+        // 每次轮询 `poll_fn` 创建的 future 时，如果没有使用 biased 模式，
+        // 都会换一个 future 先被轮询。这样即使某个 future 消耗掉整个预算，
+        // 传给 `join!` 的每个 future 也都有机会推进。
         let mut rotator = <$rotator_select as $crate::macros::support::RotatorSelect>::Rotator::<{$($total)*}>::default();
 
         $crate::macros::support::poll_fn(move |cx| {
@@ -154,33 +142,31 @@ doc! {macro_rules! join {
             let mut is_pending = false;
             let mut to_run = COUNT;
 
-            // The number of futures that will be skipped in the first loop iteration.
+            // 第一轮循环中要跳过的 future 数量。
             let mut skip = rotator.num_skip();
 
-            // This loop runs twice and the first `skip` futures
-            // are not polled in the first iteration.
+            // 该循环会运行两遍，前 `skip` 个 future 不会在第一遍中被轮询。
             loop {
             $(
                 if skip == 0 {
                     if to_run == 0 {
-                        // Every future has been polled
+                        // 每个 future 都已经被轮询过。
                         break;
                     }
                     to_run -= 1;
 
-                    // Extract the future for this branch from the tuple.
+                    // 从 tuple 中取出该分支对应的 future。
                     let ( $($skip,)* fut, .. ) = &mut *futures;
 
-                    // Safety: future is stored on the stack above
-                    // and never moved.
+                    // SAFETY: future 存储在上方栈帧中，并且不会被移动。
                     let mut fut = unsafe { $crate::macros::support::Pin::new_unchecked(fut) };
 
-                    // Try polling
+                    // 尝试轮询。
                     if $crate::macros::support::Future::poll(fut.as_mut(), cx).is_pending() {
                         is_pending = true;
                     }
                 } else {
-                    // Future skipped, one less future to skip in the next iteration
+                    // 当前 future 被跳过，下一轮要跳过的 future 数量减一。
                     skip -= 1;
                 }
             )*
@@ -190,11 +176,10 @@ doc! {macro_rules! join {
                 $crate::macros::support::Poll::Pending
             } else {
                 $crate::macros::support::Poll::Ready(($({
-                    // Extract the future for this branch from the tuple.
+                    // 从 tuple 中取出该分支对应的 future。
                     let ( $($skip,)* fut, .. ) = &mut futures;
 
-                    // Safety: future is stored on the stack above
-                    // and never moved.
+                    // SAFETY: future 存储在上方栈帧中，并且不会被移动。
                     let mut fut = unsafe { $crate::macros::support::Pin::new_unchecked(fut) };
 
                     fut.take_output().expect("expected completed future")
@@ -203,13 +188,13 @@ doc! {macro_rules! join {
         }).await
     }};
 
-    // ===== Normalize =====
+    // ## 归一化
 
     (@ { rotator_select=$rotator_select:ty; ( $($s:tt)* ) ( $($n:tt)* ) $($t:tt)* } $e:expr, $($r:tt)* ) => {
         $crate::join!(@{ rotator_select=$rotator_select; ($($s)* _) ($($n)* + 1) $($t)* ($($s)*) $e, } $($r)*)
     };
 
-    // ===== Entry point =====
+    // ## 入口
     ( biased; $($e:expr),+ $(,)?) => {
         $crate::join!(@{ rotator_select=$crate::macros::support::SelectBiased; () (0) } $($e,)*)
     };
@@ -223,19 +208,17 @@ doc! {macro_rules! join {
     () => { async {}.await }
 }}
 
-/// Helper trait to select which type of `Rotator` to use.
-// We need this to allow specifying a const generic without
-// colliding with caller const names due to macro hygiene.
+/// 用于选择应使用哪种 `Rotator` 的辅助 trait。
+///
+/// 通过该 trait 可以指定 const generic，同时避免因为宏卫生性与调用者的 const 名称冲突。
 pub trait RotatorSelect {
     type Rotator<const COUNT: u32>: Default;
 }
 
-/// Marker type indicating that the starting branch should
-/// rotate each poll.
+/// 标记类型，表示起始分支应在每次 poll 时轮换。
 #[derive(Debug)]
 pub struct SelectNormal;
-/// Marker type indicating that the starting branch should
-/// be the first declared branch each poll.
+/// 标记类型，表示每次 poll 都应从第一个声明的分支开始。
 #[derive(Debug)]
 pub struct SelectBiased;
 
@@ -247,14 +230,14 @@ impl RotatorSelect for SelectBiased {
     type Rotator<const COUNT: u32> = BiasedRotator;
 }
 
-/// Rotates by one each [`Self::num_skip`] call up to COUNT - 1.
+/// 每次调用 [`Self::num_skip`] 时轮换一位，直到 `COUNT - 1`。
 #[derive(Default, Debug)]
 pub struct Rotator<const COUNT: u32> {
     next: u32,
 }
 
 impl<const COUNT: u32> Rotator<COUNT> {
-    /// Rotates by one each [`Self::num_skip`] call up to COUNT - 1
+    /// 每次调用 [`Self::num_skip`] 时轮换一位，直到 `COUNT - 1`。
     #[inline]
     pub fn num_skip(&mut self) -> u32 {
         let num_skip = self.next;
@@ -266,12 +249,12 @@ impl<const COUNT: u32> Rotator<COUNT> {
     }
 }
 
-/// [`Self::num_skip`] always returns 0.
+/// [`Self::num_skip`] 始终返回 0。
 #[derive(Default, Debug)]
 pub struct BiasedRotator {}
 
 impl BiasedRotator {
-    /// Always returns 0.
+    /// 始终返回 0。
     #[inline]
     pub fn num_skip(&mut self) -> u32 {
         0

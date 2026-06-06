@@ -4,41 +4,38 @@ use std::fmt;
 use std::ops;
 use std::time::Duration;
 
-/// A measurement of a monotonically nondecreasing clock.
-/// Opaque and useful only with `Duration`.
+/// 单调不递减时钟上的一个时间点。
 ///
-/// Instants are always guaranteed to be no less than any previously measured
-/// instant when created, and are often useful for tasks such as measuring
-/// benchmarks or timing how long an operation takes.
+/// `Instant` 是不透明类型，主要和 [`Duration`] 搭配使用。
 ///
-/// Note, however, that instants are not guaranteed to be **steady**. In other
-/// words, each tick of the underlying clock may not be the same length (e.g.
-/// some seconds may be longer than others). An instant may jump forwards or
-/// experience time dilation (slow down or speed up), but it will never go
-/// backwards.
+/// 创建新的 `Instant` 时，它保证不会小于之前已经观测到的时间点，因此适合用于 benchmark、
+/// 操作耗时统计等场景。
 ///
-/// Instants are opaque types that can only be compared to one another. There is
-/// no method to get "the number of seconds" from an instant. Instead, it only
-/// allows measuring the duration between two instants (or comparing two
-/// instants).
+/// # 时钟语义
 ///
-/// The size of an `Instant` struct may vary depending on the target operating
-/// system.
+/// `Instant` 不保证是**匀速**的。底层时钟的每个 tick 不一定长度相同，例如某些秒可能比
+/// 其它秒更长。时间点可能向前跳跃，也可能因为时间伸缩而变慢或变快，但不会倒退。
 ///
-/// # Note
+/// `Instant` 只能彼此比较或计算差值；它没有“取出秒数”这类接口。
 ///
-/// This type wraps the inner `std` variant and is used to align the Tokio
-/// clock for uses of `now()`. This can be useful for testing where you can
-/// take advantage of `time::pause()` and `time::advance()`.
+/// # 平台差异
+///
+/// `Instant` 结构体大小可能随目标操作系统而变化。
+///
+/// # Tokio 时钟
+///
+/// 该类型包装内部的 `std::time::Instant`，并让 [`Instant::now`] 可以接入 Tokio
+/// 自己的时钟源。启用 `test-util` feature 后，测试可以通过 `time::pause()` 和
+/// `time::advance()` 控制 Tokio 看到的当前时间。
 #[derive(Clone, Copy, Eq, PartialEq, PartialOrd, Ord, Hash)]
 pub struct Instant {
     std: std::time::Instant,
 }
 
 impl Instant {
-    /// Returns an instant corresponding to "now".
+    /// 返回表示“当前时间”的 `Instant`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::time::Instant;
@@ -49,34 +46,36 @@ impl Instant {
         variant::now()
     }
 
-    /// Create a `tokio::time::Instant` from a `std::time::Instant`.
+    /// 从 `std::time::Instant` 创建一个 `tokio::time::Instant`。
     pub fn from_std(std: std::time::Instant) -> Instant {
         Instant { std }
     }
 
     pub(crate) fn far_future() -> Instant {
-        // Roughly 30 years from now.
-        // API does not provide a way to obtain max `Instant`
-        // or convert specific date in the future to instant.
-        // 1000 years overflows on macOS, 100 years overflows on FreeBSD.
+        // 取大约 30 年后的时间点作为“足够远的未来”。
+        //
+        // `Instant` API 不提供最大值，也无法把具体未来日期直接转换成 `Instant`。
+        // 这里不能取太大：1000 年会在 macOS 上溢出，100 年会在 FreeBSD 上溢出。
         Self::now() + Duration::from_secs(86400 * 365 * 30)
     }
 
-    /// Convert the value into a `std::time::Instant`.
+    /// 将该值转换回 `std::time::Instant`。
     pub fn into_std(self) -> std::time::Instant {
         self.std
     }
 
-    /// Returns the amount of time elapsed from another instant to this one, or
-    /// zero duration if that instant is later than this one.
+    /// 返回从另一个时间点到当前时间点经过的时长。
+    ///
+    /// 如果 `earlier` 晚于当前时间点，则返回零时长。
     pub fn duration_since(&self, earlier: Instant) -> Duration {
         self.std.saturating_duration_since(earlier.std)
     }
 
-    /// Returns the amount of time elapsed from another instant to this one, or
-    /// None if that instant is later than this one.
+    /// 返回从另一个时间点到当前时间点经过的时长。
     ///
-    /// # Examples
+    /// 如果 `earlier` 晚于当前时间点，则返回 `None`。
+    ///
+    /// # 示例
     ///
     /// ```
     /// use tokio::time::{Duration, Instant, sleep};
@@ -94,10 +93,11 @@ impl Instant {
         self.std.checked_duration_since(earlier.std)
     }
 
-    /// Returns the amount of time elapsed from another instant to this one, or
-    /// zero duration if that instant is later than this one.
+    /// 返回从另一个时间点到当前时间点经过的时长。
     ///
-    /// # Examples
+    /// 如果 `earlier` 晚于当前时间点，则返回零时长。
+    ///
+    /// # 示例
     ///
     /// ```
     /// use tokio::time::{Duration, Instant, sleep};
@@ -115,10 +115,11 @@ impl Instant {
         self.std.saturating_duration_since(earlier.std)
     }
 
-    /// Returns the amount of time elapsed since this instant was created,
-    /// or zero duration if this instant is in the future.
+    /// 返回从该时间点到当前时间经过的时长。
     ///
-    /// # Examples
+    /// 如果该时间点位于未来，则返回零时长。
+    ///
+    /// # 示例
     ///
     /// ```
     /// use tokio::time::{Duration, Instant, sleep};
@@ -135,16 +136,16 @@ impl Instant {
         Instant::now().saturating_duration_since(*self)
     }
 
-    /// Returns `Some(t)` where `t` is the time `self + duration` if `t` can be
-    /// represented as `Instant` (which means it's inside the bounds of the
-    /// underlying data structure), `None` otherwise.
+    /// 尝试返回 `self + duration` 对应的时间点。
+    ///
+    /// 如果结果仍能被底层 `Instant` 表示，则返回 `Some(t)`；否则返回 `None`。
     pub fn checked_add(&self, duration: Duration) -> Option<Instant> {
         self.std.checked_add(duration).map(Instant::from_std)
     }
 
-    /// Returns `Some(t)` where `t` is the time `self - duration` if `t` can be
-    /// represented as `Instant` (which means it's inside the bounds of the
-    /// underlying data structure), `None` otherwise.
+    /// 尝试返回 `self - duration` 对应的时间点。
+    ///
+    /// 如果结果仍能被底层 `Instant` 表示，则返回 `Some(t)`；否则返回 `None`。
     pub fn checked_sub(&self, duration: Duration) -> Option<Instant> {
         self.std.checked_sub(duration).map(Instant::from_std)
     }

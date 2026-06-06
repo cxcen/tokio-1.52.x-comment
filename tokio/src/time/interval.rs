@@ -6,22 +6,21 @@ use std::panic::Location;
 use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 
-/// Creates new [`Interval`] that yields with interval of `period`. The first
-/// tick completes immediately. The default [`MissedTickBehavior`] is
-/// [`Burst`](MissedTickBehavior::Burst), but this can be configured
-/// by calling [`set_missed_tick_behavior`](Interval::set_missed_tick_behavior).
+/// 创建一个按 `period` 周期产出 tick 的新 [`Interval`]。
 ///
-/// An interval will tick indefinitely. At any time, the [`Interval`] value can
-/// be dropped. This cancels the interval.
+/// 第一次 tick 会立即完成。默认 [`MissedTickBehavior`] 是
+/// [`Burst`](MissedTickBehavior::Burst)，可以通过
+/// [`set_missed_tick_behavior`](Interval::set_missed_tick_behavior) 修改。
 ///
-/// This function is equivalent to
-/// [`interval_at(Instant::now(), period)`](interval_at).
+/// [`Interval`] 会无限产出 tick。任何时候丢弃 [`Interval`] 值都会取消该 interval。
 ///
-/// # Panics
+/// 该函数等价于 [`interval_at(Instant::now(), period)`](interval_at)。
 ///
-/// This function panics if `period` is zero.
+/// # Panic 条件
 ///
-/// # Examples
+/// 如果 `period` 为零，则 panic。
+///
+/// # 示例
 ///
 /// ```
 /// use tokio::time::{self, Duration};
@@ -30,24 +29,21 @@ use std::task::{ready, Context, Poll};
 /// # async fn main() {
 /// let mut interval = time::interval(Duration::from_millis(10));
 ///
-/// interval.tick().await; // ticks immediately
-/// interval.tick().await; // ticks after 10ms
-/// interval.tick().await; // ticks after 10ms
+/// interval.tick().await; // 立即 tick。
+/// interval.tick().await; // 10ms 后 tick。
+/// interval.tick().await; // 再过 10ms 后 tick。
 ///
-/// // approximately 20ms have elapsed.
+/// // 大约已经过 20ms。
 /// # }
 /// ```
 ///
-/// A simple example using `interval` to execute a task every two seconds.
+/// 使用 `interval` 每两秒执行一次任务：
 ///
-/// The difference between `interval` and [`sleep`] is that an [`Interval`]
-/// measures the time since the last tick, which means that [`.tick().await`]
-/// may wait for a shorter time than the duration specified for the interval
-/// if some time has passed between calls to [`.tick().await`].
+/// `interval` 和 [`sleep`] 的区别在于，[`Interval`] 会按上一次 tick 的计划时间继续计时。
+/// 如果两次 [`.tick().await`] 调用之间已经经过了一段时间，下一次等待可能短于
+/// interval 配置的周期。
 ///
-/// If the tick in the example below was replaced with [`sleep`], the task
-/// would only be executed once every three seconds, and not every two
-/// seconds.
+/// 如果下面示例把 tick 换成 [`sleep`]，任务会变成每三秒执行一次，而不是每两秒执行一次。
 ///
 /// ```
 /// use tokio::time;
@@ -75,19 +71,18 @@ pub fn interval(period: Duration) -> Interval {
     internal_interval_at(Instant::now(), period, trace::caller_location())
 }
 
-/// Creates new [`Interval`] that yields with interval of `period` with the
-/// first tick completing at `start`. The default [`MissedTickBehavior`] is
-/// [`Burst`](MissedTickBehavior::Burst), but this can be configured
-/// by calling [`set_missed_tick_behavior`](Interval::set_missed_tick_behavior).
+/// 创建一个按 `period` 周期产出 tick 的新 [`Interval`]，第一次 tick 在 `start` 完成。
 ///
-/// An interval will tick indefinitely. At any time, the [`Interval`] value can
-/// be dropped. This cancels the interval.
+/// 默认 [`MissedTickBehavior`] 是 [`Burst`](MissedTickBehavior::Burst)，可以通过
+/// [`set_missed_tick_behavior`](Interval::set_missed_tick_behavior) 修改。
 ///
-/// # Panics
+/// [`Interval`] 会无限产出 tick。任何时候丢弃 [`Interval`] 值都会取消该 interval。
 ///
-/// This function panics if `period` is zero.
+/// # Panic 条件
 ///
-/// # Examples
+/// 如果 `period` 为零，则 panic。
+///
+/// # 示例
 ///
 /// ```
 /// use tokio::time::{interval_at, Duration, Instant};
@@ -97,11 +92,11 @@ pub fn interval(period: Duration) -> Interval {
 /// let start = Instant::now() + Duration::from_millis(50);
 /// let mut interval = interval_at(start, Duration::from_millis(10));
 ///
-/// interval.tick().await; // ticks after 50ms
-/// interval.tick().await; // ticks after 10ms
-/// interval.tick().await; // ticks after 10ms
+/// interval.tick().await; // 50ms 后 tick。
+/// interval.tick().await; // 10ms 后 tick。
+/// interval.tick().await; // 再过 10ms 后 tick。
 ///
-/// // approximately 70ms have elapsed.
+/// // 大约已经过 70ms。
 /// # }
 /// ```
 #[track_caller]
@@ -146,10 +141,9 @@ fn internal_interval_at(
     }
 }
 
-/// Defines the behavior of an [`Interval`] when it misses a tick.
+/// 定义 [`Interval`] 错过 tick 时的行为。
 ///
-/// Sometimes, an [`Interval`]'s tick is missed. For example, consider the
-/// following:
+/// 有时 [`Interval`] 可能错过原本应触发的 tick。例如：
 ///
 /// ```
 /// use tokio::time::{self, Duration};
@@ -157,47 +151,38 @@ fn internal_interval_at(
 ///
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() {
-/// // ticks every 2 milliseconds
+/// // 每 2 毫秒 tick 一次。
 /// let mut interval = time::interval(Duration::from_millis(2));
 /// for _ in 0..5 {
 ///     interval.tick().await;
-///     // if this takes more than 2 milliseconds, a tick will be delayed
+///     // 如果这里耗时超过 2 毫秒，就会延迟某个 tick。
 ///     task_that_takes_one_to_three_millis().await;
 /// }
 /// # }
 /// ```
 ///
-/// Generally, a tick is missed if too much time is spent without calling
-/// [`Interval::tick()`].
+/// 一般来说，如果两次调用 [`Interval::tick()`] 之间经过太长时间，就会错过 tick。
 ///
-/// By default, when a tick is missed, [`Interval`] fires ticks as quickly as it
-/// can until it is "caught up" in time to where it should be.
-/// `MissedTickBehavior` can be used to specify a different behavior for
-/// [`Interval`] to exhibit. Each variant represents a different strategy.
+/// 默认情况下，错过 tick 后，[`Interval`] 会尽可能快地产出 tick，直到追上原本的时间进度。
+/// `MissedTickBehavior` 可以为 [`Interval`] 指定不同策略；每个变体代表一种策略。
 ///
-/// Note that because the executor cannot guarantee exact precision with timers,
-/// these strategies will only apply when the delay is greater than 5
-/// milliseconds.
+/// 注意：executor 无法保证 timer 的绝对精度，因此只有延迟超过 `5ms` 时才会应用这些策略。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MissedTickBehavior {
-    /// Ticks as fast as possible until caught up.
+    /// 尽可能快地 tick，直到追上原本进度。
     ///
-    /// When this strategy is used, [`Interval`] schedules ticks "normally" (the
-    /// same as it would have if the ticks hadn't been delayed), which results
-    /// in it firing ticks as fast as possible until it is caught up in time to
-    /// where it should be. Unlike [`Delay`] and [`Skip`], the ticks yielded
-    /// when `Burst` is used (the [`Instant`]s that [`tick`](Interval::tick)
-    /// yields) aren't different than they would have been if a tick had not
-    /// been missed. Like [`Skip`], and unlike [`Delay`], the ticks may be
-    /// shortened.
+    /// 使用该策略时，[`Interval`] 会按“未延迟时本应采用的计划”继续调度 tick。
+    /// 结果是它会尽可能快地产出 tick，直到追上本应到达的时间进度。与 [`Delay`] 和
+    /// [`Skip`] 不同，`Burst` 模式下 [`tick`](Interval::tick) 产出的 [`Instant`] 与
+    /// 未错过 tick 时相同。与 [`Skip`] 一样、与 [`Delay`] 不同，后续 tick 间隔可能被缩短。
     ///
-    /// This looks something like this:
+    /// 时间线大致如下：
     /// ```text
-    /// Expected ticks: |     1     |     2     |     3     |     4     |     5     |     6     |
-    /// Actual ticks:   | work -----|          delay          | work | work | work -| work -----|
+    /// 预期 tick: |     1     |     2     |     3     |     4     |     5     |     6     |
+    /// 实际 tick: | work -----|          delay          | work | work | work -| work -----|
     /// ```
     ///
-    /// In code:
+    /// 代码示例：
     ///
     /// ```
     /// use tokio::time::{interval, Duration};
@@ -207,56 +192,49 @@ pub enum MissedTickBehavior {
     /// # async fn main() {
     /// let mut interval = interval(Duration::from_millis(50));
     ///
-    /// // First tick resolves immediately after creation
+    /// // 创建后的第一个 tick 会立即完成。
     /// interval.tick().await;
     ///
     /// task_that_takes_200_millis().await;
-    /// // The `Interval` has missed a tick
+    /// // `Interval` 已经错过 tick。
     ///
-    /// // Since we have exceeded our timeout, this will resolve immediately
+    /// // 因为已经超过 timeout，这会立即完成。
     /// interval.tick().await;
     ///
-    /// // Since we are more than 100ms after the start of `interval`, this will
-    /// // also resolve immediately.
+    /// // 因为现在已经超过 `interval` 启动后 100ms，这也会立即完成。
     /// interval.tick().await;
     ///
-    /// // Also resolves immediately, because it was supposed to resolve at
-    /// // 150ms after the start of `interval`
+    /// // 也会立即完成，因为它本应在 `interval` 启动后 150ms 完成。
     /// interval.tick().await;
     ///
-    /// // Resolves immediately
+    /// // 立即完成。
     /// interval.tick().await;
     ///
-    /// // Since we have gotten to 200ms after the start of `interval`, this
-    /// // will resolve after 50ms
+    /// // 因为已经追到 `interval` 启动后 200ms，这次会在 50ms 后完成。
     /// interval.tick().await;
     /// # }
     /// ```
     ///
-    /// This is the default behavior when [`Interval`] is created with
-    /// [`interval`] and [`interval_at`].
+    /// 这是通过 [`interval`] 和 [`interval_at`] 创建 [`Interval`] 时的默认行为。
     ///
     /// [`Delay`]: MissedTickBehavior::Delay
     /// [`Skip`]: MissedTickBehavior::Skip
     Burst,
 
-    /// Tick at multiples of `period` from when [`tick`] was called, rather than
-    /// from `start`.
+    /// 从调用 [`tick`] 的时间开始，按 `period` 的倍数继续 tick，而不是从 `start` 起算。
     ///
-    /// When this strategy is used and [`Interval`] has missed a tick, instead
-    /// of scheduling ticks to fire at multiples of `period` from `start` (the
-    /// time when the first tick was fired), it schedules all future ticks to
-    /// happen at a regular `period` from the point when [`tick`] was called.
-    /// Unlike [`Burst`] and [`Skip`], ticks are not shortened, and they aren't
-    /// guaranteed to happen at a multiple of `period` from `start` any longer.
+    /// 使用该策略且 [`Interval`] 已经错过 tick 时，后续 tick 不再按 `start`
+    /// 之后的 `period` 倍数触发，而是从当前 [`tick`] 调用点开始按固定 `period`
+    /// 继续调度。与 [`Burst`] 和 [`Skip`] 不同，tick 间隔不会被缩短，并且后续 tick
+    /// 不再保证落在相对 `start` 的 `period` 倍数上。
     ///
-    /// This looks something like this:
+    /// 时间线大致如下：
     /// ```text
-    /// Expected ticks: |     1     |     2     |     3     |     4     |     5     |     6     |
-    /// Actual ticks:   | work -----|          delay          | work -----| work -----| work -----|
+    /// 预期 tick: |     1     |     2     |     3     |     4     |     5     |     6     |
+    /// 实际 tick: | work -----|          delay          | work -----| work -----| work -----|
     /// ```
     ///
-    /// In code:
+    /// 代码示例：
     ///
     /// ```
     /// use tokio::time::{interval, Duration, MissedTickBehavior};
@@ -268,17 +246,14 @@ pub enum MissedTickBehavior {
     /// interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
     ///
     /// task_that_takes_more_than_50_millis().await;
-    /// // The `Interval` has missed a tick
+    /// // `Interval` 已经错过 tick。
     ///
-    /// // Since we have exceeded our timeout, this will resolve immediately
+    /// // 因为已经超过 timeout，这会立即完成。
     /// interval.tick().await;
     ///
-    /// // But this one, rather than also resolving immediately, as might happen
-    /// // with the `Burst` or `Skip` behaviors, will not resolve until
-    /// // 50ms after the call to `tick` up above. That is, in `tick`, when we
-    /// // recognize that we missed a tick, we schedule the next tick to happen
-    /// // 50ms (or whatever the `period` is) from right then, not from when
-    /// // were *supposed* to tick
+    /// // 但这一次不会像 `Burst` 或 `Skip` 那样也立即完成，而是会在上一次
+    /// // `tick` 调用后的 50ms 后完成。也就是说，`tick` 发现错过 tick 后，
+    /// // 会从“发现错过”的那一刻开始重新排定下一个 `period`。
     /// interval.tick().await;
     /// # }
     /// ```
@@ -288,26 +263,21 @@ pub enum MissedTickBehavior {
     /// [`tick`]: Interval::tick
     Delay,
 
-    /// Skips missed ticks and tick on the next multiple of `period` from
-    /// `start`.
+    /// 跳过错过的 tick，并在相对 `start` 的下一个 `period` 倍数处继续 tick。
     ///
-    /// When this strategy is used, [`Interval`] schedules the next tick to fire
-    /// at the next-closest tick that is a multiple of `period` away from
-    /// `start` (the point where [`Interval`] first ticked). Like [`Burst`], all
-    /// ticks remain multiples of `period` away from `start`, but unlike
-    /// [`Burst`], the ticks may not be *one* multiple of `period` away from the
-    /// last tick. Like [`Delay`], the ticks are no longer the same as they
-    /// would have been if ticks had not been missed, but unlike [`Delay`], and
-    /// like [`Burst`], the ticks may be shortened to be less than one `period`
-    /// away from each other.
+    /// 使用该策略时，[`Interval`] 会把下一次 tick 排到相对 `start` 的最近下一个
+    /// `period` 倍数上。与 [`Burst`] 一样，所有 tick 都保持在相对 `start` 的
+    /// `period` 倍数上；但与 [`Burst`] 不同，相邻两次 tick 不一定只差一个 `period`。
+    /// 与 [`Delay`] 一样，错过后的 tick 不再等同于未错过 tick 时的序列；但与
+    /// [`Delay`] 不同、与 [`Burst`] 一样，tick 间隔可能被缩短到小于一个 `period`。
     ///
-    /// This looks something like this:
+    /// 时间线大致如下：
     /// ```text
-    /// Expected ticks: |     1     |     2     |     3     |     4     |     5     |     6     |
-    /// Actual ticks:   | work -----|          delay          | work ---| work -----| work -----|
+    /// 预期 tick: |     1     |     2     |     3     |     4     |     5     |     6     |
+    /// 实际 tick: | work -----|          delay          | work ---| work -----| work -----|
     /// ```
     ///
-    /// In code:
+    /// 代码示例：
     ///
     /// ```
     /// use tokio::time::{interval, Duration, MissedTickBehavior};
@@ -319,14 +289,13 @@ pub enum MissedTickBehavior {
     /// interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     ///
     /// task_that_takes_75_millis().await;
-    /// // The `Interval` has missed a tick
+    /// // `Interval` 已经错过 tick。
     ///
-    /// // Since we have exceeded our timeout, this will resolve immediately
+    /// // 因为已经超过 timeout，这会立即完成。
     /// interval.tick().await;
     ///
-    /// // This one will resolve after 25ms, 100ms after the start of
-    /// // `interval`, which is the closest multiple of `period` from the start
-    /// // of `interval` after the call to `tick` up above.
+    /// // 这一次会在 25ms 后完成，也就是 `interval` 启动后 100ms。
+    /// // 这是上一次 `tick` 调用之后，距离 `interval` 起点最近的 `period` 倍数。
     /// interval.tick().await;
     /// # }
     /// ```
@@ -337,7 +306,7 @@ pub enum MissedTickBehavior {
 }
 
 impl MissedTickBehavior {
-    /// If a tick is missed, this method is called to determine when the next tick should happen.
+    /// 错过 tick 时，计算下一次 tick 应该发生的时间点。
     fn next_timeout(&self, timeout: Instant, now: Instant, period: Duration) -> Instant {
         match self {
             Self::Burst => timeout + period,
@@ -347,13 +316,10 @@ impl MissedTickBehavior {
                     - Duration::from_nanos(
                         ((now - timeout).as_nanos() % period.as_nanos())
                             .try_into()
-                            // This operation is practically guaranteed not to
-                            // fail, as in order for it to fail, `period` would
-                            // have to be longer than `now - timeout`, and both
-                            // would have to be longer than 584 years.
+                            // 这个转换在实践中几乎不会失败。要失败，`period` 必须比
+                            // `now - timeout` 更长，并且二者都必须长于 584 年。
                             //
-                            // If it did fail, there's not a good way to pass
-                            // the error along to the user, so we just panic.
+                            // 如果真的失败，也没有合适方式把错误传给用户，因此直接 panic。
                             .expect(
                                 "too much time has elapsed since the interval was supposed to tick",
                             ),
@@ -364,13 +330,11 @@ impl MissedTickBehavior {
 }
 
 impl Default for MissedTickBehavior {
-    /// Returns [`MissedTickBehavior::Burst`].
+    /// 返回 [`MissedTickBehavior::Burst`]。
     ///
-    /// For most usecases, the [`Burst`] strategy is what is desired.
-    /// Additionally, to preserve backwards compatibility, the [`Burst`]
-    /// strategy must be the default. For these reasons,
-    /// [`MissedTickBehavior::Burst`] is the default for [`MissedTickBehavior`].
-    /// See [`Burst`] for more details.
+    /// 多数使用场景更符合 [`Burst`] 策略。为了保持向后兼容，默认策略也必须是
+    /// [`Burst`]。因此 [`MissedTickBehavior`] 默认使用 [`MissedTickBehavior::Burst`]。
+    /// 更多细节见 [`Burst`]。
     ///
     /// [`Burst`]: MissedTickBehavior::Burst
     fn default() -> Self {
@@ -378,25 +342,24 @@ impl Default for MissedTickBehavior {
     }
 }
 
-/// Interval returned by [`interval`] and [`interval_at`].
+/// [`interval`] 和 [`interval_at`] 返回的 interval 类型。
 ///
-/// This type allows you to wait on a sequence of instants with a certain
-/// duration between each instant. Unlike calling [`sleep`] in a loop, this lets
-/// you count the time spent between the calls to [`sleep`] as well.
+/// 该类型允许调用方等待一系列按固定时长间隔排列的时间点。与在循环中调用 [`sleep`]
+/// 不同，`Interval` 会把两次等待之间执行其它工作的耗时也计入周期。
 ///
-/// An `Interval` can be turned into a `Stream` with [`IntervalStream`].
+/// 可以通过 [`IntervalStream`] 将 `Interval` 转换为 `Stream`。
 ///
 /// [`IntervalStream`]: https://docs.rs/tokio-stream/latest/tokio_stream/wrappers/struct.IntervalStream.html
 /// [`sleep`]: crate::time::sleep()
 #[derive(Debug)]
 pub struct Interval {
-    /// Future that completes the next time the `Interval` yields a value.
+    /// 下一次 `Interval` 产出 tick 时完成的 future。
     delay: Pin<Box<Sleep>>,
 
-    /// The duration between values yielded by `Interval`.
+    /// `Interval` 两次产出之间的目标周期。
     period: Duration,
 
-    /// The strategy `Interval` should use when a tick is missed.
+    /// 错过 tick 时采用的补偿策略。
     missed_tick_behavior: MissedTickBehavior,
 
     #[cfg(all(tokio_unstable, feature = "tracing"))]
@@ -404,14 +367,14 @@ pub struct Interval {
 }
 
 impl Interval {
-    /// Completes when the next instant in the interval has been reached.
+    /// 在 interval 的下一个时间点到达时完成。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancellation safe. If `tick` is used as the branch in a `tokio::select!` and
-    /// another branch completes first, then no tick has been consumed.
+    /// 该方法是取消安全的。如果 `tick` 作为 `tokio::select!` 的某个分支参与竞争，而其它
+    /// 分支先完成，则不会消费这一次 tick。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::time;
@@ -423,11 +386,11 @@ impl Interval {
     /// let mut interval = time::interval(Duration::from_millis(10));
     ///
     /// interval.tick().await;
-    /// // approximately 0ms have elapsed. The first tick completes immediately.
+    /// // 大约经过 0ms。第一次 tick 立即完成。
     /// interval.tick().await;
     /// interval.tick().await;
     ///
-    /// // approximately 20ms have elapsed.
+    /// // 大约已经过 20ms。
     /// # }
     /// ```
     pub async fn tick(&mut self) -> Instant {
@@ -447,34 +410,30 @@ impl Interval {
         instant.await
     }
 
-    /// Polls for the next instant in the interval to be reached.
+    /// 轮询 interval 的下一个时间点是否已经到达。
     ///
-    /// This method can return the following values:
+    /// # 返回值
     ///
-    ///  * `Poll::Pending` if the next instant has not yet been reached.
-    ///  * `Poll::Ready(instant)` if the next instant has been reached.
+    /// - 如果下一个时间点尚未到达，返回 `Poll::Pending`。
+    /// - 如果下一个时间点已经到达，返回 `Poll::Ready(instant)`。
     ///
-    /// When this method returns `Poll::Pending`, the current task is scheduled
-    /// to receive a wakeup when the instant has elapsed. Note that on multiple
-    /// calls to `poll_tick`, only the [`Waker`](std::task::Waker) from the
-    /// [`Context`] passed to the most recent call is scheduled to receive a
-    /// wakeup.
+    /// 返回 `Poll::Pending` 时，当前任务会被安排在该时间点到达后唤醒。注意，多次调用
+    /// `poll_tick` 时，只有最近一次调用传入的 [`Context`] 里的
+    /// [`Waker`](std::task::Waker) 会被保存用于唤醒。
     pub fn poll_tick(&mut self, cx: &mut Context<'_>) -> Poll<Instant> {
-        // Wait for the delay to be done
+        // 先等待内部 `Sleep` 完成。
         ready!(Pin::new(&mut self.delay).poll(cx));
 
-        // Get the time when we were scheduled to tick
+        // 取出本次原计划 tick 的时间点。
         let timeout = self.delay.deadline();
 
         let now = Instant::now();
 
-        // If a tick was not missed, and thus we are being called before the
-        // next tick is due, just schedule the next tick normally, one `period`
-        // after `timeout`
+        // 如果没有错过 tick，也就是当前调用仍早于下一次 tick 的计划时间，
+        // 那就按 `timeout + period` 正常排定下一个 tick。
         //
-        // However, if a tick took excessively long and we are now behind,
-        // schedule the next tick according to how the user specified with
-        // `MissedTickBehavior`
+        // 如果某次 tick 之间耗时过长，当前时间已经落后于计划，则按用户配置的
+        // `MissedTickBehavior` 计算下一次 tick。
         let next = if now > timeout + Duration::from_millis(5) {
             self.missed_tick_behavior
                 .next_timeout(timeout, now, self.period)
@@ -484,22 +443,21 @@ impl Interval {
                 .unwrap_or_else(Instant::far_future)
         };
 
-        // When we arrive here, the internal delay returned `Poll::Ready`.
-        // Reset the delay but do not register it. It should be registered with
-        // the next call to [`poll_tick`].
+        // 走到这里说明内部 delay 已经返回 `Poll::Ready`。
+        // 重置 delay，但暂不重新注册；下一次 `poll_tick` 调用会负责注册。
         self.delay.as_mut().reset_without_reregister(next);
 
-        // Return the time when we were scheduled to tick
+        // 返回本次原计划 tick 的时间点。
         Poll::Ready(timeout)
     }
 
-    /// Resets the interval to complete one period after the current time.
+    /// 将 interval 重置为在当前时间一个周期后完成下一次 tick。
     ///
-    /// This method ignores [`MissedTickBehavior`] strategy.
+    /// 该方法会忽略 [`MissedTickBehavior`] 策略。
     ///
-    /// This is equivalent to calling `reset_at(Instant::now() + period)`.
+    /// 这等价于调用 `reset_at(Instant::now() + period)`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::time;
@@ -518,20 +476,20 @@ impl Interval {
     /// interval.tick().await;
     /// interval.tick().await;
     ///
-    /// // approximately 250ms have elapsed.
+    /// // 大约已经过 250ms。
     /// # }
     /// ```
     pub fn reset(&mut self) {
         self.delay.as_mut().reset(Instant::now() + self.period);
     }
 
-    /// Resets the interval immediately.
+    /// 将 interval 重置为立即完成下一次 tick。
     ///
-    /// This method ignores [`MissedTickBehavior`] strategy.
+    /// 该方法会忽略 [`MissedTickBehavior`] 策略。
     ///
-    /// This is equivalent to calling `reset_at(Instant::now())`.
+    /// 这等价于调用 `reset_at(Instant::now())`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::time;
@@ -550,20 +508,20 @@ impl Interval {
     /// interval.tick().await;
     /// interval.tick().await;
     ///
-    /// // approximately 150ms have elapsed.
+    /// // 大约已经过 150ms。
     /// # }
     /// ```
     pub fn reset_immediately(&mut self) {
         self.delay.as_mut().reset(Instant::now());
     }
 
-    /// Resets the interval after the specified [`std::time::Duration`].
+    /// 将 interval 重置为在指定 [`std::time::Duration`] 后完成下一次 tick。
     ///
-    /// This method ignores [`MissedTickBehavior`] strategy.
+    /// 该方法会忽略 [`MissedTickBehavior`] 策略。
     ///
-    /// This is equivalent to calling `reset_at(Instant::now() + after)`.
+    /// 这等价于调用 `reset_at(Instant::now() + after)`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::time;
@@ -583,23 +541,20 @@ impl Interval {
     /// interval.tick().await;
     /// interval.tick().await;
     ///
-    /// // approximately 170ms have elapsed.
+    /// // 大约已经过 170ms。
     /// # }
     /// ```
     pub fn reset_after(&mut self, after: Duration) {
         self.delay.as_mut().reset(Instant::now() + after);
     }
 
-    /// Resets the interval to a [`crate::time::Instant`] deadline.
+    /// 将 interval 重置为在指定 [`crate::time::Instant`] deadline 完成下一次 tick。
     ///
-    /// Sets the next tick to expire at the given instant. If the instant is in
-    /// the past, then the [`MissedTickBehavior`] strategy will be used to
-    /// catch up. If the instant is in the future, then the next tick will
-    /// complete at the given instant, even if that means that it will sleep for
-    /// longer than the duration of this [`Interval`]. If the [`Interval`] had
-    /// any missed ticks before calling this method, then those are discarded.
+    /// 如果该时间点在过去，会使用 [`MissedTickBehavior`] 策略追赶。如果该时间点在未来，
+    /// 下一次 tick 会在给定时间点完成，即使这意味着等待时间长于当前 [`Interval`] 的周期。
+    /// 调用本方法前已经错过的 tick 会被丢弃。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::time::{self, Instant};
@@ -619,24 +574,24 @@ impl Interval {
     /// interval.tick().await;
     /// interval.tick().await;
     ///
-    /// // approximately 180ms have elapsed.
+    /// // 大约已经过 180ms。
     /// # }
     /// ```
     pub fn reset_at(&mut self, deadline: Instant) {
         self.delay.as_mut().reset(deadline);
     }
 
-    /// Returns the [`MissedTickBehavior`] strategy currently being used.
+    /// 返回当前使用的 [`MissedTickBehavior`] 策略。
     pub fn missed_tick_behavior(&self) -> MissedTickBehavior {
         self.missed_tick_behavior
     }
 
-    /// Sets the [`MissedTickBehavior`] strategy that should be used.
+    /// 设置要使用的 [`MissedTickBehavior`] 策略。
     pub fn set_missed_tick_behavior(&mut self, behavior: MissedTickBehavior) {
         self.missed_tick_behavior = behavior;
     }
 
-    /// Returns the period of the interval.
+    /// 返回 interval 的周期。
     pub fn period(&self) -> Duration {
         self.period
     }

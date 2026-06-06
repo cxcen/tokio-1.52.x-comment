@@ -1,8 +1,7 @@
-//! Utility for helping miri understand our exposed pointers.
+//! 帮助 miri 理解 Tokio 暴露指针的工具。
 //!
-//! During normal execution, this module is equivalent to pointer casts. However, when running
-//! under miri, pointer casts are replaced with lookups in a hash map. This makes Tokio compatible
-//! with strict provenance when running under miri (which comes with a performance cost).
+//! 正常执行时，本模块等价于普通指针 cast。运行在 miri 下时，指针 cast 会替换为
+//! hash map 查找，让 Tokio 在 miri 的 strict provenance 模式下仍然兼容，代价是额外性能开销。
 
 use std::marker::PhantomData;
 #[cfg(miri)]
@@ -14,7 +13,7 @@ pub(crate) struct PtrExposeDomain<T> {
     _phantom: PhantomData<T>,
 }
 
-// SAFETY: Actually using the pointers is unsafe, so it's sound to transfer them across threads.
+// SAFETY: 真正使用这些指针仍然是 unsafe，因此仅在线程之间传递它们本身是 sound 的。
 unsafe impl<T> Sync for PtrExposeDomain<T> {}
 
 impl<T> PtrExposeDomain<T> {
@@ -42,14 +41,13 @@ impl<T> PtrExposeDomain<T> {
     }
 
     #[inline]
-    #[allow(clippy::wrong_self_convention)] // mirrors std name
+    #[allow(clippy::wrong_self_convention)] // 与标准库命名保持一致。
     pub(crate) fn from_exposed_addr(&self, addr: usize) -> *const T {
         #[cfg(miri)]
         {
             let maybe_ptr = self.map.lock().get(&addr).copied();
 
-            // SAFETY: Intentionally trigger a miri failure if the provenance we want is not
-            // exposed.
+            // SAFETY: 如果期望的 provenance 没有暴露出来，这里有意触发 miri 失败。
             unsafe { maybe_ptr.unwrap_unchecked() }
         }
 
@@ -66,8 +64,7 @@ impl<T> PtrExposeDomain<T> {
             let addr: usize = _ptr.addr();
             let maybe_ptr = self.map.lock().remove(&addr);
 
-            // SAFETY: Intentionally trigger a miri failure if the provenance we want is not
-            // exposed.
+            // SAFETY: 如果期望的 provenance 没有暴露出来，这里有意触发 miri 失败。
             unsafe { maybe_ptr.unwrap_unchecked() };
         }
     }

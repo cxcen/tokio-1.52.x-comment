@@ -1,25 +1,20 @@
-//! Time error types.
+//! 时间驱动相关错误类型。
 
 use std::error;
 use std::fmt;
 
-/// Errors encountered by the timer implementation.
+/// 时间驱动实现可能遇到的错误。
 ///
-/// Currently, there are two different errors that can occur:
+/// # 错误种类
 ///
-/// * `shutdown` occurs when a timer operation is attempted, but the timer
-///   instance has been dropped. In this case, the operation will never be able
-///   to complete and the `shutdown` error is returned. This is a permanent
-///   error, i.e., once this error is observed, timer operations will never
-///   succeed in the future.
+/// - `shutdown`：尝试执行 timer 操作时，对应的时间驱动实例已经被丢弃。此时该操作
+///   永远无法完成，会返回 `shutdown` 错误。这是永久性错误；一旦观察到它，后续 timer
+///   操作也不会再成功。
 ///
-/// * `at_capacity` occurs when a timer operation is attempted, but the timer
-///   instance is currently handling its maximum number of outstanding sleep instances.
-///   In this case, the operation is not able to be performed at the current
-///   moment, and `at_capacity` is returned. This is a transient error, i.e., at
-///   some point in the future, if the operation is attempted again, it might
-///   succeed. Callers that observe this error should attempt to [shed load]. One
-///   way to do this would be dropping the future that issued the timer operation.
+/// - `at_capacity`：尝试执行 timer 操作时，时间驱动已经持有最大数量的未完成
+///   sleep 实例。此时当前操作无法立刻执行，会返回 `at_capacity`。这是临时性错误；
+///   之后再次尝试可能成功。观察到该错误的调用方应尝试[负载削减][shed load]，
+///   例如丢弃发起 timer 操作的 future。
 ///
 /// [shed load]: https://en.wikipedia.org/wiki/Load_Shedding
 #[derive(Debug, Copy, Clone)]
@@ -39,10 +34,9 @@ impl From<Kind> for Error {
     }
 }
 
-/// Errors returned by `Timeout`.
+/// [`Timeout`](crate::time::Timeout) 返回的错误。
 ///
-/// This error is returned when a timeout expires before the function was able
-/// to finish.
+/// 当 timeout 的 deadline 先于内部 future 完成而到达时，会返回该错误。
 #[derive(Debug, PartialEq, Eq)]
 pub struct Elapsed(());
 
@@ -51,35 +45,35 @@ pub(crate) enum InsertError {
     Elapsed,
 }
 
-// ===== impl Error =====
+// ## `Error` 实现
 
 impl Error {
-    /// Creates an error representing a shutdown timer.
+    /// 创建一个表示 timer 已关闭的错误。
     pub fn shutdown() -> Error {
         Error(Kind::Shutdown)
     }
 
-    /// Returns `true` if the error was caused by the timer being shutdown.
+    /// 如果错误由 timer 已关闭导致，则返回 `true`。
     pub fn is_shutdown(&self) -> bool {
         matches!(self.0, Kind::Shutdown)
     }
 
-    /// Creates an error representing a timer at capacity.
+    /// 创建一个表示 timer 容量已满的错误。
     pub fn at_capacity() -> Error {
         Error(Kind::AtCapacity)
     }
 
-    /// Returns `true` if the error was caused by the timer being at capacity.
+    /// 如果错误由 timer 容量已满导致，则返回 `true`。
     pub fn is_at_capacity(&self) -> bool {
         matches!(self.0, Kind::AtCapacity)
     }
 
-    /// Creates an error representing a misconfigured timer.
+    /// 创建一个表示 timer 配置无效的错误。
     pub fn invalid() -> Error {
         Error(Kind::Invalid)
     }
 
-    /// Returns `true` if the error was caused by the timer being misconfigured.
+    /// 如果错误由 timer 配置无效导致，则返回 `true`。
     pub fn is_invalid(&self) -> bool {
         matches!(self.0, Kind::Invalid)
     }
@@ -100,7 +94,7 @@ impl fmt::Display for Error {
     }
 }
 
-// ===== impl Elapsed =====
+// ## `Elapsed` 实现
 
 impl Elapsed {
     pub(crate) fn new() -> Self {

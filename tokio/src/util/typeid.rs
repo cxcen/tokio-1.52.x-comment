@@ -4,19 +4,19 @@ use std::{
     mem::{self, ManuallyDrop},
 };
 
-// SAFETY: this function does not compare lifetimes. Values returned as `Ok`
-// may have their lifetimes extended.
+// SAFETY: 该函数不会比较生命周期。以 `Ok` 返回的值可能会延长其生命周期。
 pub(super) unsafe fn try_transmute<Src, Target: 'static>(x: Src) -> Result<Target, Src> {
     if nonstatic_typeid::<Src>() == TypeId::of::<Target>() {
         let x = ManuallyDrop::new(x);
-        // SAFETY: we have checked that the types are the same.
+        // SAFETY: 已经检查过类型相同。
         Ok(unsafe { mem::transmute_copy::<Src, Target>(&x) })
     } else {
         Err(x)
     }
 }
 
-// https://github.com/dtolnay/typeid/blob/b06a3c08a0eaccc7df6091ade1ae4e3fb53609d5/src/lib.rs#L197-L222
+// 算法来源：
+// <https://github.com/dtolnay/typeid/blob/b06a3c08a0eaccc7df6091ade1ae4e3fb53609d5/src/lib.rs#L197-L222>
 #[inline(always)]
 fn nonstatic_typeid<T>() -> TypeId
 where

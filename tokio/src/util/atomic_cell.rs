@@ -45,7 +45,7 @@ fn from_raw<T>(val: *mut T) -> Option<Box<T>> {
 
 impl<T> Drop for AtomicCell<T> {
     fn drop(&mut self) {
-        // Free any data still held by the cell
+        // 释放 cell 中仍然持有的数据。
         let _ = self.take();
     }
 }

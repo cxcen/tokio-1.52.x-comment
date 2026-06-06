@@ -4,11 +4,11 @@ use std::task::Waker;
 
 const NUM_WAKERS: usize = 32;
 
-/// A list of wakers to be woken.
+/// 等待被唤醒的 waker 列表。
 ///
-/// # Invariants
+/// # 不变量
 ///
-/// The first `curr` elements of `inner` are initialized.
+/// `inner` 的前 `curr` 个元素已经初始化。
 pub(crate) struct WakeList {
     inner: [MaybeUninit<Waker>; NUM_WAKERS],
     curr: usize,
@@ -44,10 +44,10 @@ impl WakeList {
 
         impl Drop for DropGuard {
             fn drop(&mut self) {
-                // SAFETY: Both pointers are part of the same object, with `start <= end`.
+                // SAFETY: 两个指针属于同一个对象，且满足 `start <= end`。
                 let len = unsafe { self.end.offset_from(self.start) } as usize;
                 let slice = ptr::slice_from_raw_parts_mut(self.start, len);
-                // SAFETY: All elements in `start..len` are initialized, so we can drop them.
+                // SAFETY: `start..len` 中的所有元素均已初始化，因此可以 drop。
                 unsafe { ptr::drop_in_place(slice) };
             }
         }
@@ -56,18 +56,18 @@ impl WakeList {
 
         let mut guard = {
             let start = self.inner.as_mut_ptr().cast::<Waker>();
-            // SAFETY: The resulting pointer is in bounds or one after the length of the same object.
+            // SAFETY: 结果指针位于同一对象范围内，或正好位于对象末尾后一位。
             let end = unsafe { start.add(self.curr) };
-            // Transfer ownership of the wakers in `inner` to `DropGuard`.
+            // 将 `inner` 中 waker 的所有权转交给 `DropGuard`。
             self.curr = 0;
             DropGuard { start, end }
         };
         while !ptr::eq(guard.start, guard.end) {
-            // SAFETY: `start` is always initialized if `start != end`.
+            // SAFETY: 当 `start != end` 时，`start` 一定指向已初始化元素。
             let waker = unsafe { ptr::read(guard.start) };
-            // SAFETY: The resulting pointer is in bounds or one after the length of the same object.
+            // SAFETY: 结果指针位于同一对象范围内，或正好位于对象末尾后一位。
             guard.start = unsafe { guard.start.add(1) };
-            // If this panics, then `guard` will clean up the remaining wakers.
+            // 如果这里 panic，`guard` 会清理剩余 waker。
             waker.wake();
         }
     }
@@ -77,7 +77,7 @@ impl Drop for WakeList {
     fn drop(&mut self) {
         let slice =
             ptr::slice_from_raw_parts_mut(self.inner.as_mut_ptr().cast::<Waker>(), self.curr);
-        // SAFETY: The first `curr` elements are initialized, so we can drop them.
+        // SAFETY: 前 `curr` 个元素已初始化，因此可以 drop。
         unsafe { ptr::drop_in_place(slice) };
     }
 }

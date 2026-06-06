@@ -1,10 +1,9 @@
 #![cfg_attr(not(feature = "rt"), allow(dead_code))]
 
-//! Source of time abstraction.
+//! 时间源抽象。
 //!
-//! By default, `std::time::Instant::now()` is used. However, when the
-//! `test-util` feature flag is enabled, the values returned for `now()` are
-//! configurable.
+//! 默认情况下，Tokio 使用 `std::time::Instant::now()`。启用 `test-util` feature 后，
+//! `now()` 返回的值可以由测试控制。
 
 cfg_not_test_util! {
     use crate::time::{Instant};
@@ -61,50 +60,50 @@ cfg_test_util! {
         }
     }
 
-    /// A handle to a source of time.
+    /// 时间源句柄。
     #[derive(Debug)]
     pub(crate) struct Clock {
         inner: Mutex<Inner>,
     }
 
-    // Used to track if the clock was ever paused. This is an optimization to
-    // avoid touching the mutex if `test-util` was accidentally enabled in
-    // release mode.
+    // 记录时钟是否曾经被暂停过。
     //
-    // A static is used so we can avoid accessing the thread-local as well. The
-    // `std` AtomicBool is used directly because loom does not support static
-    // atomics.
+    // 这是热路径优化：如果发布构建意外启用了 `test-util`，未暂停时间时仍可避免触碰 mutex。
+    // 使用静态变量还能避免访问线程局部存储；这里直接使用 `std` 的 `AtomicBool`，
+    // 因为 loom 不支持 static atomics。
     static DID_PAUSE_CLOCK: StdAtomicBool = StdAtomicBool::new(false);
 
     #[derive(Debug)]
     struct Inner {
-        /// True if the ability to pause time is enabled.
+        /// 是否允许暂停时间。
         enable_pausing: bool,
 
-        /// Instant to use as the clock's base instant.
+        /// 当前 Tokio 时钟使用的基准时间点。
         base: std::time::Instant,
 
-        /// Instant at which the clock was last unfrozen.
+        /// 时钟上一次恢复为非冻结状态时的真实系统时间点。
         unfrozen: Option<std::time::Instant>,
 
-        /// Number of `inhibit_auto_advance` calls still in effect.
+        /// 仍在生效的 `inhibit_auto_advance` 调用数量。
         auto_advance_inhibit_count: usize,
     }
 
-    /// Pauses time.
+    /// 暂停时间。
     ///
-    /// The current value of `Instant::now()` is saved and all subsequent calls
-    /// to `Instant::now()` will return the saved value. The saved value can be
-    /// changed by [`advance`] or by the time auto-advancing once the runtime
-    /// has no work to do. This only affects the `Instant` type in Tokio, and
-    /// the `Instant` in std continues to work as normal.
+    /// 当前 [`Instant::now()`](crate::time::Instant::now) 的值会被保存；之后所有
+    /// `Instant::now()` 调用都返回这个保存值。保存值可以通过 [`advance`] 显式推进，
+    /// 也可以在 runtime 没有其它工作时由自动推进机制推进。
     ///
-    /// Pausing time requires the `current_thread` Tokio runtime. This is the
-    /// default runtime used by `#[tokio::test]`. The runtime can be initialized
-    /// with time in a paused state using the `Builder::start_paused` method.
+    /// 这只影响 Tokio 的 [`Instant`](crate::time::Instant)，标准库的
+    /// `std::time::Instant` 仍按系统时间工作。
     ///
-    /// For cases where time is immediately paused, it is better to pause
-    /// the time using the `main` or `test` macro:
+    /// # Runtime 要求
+    ///
+    /// 暂停时间要求使用 `current_thread` Tokio runtime。这也是 `#[tokio::test]` 默认使用的
+    /// runtime。也可以通过 `Builder::start_paused` 让 runtime 初始化时就进入暂停状态。
+    ///
+    /// 如果程序一开始就需要暂停时间，更推荐在 `main` 或 `test` 宏上配置：
+    ///
     /// ```
     /// #[tokio::main(flavor = "current_thread", start_paused = true)]
     /// async fn main() {
@@ -112,27 +111,25 @@ cfg_test_util! {
     /// }
     /// ```
     ///
-    /// # Panics
+    /// # Panic 条件
     ///
-    /// Panics if time is already frozen or if called from outside of a
-    /// `current_thread` Tokio runtime.
+    /// 在以下情况下会 panic：
     ///
-    /// # Auto-advance
+    /// - 时间已经被冻结。
+    /// - 调用位置不在 `current_thread` Tokio runtime 内。
     ///
-    /// If time is paused and the runtime has no work to do, the clock is
-    /// auto-advanced to the next pending timer. This means that [`Sleep`] or
-    /// other timer-backed primitives can cause the runtime to advance the
-    /// current time when awaited.
+    /// # 自动推进
     ///
-    /// # Preventing auto-advance
+    /// 如果时间已暂停，且 runtime 没有其它可执行工作，时钟会自动推进到下一个待触发 timer。
+    /// 这意味着 await [`Sleep`] 或其它基于 timer 的原语时，runtime 可能推进当前时间。
     ///
-    /// In some testing scenarios, you may want to keep the clock paused without
-    /// auto-advancing, even while waiting for I/O or other asynchronous operations.
-    /// This can be achieved by using [`spawn_blocking`] to wrap your I/O operations.
+    /// # 阻止自动推进
     ///
-    /// When a blocking task is running, the clock's auto-advance is temporarily
-    /// inhibited. This allows you to wait for I/O to complete while keeping the
-    /// paused clock stationary:
+    /// 某些测试需要在等待 I/O 或其它异步操作时保持时钟暂停，并阻止自动推进。可以使用
+    /// [`spawn_blocking`] 包装 I/O 操作来实现这一点。
+    ///
+    /// 当 blocking 任务正在运行时，时钟自动推进会被临时抑制。这允许测试等待 I/O 完成，
+    /// 同时保持暂停时钟不动：
     ///
     /// ```ignore
     /// use tokio::time::{Duration, Instant};
@@ -142,14 +139,14 @@ cfg_test_util! {
     /// async fn test_with_io() {
     ///     let start = Instant::now();
     ///
-    ///     // The clock will NOT auto-advance while this blocking task runs
+    ///     // 这个 blocking 任务运行期间，时钟不会自动推进。
     ///     let result = task::spawn_blocking(|| {
-    ///         // Perform I/O operations here
+    ///         // 在这里执行 I/O 操作。
     ///         std::thread::sleep(std::time::Duration::from_millis(10));
     ///         42
     ///     }).await.unwrap();
     ///
-    ///     // Time has not advanced
+    ///     // 时间没有被推进。
     ///     assert_eq!(start.elapsed(), Duration::ZERO);
     /// }
     /// ```
@@ -167,15 +164,17 @@ cfg_test_util! {
         });
     }
 
-    /// Resumes time.
+    /// 恢复时间。
     ///
-    /// Clears the saved `Instant::now()` value. Subsequent calls to
-    /// `Instant::now()` will return the value returned by the system call.
+    /// 清除保存的 `Instant::now()` 值。之后的 [`Instant::now()`](crate::time::Instant::now)
+    /// 调用会重新跟随系统时间。
     ///
-    /// # Panics
+    /// # Panic 条件
     ///
-    /// Panics if time is not frozen or if called from outside of the Tokio
-    /// runtime.
+    /// 在以下情况下会 panic：
+    ///
+    /// - 时间当前没有被冻结。
+    /// - 调用位置不在 Tokio runtime 内。
     #[track_caller]
     pub fn resume() {
         with_clock(|maybe_clock| {
@@ -195,76 +194,58 @@ cfg_test_util! {
         });
     }
 
-    /// Advances time.
+    /// 推进暂停的时间。
     ///
-    /// Increments the saved `Instant::now()` value by `duration`. Subsequent
-    /// calls to `Instant::now()` will return the result of the increment.
+    /// 将保存的 `Instant::now()` 值向前推进 `duration`。之后的
+    /// [`Instant::now()`](crate::time::Instant::now) 调用会返回推进后的结果。
     ///
-    /// This function will make the current time jump forward by the given
-    /// duration in one jump. This means that all `sleep` calls with a deadline
-    /// before the new time will immediately complete "at the same time", and
-    /// the runtime is free to poll them in any order.  Additionally, this
-    /// method will not wait for the `sleep` calls it advanced past to complete.
-    /// If you want to do that, you should instead call [`sleep`] and rely on
-    /// the runtime's auto-advance feature.
+    /// 该函数会让当前时间一次性跳到未来。这意味着所有 deadline 早于新时间的 `sleep`
+    /// 都会“同时”变为完成，runtime 可以按任意顺序 poll 它们。另外，该方法不会等待
+    /// 被跨过的 `sleep` 调用真正完成。如果需要等待 timer 按顺序触发，应改用 [`sleep`]
+    /// 并依赖 runtime 的自动推进机制。
     ///
-    /// Note that calls to `sleep` are not guaranteed to complete the first time
-    /// they are polled after a call to `advance`. For example, this can happen
-    /// if the runtime has not yet touched the timer driver after the call to
-    /// `advance`. However if they don't, the runtime will poll the task again
-    /// shortly.
+    /// 注意：调用 `advance` 后，`sleep` 不保证在下一次被 poll 时立刻完成。例如 runtime
+    /// 可能尚未触达 timer driver。但如果第一次没有完成，runtime 会很快再次 poll 该任务。
     ///
-    /// # When to use `sleep` instead
+    /// # 何时改用 `sleep`
     ///
-    /// **Important:** `advance` is designed for testing scenarios where you want to
-    /// instantly jump forward in time. However, it has limitations that make it
-    /// unsuitable for certain use cases:
+    /// **重要：** `advance` 适合测试中立即跳过一段时间，但它有一些限制，不适合所有场景：
     ///
-    /// - **Forcing timeouts:** If you want to reliably trigger a timeout, prefer
-    ///   using [`sleep`] with auto-advance rather than `advance`. The `advance`
-    ///   function jumps time forward but doesn't guarantee that all timers will be
-    ///   processed before your code continues.
+    /// - **强制触发 timeout：** 如果要可靠触发超时，优先使用带自动推进的 [`sleep`]，
+    ///   而不是 `advance`。`advance` 会跳过时间，但不保证代码继续前所有 timer 都已处理。
     ///
-    /// - **Simulating freezes:** If you're trying to simulate a scenario where the
-    ///   program freezes and then resumes, the batch behavior of `advance` may not
-    ///   produce the expected results. All timers that expire during the advance
-    ///   complete simultaneously.
+    /// - **模拟冻结后恢复：** 如果要模拟程序冻结然后恢复，`advance` 的批量到期行为可能不符合预期。
+    ///   推进期间到期的所有 timer 会同时完成。
     ///
-    /// For most testing scenarios where you want to wait for a duration to pass
-    /// and have all timers fire in order, use [`sleep`] instead:
+    /// 对多数“等待一段时间并让所有 timer 按顺序触发”的测试，使用 [`sleep`] 更合适：
     ///
     /// ```ignore
     /// use tokio::time::{self, Duration};
     ///
     /// #[tokio::test(start_paused = true)]
     /// async fn test_timeout_reliable() {
-    ///     // Use sleep with auto-advance for reliable timeout testing
+    ///     // 使用带自动推进的 sleep 进行可靠的 timeout 测试。
     ///     time::sleep(Duration::from_secs(5)).await;
-    ///     // All timers that were scheduled to fire within 5 seconds
-    ///     // have now been processed in order
+    ///     // 计划在 5 秒内触发的所有 timer 现在都已经按顺序处理。
     /// }
     /// ```
     ///
-    /// # Panics
+    /// # Panic 条件
     ///
-    /// Panics if any of the following conditions are met:
+    /// 在以下情况下会 panic：
     ///
-    /// - The clock is not frozen, which means that you must
-    ///   call [`pause`] before calling this method.
-    /// - If called outside of the Tokio runtime.
-    /// - If the input `duration` is too large (such as [`Duration::MAX`])
-    ///   to be safely added to the current time without causing an overflow.
+    /// - 时钟没有被冻结，也就是调用该方法前必须先调用 [`pause`]。
+    /// - 调用位置不在 Tokio runtime 内。
+    /// - 输入 `duration` 过大，例如 [`Duration::MAX`]，无法安全加到当前时间而不溢出。
     ///
-    /// # Caveats
+    /// # 注意事项
     ///
-    /// Using a very large `duration` is not recommended,
-    /// as it may cause panicking due to overflow.
+    /// 不建议使用非常大的 `duration`，因为溢出会导致 panic。
     ///
-    /// # Auto-advance
+    /// # 自动推进
     ///
-    /// If the time is paused and there is no work to do, the runtime advances
-    /// time to the next timer. See [`pause`](pause#auto-advance) for more
-    /// details.
+    /// 如果时间已暂停且 runtime 无事可做，runtime 会把时间推进到下一个 timer。
+    /// 详情见 [`pause`] 的自动推进说明。
     ///
     /// [`sleep`]: fn@crate::time::sleep
     pub async fn advance(duration: Duration) {
@@ -280,7 +261,7 @@ cfg_test_util! {
         crate::task::yield_now().await;
     }
 
-    /// Returns the current instant, factoring in frozen time.
+    /// 返回当前时间点，并纳入暂停时间的影响。
     pub(crate) fn now() -> Instant {
         if !DID_PAUSE_CLOCK.load(Ordering::Acquire) {
             return Instant::from_std(std::time::Instant::now());
@@ -296,8 +277,7 @@ cfg_test_util! {
     }
 
     impl Clock {
-        /// Returns a new `Clock` instance that uses the current execution context's
-        /// source of time.
+        /// 返回使用当前执行上下文时间源的新 `Clock` 实例。
         pub(crate) fn new(enable_pausing: bool, start_paused: bool) -> Clock {
             let now = std::time::Instant::now();
 
@@ -327,7 +307,7 @@ cfg_test_util! {
                         This is the default Runtime used by `#[tokio::test].");
             }
 
-            // Track that we paused the clock
+            // 标记时钟曾经进入过暂停状态。
             DID_PAUSE_CLOCK.store(true, Ordering::Release);
 
             let elapsed = match inner.unfrozen.as_ref() {
@@ -340,7 +320,7 @@ cfg_test_util! {
             Ok(())
         }
 
-        /// Temporarily stop auto-advancing the clock (see `tokio::time::pause`).
+        /// 临时阻止时钟自动推进，详情见 `tokio::time::pause`。
         pub(crate) fn inhibit_auto_advance(&self) {
             let mut inner = self.inner.lock();
             inner.auto_advance_inhibit_count += 1;

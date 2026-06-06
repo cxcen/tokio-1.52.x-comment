@@ -2,30 +2,29 @@ use super::{FastRand, RngSeed};
 
 use std::sync::Mutex;
 
-/// A deterministic generator for seeds (and other generators).
+/// 用于生成种子和其它生成器的确定性生成器。
 ///
-/// Given the same initial seed, the generator will output the same sequence of seeds.
+/// 给定相同初始种子时，该生成器会输出相同的种子序列。
 ///
-/// Since the seed generator will be kept in a runtime handle, we need to wrap `FastRand`
-/// in a Mutex to make it thread safe. Different to the `FastRand` that we keep in a
-/// thread local store, the expectation is that seed generation will not need to happen
-/// very frequently, so the cost of the mutex should be minimal.
+/// 该种子生成器会保存在 runtime handle 中，因此需要用 `Mutex` 包装 `FastRand` 使其线程安全。
+/// 与线程本地存储中的 `FastRand` 不同，种子生成预期不会非常频繁，因此 mutex 成本很小。
 #[derive(Debug)]
 pub(crate) struct RngSeedGenerator {
-    /// Internal state for the seed generator. We keep it in a Mutex so that we can safely
-    /// use it across multiple threads.
+    /// 种子生成器的内部状态。
+    ///
+    /// 使用 `Mutex` 保存，确保可安全地跨线程使用。
     state: Mutex<FastRand>,
 }
 
 impl RngSeedGenerator {
-    /// Returns a new generator from the provided seed.
+    /// 用给定种子返回新的生成器。
     pub(crate) fn new(seed: RngSeed) -> Self {
         Self {
             state: Mutex::new(FastRand::from_seed(seed)),
         }
     }
 
-    /// Returns the next seed in the sequence.
+    /// 返回序列中的下一个种子。
     pub(crate) fn next_seed(&self) -> RngSeed {
         let mut rng = self
             .state
@@ -38,18 +37,16 @@ impl RngSeedGenerator {
         RngSeed::from_pair(s, r)
     }
 
-    /// Directly creates a generator using the next seed.
+    /// 直接使用下一个种子创建生成器。
     pub(crate) fn next_generator(&self) -> Self {
         RngSeedGenerator::new(self.next_seed())
     }
 }
 
 impl FastRand {
-    /// Replaces the state of the random number generator with the provided seed, returning
-    /// the seed that represents the previous state of the random number generator.
+    /// 用给定种子替换随机数生成器状态，并返回表示旧状态的种子。
     ///
-    /// The random number generator will become equivalent to one created with
-    /// the same seed.
+    /// 替换后，该随机数生成器等价于使用相同种子新建的生成器。
     pub(crate) fn replace_seed(&mut self, seed: RngSeed) -> RngSeed {
         let old_seed = RngSeed::from_pair(self.one, self.two);
 

@@ -3,7 +3,17 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-/// A wrapper around [`tokio::sync::mpsc::UnboundedReceiver`] that implements [`Stream`].
+/// 将 [`tokio::sync::mpsc::UnboundedReceiver`]（无界 mpsc 接收端）适配为 [`Stream`]
+/// 的包装器。
+///
+/// 与有界的 `ReceiverStream` 相同地把 `recv().await` 封装成 `Stream`，区别在于通道
+/// 容量无上限：发送端永不因满而阻塞，因此不存在 `Permit` 概念。
+///
+/// # 取值语义
+///
+/// - 收到消息：产出 `Some(T)`。
+/// - 所有发送端被 drop 且缓冲耗尽：产出 `None`，流结束。
+/// - 调用 [`close`](Self::close) 后仍可把缓冲中剩余消息读完，直到 `None`。
 ///
 /// # Example
 ///
@@ -17,7 +27,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 /// let (tx, rx) = mpsc::unbounded_channel();
 /// tx.send(10)?;
 /// tx.send(20)?;
-/// # // prevent the doc test from hanging
+/// # // 提前 drop 发送端，避免 doc test 在等待消息时挂起
 /// drop(tx);
 ///
 /// let mut stream = UnboundedReceiverStream::new(rx);
@@ -36,20 +46,19 @@ pub struct UnboundedReceiverStream<T> {
 }
 
 impl<T> UnboundedReceiverStream<T> {
-    /// Create a new `UnboundedReceiverStream`.
+    /// 创建一个 `UnboundedReceiverStream`。
     pub fn new(recv: UnboundedReceiver<T>) -> Self {
         Self { inner: recv }
     }
 
-    /// Get back the inner `UnboundedReceiver`.
+    /// 取回内部的 `UnboundedReceiver`。
     pub fn into_inner(self) -> UnboundedReceiver<T> {
         self.inner
     }
 
-    /// Closes the receiving half of a channel without dropping it.
+    /// 关闭通道的接收端，但不丢弃它。
     ///
-    /// This prevents any further messages from being sent on the channel while
-    /// still enabling the receiver to drain messages that are buffered.
+    /// 关闭后发送端无法再投递新消息，但接收端仍可把已缓冲的消息全部读出。
     pub fn close(&mut self) {
         self.inner.close();
     }
@@ -62,11 +71,11 @@ impl<T> Stream for UnboundedReceiverStream<T> {
         self.inner.poll_recv(cx)
     }
 
-    /// Returns the bounds of the stream based on the underlying receiver.
+    /// 基于底层接收端返回流的长度边界。
     ///
-    /// For open channels, it returns `(receiver.len(), None)`.
-    ///
-    /// For closed channels, it returns `(receiver.len(), receiver.len())`.
+    /// - 通道开启时返回 `(receiver.len(), None)`：上界未知。
+    /// - 通道关闭时返回 `(receiver.len(), receiver.len())`：剩余条数已确定，
+    ///   不会再有新消息进入，上下界相等。
     fn size_hint(&self) -> (usize, Option<usize>) {
         if self.inner.is_closed() {
             let len = self.inner.len();

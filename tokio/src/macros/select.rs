@@ -1,101 +1,87 @@
 macro_rules! doc {
     ($select:item) => {
-        /// Waits on multiple concurrent branches, returning when the **first** branch
-        /// completes, cancelling the remaining branches.
+        /// 等待多个并发分支，在 **第一个** 分支完成时返回，并取消剩余分支。
         ///
-        /// The `select!` macro must be used inside of async functions, closures, and
-        /// blocks.
+        /// `select!` 宏必须在 async 函数、闭包或代码块内部使用。
         ///
-        /// The `select!` macro accepts one or more branches with the following pattern:
+        /// `select!` 宏接受一个或多个符合下面模式的分支：
         ///
         /// ```text
         /// <pattern> = <async expression> (, if <precondition>)? => <handler>,
         /// ```
         ///
-        /// Additionally, the `select!` macro may include a single, optional `else`
-        /// branch, which evaluates if none of the other branches match their patterns:
+        /// 另外，`select!` 宏可以包含一个可选的 `else` 分支。
+        /// 当其它分支都没有匹配其 pattern 时，会求值该分支：
         ///
         /// ```text
         /// else => <expression>
         /// ```
         ///
-        /// The macro aggregates all `<async expression>` expressions and runs them
-        /// concurrently on the **current** task. Once the **first** expression
-        /// completes with a value that matches its `<pattern>`, the `select!` macro
-        /// returns the result of evaluating the completed branch's `<handler>`
-        /// expression.
+        /// 该宏会收集所有 `<async expression>` 表达式，并在 **当前** 任务上并发运行它们。
+        /// 一旦 **第一个** 表达式完成，并产生一个能匹配其 `<pattern>` 的值，`select!`
+        /// 宏就会返回对应完成分支的 `<handler>` 表达式求值结果。
         ///
-        /// Additionally, each branch may include an optional `if` precondition. If the
-        /// precondition returns `false`, then the branch is disabled. The provided
-        /// `<async expression>` is still evaluated but the resulting future is never
-        /// polled. This capability is useful when using `select!` within a loop.
+        /// 每个分支还可以包含可选的 `if` 前置条件。如果前置条件返回 `false`，
+        /// 该分支会被禁用。提供的 `<async expression>` 仍会被求值，但得到的 future
+        /// 永远不会被轮询。在循环中使用 `select!` 时，这个能力很有用。
         ///
-        /// The complete lifecycle of a `select!` expression is as follows:
+        /// 一个 `select!` 表达式的完整生命周期如下：
         ///
-        /// 1. Evaluate all provided `<precondition>` expressions. If the precondition
-        ///    returns `false`, disable the branch for the remainder of the current call
-        ///    to `select!`. Re-entering `select!` due to a loop clears the "disabled"
-        ///    state.
-        /// 2. Aggregate the `<async expression>`s from each branch, including the
-        ///    disabled ones. If the branch is disabled, `<async expression>` is still
-        ///    evaluated, but the resulting future is not polled.
-        /// 3. If **all** branches are disabled: go to step 6.
-        /// 4. Concurrently await on the results for all remaining `<async expression>`s.
-        /// 5. Once an `<async expression>` returns a value, attempt to apply the value to the
-        ///    provided `<pattern>`. If the pattern matches, evaluate the `<handler>` and return.
-        ///    If the pattern **does not** match, disable the current branch for the remainder of
-        ///    the current call to `select!`. Continue from step 3.
-        /// 6. Evaluate the `else` expression. If no else expression is provided, panic.
+        /// 1. 求值所有提供的 `<precondition>` 表达式。如果前置条件返回 `false`，
+        ///    则在当前这次 `select!` 调用的剩余时间内禁用该分支。由于循环重新进入
+        ///    `select!` 时，会清除这个“disabled”状态。
+        /// 2. 收集每个分支的 `<async expression>`，包括已禁用分支的表达式。
+        ///    如果分支已禁用，`<async expression>` 仍会被求值，但得到的 future
+        ///    不会被轮询。
+        /// 3. 如果 **所有** 分支都被禁用，则跳到步骤 6。
+        /// 4. 并发等待所有剩余 `<async expression>` 的结果。
+        /// 5. 一旦某个 `<async expression>` 返回值，就尝试将该值应用到提供的
+        ///    `<pattern>`。如果 pattern 匹配，则求值 `<handler>` 并返回。
+        ///    如果 pattern **不** 匹配，则在当前这次 `select!` 调用的剩余时间内禁用当前分支，
+        ///    并从步骤 3 继续。
+        /// 6. 求值 `else` 表达式。如果没有提供 else 表达式，则 panic。
         ///
-        /// # Runtime characteristics
+        /// # 运行时特征
         ///
-        /// By running all async expressions on the current task, the expressions are
-        /// able to run **concurrently** but not in **parallel**. This means all
-        /// expressions are run on the same thread and if one branch blocks the thread,
-        /// all other expressions will be unable to continue. If parallelism is
-        /// required, spawn each async expression using [`tokio::spawn`] and pass the
-        /// join handle to `select!`.
+        /// 所有 async 表达式都运行在当前任务上，因此这些表达式可以 **并发**
+        /// 运行，但不会 **并行** 运行。这意味着所有表达式都运行在同一个线程上；
+        /// 如果某个分支阻塞该线程，其它分支也无法继续推进。
+        ///
+        /// 如果需要并行性，请使用 [`tokio::spawn`] 生成每个 async 表达式，
+        /// 再把 join handle 传给 `select!`。
         ///
         /// [`tokio::spawn`]: crate::spawn
         ///
-        /// # Fairness
+        /// # 公平性
         ///
-        /// By default, `select!` randomly picks a branch to check first. This provides
-        /// some level of fairness when calling `select!` in a loop with branches that
-        /// are always ready.
+        /// 默认情况下，`select!` 会随机选择一个分支先检查。对于在循环中调用
+        /// `select!` 且分支总是 ready 的情况，这能提供一定程度的公平性。
         ///
-        /// This behavior can be overridden by adding `biased;` to the beginning of the
-        /// macro usage. See the examples for details. This will cause `select` to poll
-        /// the futures in the order they appear from top to bottom. There are a few
-        /// reasons you may want this:
+        /// 可以在宏调用开头添加 `biased;` 来覆盖该行为。详见下面的示例。
+        /// 这会让 `select!` 按 future 从上到下出现的顺序进行轮询。
+        /// 可能使用该模式的原因包括：
         ///
-        /// - The random number generation of `tokio::select!` has a non-zero CPU cost
-        /// - Your futures may interact in a way where known polling order is significant
+        /// - `tokio::select!` 的随机数生成有非零 CPU 成本；
+        /// - future 之间会交互，并且已知轮询顺序很重要。
         ///
-        /// But there is an important caveat to this mode. It becomes your responsibility
-        /// to ensure that the polling order of your futures is fair. If for example you
-        /// are selecting between a stream and a shutdown future, and the stream has a
-        /// huge volume of messages and zero or nearly zero time between them, you should
-        /// place the shutdown future earlier in the `select!` list to ensure that it is
-        /// always polled, and will not be ignored due to the stream being constantly
-        /// ready.
+        /// 但该模式有一个重要限制：调用者需要自行保证 future 的轮询顺序是公平的。
+        /// 例如在一个 stream 和一个 shutdown future 之间 select，而该 stream 有大量消息，
+        /// 且消息之间几乎没有间隔，那么应把 shutdown future 放在 `select!` 列表前面，
+        /// 确保它总能被轮询，不会因为 stream 持续 ready 而被忽略。
         ///
-        /// # Panics
+        /// # Panic 条件
         ///
-        /// The `select!` macro panics if all branches are disabled **and** there is no
-        /// provided `else` branch. A branch is disabled when the provided `if`
-        /// precondition returns `false` **or** when the pattern does not match the
-        /// result of `<async expression>`.
+        /// 如果所有分支都被禁用，**并且** 没有提供 `else` 分支，`select!` 宏会 panic。
+        /// 当提供的 `if` 前置条件返回 `false`，**或者** pattern 不匹配
+        /// `<async expression>` 的结果时，分支会被禁用。
         ///
-        /// # Cancellation safety
+        /// # 取消安全性
         ///
-        /// When using `select!` in a loop to receive messages from multiple sources,
-        /// you should make sure that the receive call is cancellation safe to avoid
-        /// losing messages. This section goes through various common methods and
-        /// describes whether they are cancel safe.  The lists in this section are not
-        /// exhaustive.
+        /// 在循环中使用 `select!` 从多个来源接收消息时，应确保接收调用是取消安全的，
+        /// 以避免丢失消息。本节列出一些常见方法，并说明它们是否取消安全。
+        /// 这些列表并不完整。
         ///
-        /// The following methods are cancellation safe:
+        /// 以下方法是取消安全的：
         ///
         ///  * [`tokio::sync::mpsc::Receiver::recv`](crate::sync::mpsc::Receiver::recv)
         ///  * [`tokio::sync::mpsc::UnboundedReceiver::recv`](crate::sync::mpsc::UnboundedReceiver::recv)
@@ -104,22 +90,21 @@ macro_rules! doc {
         ///  * [`tokio::net::TcpListener::accept`](crate::net::TcpListener::accept)
         ///  * [`tokio::net::UnixListener::accept`](crate::net::UnixListener::accept)
         ///  * [`tokio::signal::unix::Signal::recv`](crate::signal::unix::Signal::recv)
-        ///  * [`tokio::io::AsyncReadExt::read`](crate::io::AsyncReadExt::read) on any `AsyncRead`
-        ///  * [`tokio::io::AsyncReadExt::read_buf`](crate::io::AsyncReadExt::read_buf) on any `AsyncRead`
-        ///  * [`tokio::io::AsyncWriteExt::write`](crate::io::AsyncWriteExt::write) on any `AsyncWrite`
-        ///  * [`tokio::io::AsyncWriteExt::write_buf`](crate::io::AsyncWriteExt::write_buf) on any `AsyncWrite`
-        ///  * [`tokio_stream::StreamExt::next`](https://docs.rs/tokio-stream/0.1/tokio_stream/trait.StreamExt.html#method.next) on any `Stream`
-        ///  * [`futures::stream::StreamExt::next`](https://docs.rs/futures/0.3/futures/stream/trait.StreamExt.html#method.next) on any `Stream`
+        ///  * [`tokio::io::AsyncReadExt::read`](crate::io::AsyncReadExt::read)，适用于任何 `AsyncRead`
+        ///  * [`tokio::io::AsyncReadExt::read_buf`](crate::io::AsyncReadExt::read_buf)，适用于任何 `AsyncRead`
+        ///  * [`tokio::io::AsyncWriteExt::write`](crate::io::AsyncWriteExt::write)，适用于任何 `AsyncWrite`
+        ///  * [`tokio::io::AsyncWriteExt::write_buf`](crate::io::AsyncWriteExt::write_buf)，适用于任何 `AsyncWrite`
+        ///  * [`tokio_stream::StreamExt::next`](https://docs.rs/tokio-stream/0.1/tokio_stream/trait.StreamExt.html#method.next)，适用于任何 `Stream`
+        ///  * [`futures::stream::StreamExt::next`](https://docs.rs/futures/0.3/futures/stream/trait.StreamExt.html#method.next)，适用于任何 `Stream`
         ///
-        /// The following methods are not cancellation safe and can lead to loss of data:
+        /// 以下方法不是取消安全的，可能导致数据丢失：
         ///
         ///  * [`tokio::io::AsyncReadExt::read_exact`](crate::io::AsyncReadExt::read_exact)
         ///  * [`tokio::io::AsyncReadExt::read_to_end`](crate::io::AsyncReadExt::read_to_end)
         ///  * [`tokio::io::AsyncReadExt::read_to_string`](crate::io::AsyncReadExt::read_to_string)
         ///  * [`tokio::io::AsyncWriteExt::write_all`](crate::io::AsyncWriteExt::write_all)
         ///
-        /// The following methods are not cancellation safe because they use a queue for
-        /// fairness and cancellation makes you lose your place in the queue:
+        /// 以下方法不是取消安全的，因为它们使用队列保证公平性，而取消会让你丢失在队列中的位置：
         ///
         ///  * [`tokio::sync::Mutex::lock`](crate::sync::Mutex::lock)
         ///  * [`tokio::sync::RwLock::read`](crate::sync::RwLock::read)
@@ -127,35 +112,28 @@ macro_rules! doc {
         ///  * [`tokio::sync::Semaphore::acquire`](crate::sync::Semaphore::acquire)
         ///  * [`tokio::sync::Notify::notified`](crate::sync::Notify::notified)
         ///
-        /// To determine whether your own methods are cancellation safe, look for the
-        /// location of uses of `.await`. This is because when an asynchronous method is
-        /// cancelled, that always happens at an `.await`. If your function behaves
-        /// correctly even if it is restarted while waiting at an `.await`, then it is
-        /// cancellation safe.
+        /// 要判断你自己的方法是否取消安全，可以查看 `.await` 的使用位置。
+        /// 原因是异步方法被取消时，总是发生在某个 `.await` 处。如果函数在等待
+        /// `.await` 时被重启仍能正确工作，那么它就是取消安全的。
         ///
-        /// Cancellation safety can be defined in the following way: If you have a
-        /// future that has not yet completed, then it must be a no-op to drop that
-        /// future and recreate it. This definition is motivated by the situation where
-        /// a `select!` is used in a loop. Without this guarantee, you would lose your
-        /// progress when another branch completes and you restart the `select!` by
-        /// going around the loop.
+        /// 取消安全性可以这样定义：如果某个 future 尚未完成，那么丢弃该 future
+        /// 并重新创建它必须等价于无操作。这个定义来自在循环中使用 `select!` 的场景。
+        /// 如果没有该保证，当其它分支完成并让循环重新启动 `select!` 时，你会丢失已有进度。
         ///
-        /// Be aware that cancelling something that is not cancellation safe is not
-        /// necessarily wrong. For example, if you are cancelling a task because the
-        /// application is shutting down, then you probably don't care that partially
-        /// read data is lost.
+        /// 需要注意，取消一个并非取消安全的操作并不一定是错误的。例如，如果因为应用正在关闭而取消任务，
+        /// 你可能并不关心已经部分读取的数据会丢失。
         ///
-        /// # Examples
+        /// # 示例
         ///
-        /// Basic select with two branches.
+        /// 包含两个分支的基础 select：
         ///
         /// ```
         /// async fn do_stuff_async() {
-        ///     // async work
+        ///     // 异步工作。
         /// }
         ///
         /// async fn more_async_work() {
-        ///     // more here
+        ///     // 更多异步工作。
         /// }
         ///
         /// # #[tokio::main(flavor = "current_thread")]
@@ -171,7 +149,7 @@ macro_rules! doc {
         /// # }
         /// ```
         ///
-        /// Basic stream selecting.
+        /// 基础 stream select：
         ///
         /// ```
         /// use tokio_stream::{self as stream, StreamExt};
@@ -190,9 +168,9 @@ macro_rules! doc {
         /// # }
         /// ```
         ///
-        /// Collect the contents of two streams. In this example, we rely on pattern
-        /// matching and the fact that `stream::iter` is "fused", i.e. once the stream
-        /// is complete, all calls to `next()` return `None`.
+        /// 收集两个 stream 的内容。在该示例中，我们依赖 pattern matching，
+        /// 以及 `stream::iter` 是“fused”的事实，也就是一旦 stream 完成，
+        /// 对 `next()` 的所有调用都会返回 `None`。
         ///
         /// ```
         /// use tokio_stream::{self as stream, StreamExt};
@@ -217,14 +195,14 @@ macro_rules! doc {
         /// # }
         /// ```
         ///
-        /// Using the same future in multiple `select!` expressions can be done by passing
-        /// a reference to the future. Doing so requires the future to be [`Unpin`]. A
-        /// future can be made [`Unpin`] by either using [`Box::pin`] or stack pinning.
+        /// 如果要在多个 `select!` 表达式中使用同一个 future，可以传入该 future 的引用。
+        /// 这样做要求该 future 是 [`Unpin`]。可以使用 [`Box::pin`] 或栈上 pinning
+        /// 让 future 变为 [`Unpin`]。
         ///
         /// [`Unpin`]: std::marker::Unpin
         /// [`Box::pin`]: std::boxed::Box::pin
         ///
-        /// Here, a stream is consumed for at most 1 second.
+        /// 下面的示例最多消费一个 stream 1 秒：
         ///
         /// ```
         /// use tokio_stream::{self as stream, StreamExt};
@@ -254,7 +232,7 @@ macro_rules! doc {
         /// # }
         /// ```
         ///
-        /// Joining two values using `select!`.
+        /// 使用 `select!` 组合两个值：
         ///
         /// ```
         /// use tokio::sync::oneshot;
@@ -289,7 +267,7 @@ macro_rules! doc {
         /// # }
         /// ```
         ///
-        /// Using the `biased;` mode to control polling order.
+        /// 使用 `biased;` 模式控制轮询顺序：
         ///
         /// ```
         /// # #[tokio::main(flavor = "current_thread")]
@@ -298,9 +276,8 @@ macro_rules! doc {
         ///
         /// loop {
         ///     tokio::select! {
-        ///         // If you run this example without `biased;`, the polling order is
-        ///         // pseudo-random, and the assertions on the value of count will
-        ///         // (probably) fail.
+        ///         // 如果不带 `biased;` 运行该示例，轮询顺序会是伪随机的，
+        ///         // 关于 count 值的断言很可能失败。
         ///         biased;
         ///
         ///         _ = async {}, if count < 1 => {
@@ -328,20 +305,18 @@ macro_rules! doc {
         /// # }
         /// ```
         ///
-        /// ## Avoid racy `if` preconditions
+        /// ## 避免有竞争风险的 `if` 前置条件
         ///
-        /// Given that `if` preconditions are used to disable `select!` branches, some
-        /// caution must be used to avoid missing values.
+        /// 由于 `if` 前置条件用于禁用 `select!` 分支，需要谨慎使用以避免错过值。
         ///
-        /// For example, here is **incorrect** usage of `sleep` with `if`. The objective
-        /// is to repeatedly run an asynchronous task for up to 50 milliseconds.
-        /// However, there is a potential for the `sleep` completion to be missed.
+        /// 例如，下面是把 `sleep` 与 `if` 搭配使用的 **错误** 方式。
+        /// 目标是在最多 50 毫秒内反复运行一个异步任务，但这里可能错过 `sleep` 的完成。
         ///
         /// ```no_run,should_panic
         /// use tokio::time::{self, Duration};
         ///
         /// async fn some_async_work() {
-        ///     // do work
+        ///     // 执行工作。
         /// }
         ///
         /// # #[tokio::main(flavor = "current_thread")]
@@ -364,20 +339,19 @@ macro_rules! doc {
         /// # }
         /// ```
         ///
-        /// In the above example, `sleep.is_elapsed()` may return `true` even if
-        /// `sleep.poll()` never returned `Ready`. This opens up a potential race
-        /// condition where `sleep` expires between the `while !sleep.is_elapsed()`
-        /// check and the call to `select!` resulting in the `some_async_work()` call to
-        /// run uninterrupted despite the sleep having elapsed.
+        /// 在上面的示例中，即使 `sleep.poll()` 从未返回 `Ready`，`sleep.is_elapsed()`
+        /// 也可能返回 `true`。这会引入一个潜在竞态：`sleep` 可能在
+        /// `while !sleep.is_elapsed()` 检查和调用 `select!` 之间到期，导致虽然 sleep
+        /// 已经经过，`some_async_work()` 仍不受中断地继续运行。
         ///
-        /// One way to write the above example without the race would be:
+        /// 避免该竞态的一种写法如下：
         ///
         /// ```
         /// use tokio::time::{self, Duration};
         ///
         /// async fn some_async_work() {
         /// # time::sleep(Duration::from_millis(10)).await;
-        ///     // do work
+        ///     // 执行工作。
         /// }
         ///
         /// # #[tokio::main(flavor = "current_thread")]
@@ -398,29 +372,25 @@ macro_rules! doc {
         /// }
         /// # }
         /// ```
-        /// # Alternatives from the Ecosystem
+        /// # 生态中的替代方案
         ///
-        /// The `select!` macro is a powerful tool for managing multiple asynchronous
-        /// branches, enabling tasks to run concurrently within the same thread. However,
-        /// its use can introduce challenges, particularly around cancellation safety, which
-        /// can lead to subtle and hard-to-debug errors. For many use cases, ecosystem
-        /// alternatives may be preferable as they mitigate these concerns by offering
-        /// clearer syntax, more predictable control flow, and reducing the need to manually
-        /// handle issues like fuse semantics or cancellation safety.
+        /// `select!` 宏是管理多个异步分支的强大工具，可让任务在同一个线程内并发运行。
+        /// 但它也会带来一些挑战，尤其是取消安全性相关问题，这类问题可能很隐蔽且难以调试。
+        /// 对许多用例来说，生态中的替代方案可能更合适：它们通常提供更清晰的语法、
+        /// 更可预测的控制流，并减少手动处理 fused 语义或取消安全性问题的需要。
         ///
-        /// ## Merging Streams
+        /// ## 合并 Stream
         ///
-        /// For cases where `loop { select! { ... } }` is used to poll multiple tasks,
-        /// stream merging offers a concise alternative, inherently handle cancellation-safe
-        /// processing, removing the risk of data loss. Libraries such as [`tokio_stream`],
-        /// [`futures::stream`] and [`futures_concurrency`] provide tools for merging
-        /// streams and handling their outputs sequentially.
+        /// 对于使用 `loop { select! { ... } }` 轮询多个任务的场景，合并 stream
+        /// 提供了更简洁的替代方案。它天然以取消安全的方式处理数据，消除了数据丢失风险。
+        /// [`tokio_stream`]、[`futures::stream`] 和 [`futures_concurrency`]
+        /// 等库都提供了合并 stream 并顺序处理输出的工具。
         ///
         /// [`tokio_stream`]: https://docs.rs/tokio-stream/latest/tokio_stream/
         /// [`futures::stream`]: https://docs.rs/futures/latest/futures/stream/
         /// [`futures_concurrency`]: https://docs.rs/futures-concurrency/latest/futures_concurrency/
         ///
-        /// ### Example with `select!`
+        /// ### 使用 `select!` 的示例
         ///
         /// ```
         /// struct File;
@@ -434,12 +404,12 @@ macro_rules! doc {
         /// }
         ///
         /// async fn read_send(_file: &mut File, _channel: &mut Channel) {
-        ///     // do work that is not cancel safe
+        ///     // 执行非取消安全的工作。
         /// }
         ///
         /// # #[tokio::main(flavor = "current_thread")]
         /// # async fn main() {
-        /// // open our IO types
+        /// // 打开 I/O 类型。
         /// let mut file = File;
         /// let mut channel = Channel;
         /// let mut socket = Socket;
@@ -454,11 +424,10 @@ macro_rules! doc {
         /// # }
         /// ```
         ///
-        /// ### Moving to `merge`
+        /// ### 迁移到 `merge`
         ///
-        /// By using merge, you can unify multiple asynchronous tasks into a single stream,
-        /// eliminating the need to manage tasks manually and reducing the risk of
-        /// unintended behavior like data loss.
+        /// 使用 merge 可以把多个异步任务统一为单个 stream，避免手动管理任务，
+        /// 并降低出现数据丢失等非预期行为的风险。
         ///
         /// ```
         /// use std::pin::pin;
@@ -477,7 +446,7 @@ macro_rules! doc {
         /// }
         ///
         /// async fn read_send(_file: &mut File, _channel: &mut Channel) {
-        ///     // do work that is not cancel safe
+        ///     // 执行非取消安全的工作。
         /// }
         ///
         /// enum Message {
@@ -488,7 +457,7 @@ macro_rules! doc {
         ///
         /// # #[tokio::main(flavor = "current_thread")]
         /// # async fn main() {
-        /// // open our IO types
+        /// // 打开 I/O 类型。
         /// let file = File;
         /// let channel = Channel;
         /// let socket = Socket;
@@ -514,18 +483,17 @@ macro_rules! doc {
         /// # }
         /// ```
         ///
-        /// ## Racing Futures
+        /// ## 竞速 Future
         ///
-        /// If you need to wait for the first completion among several asynchronous tasks,
-        /// ecosystem utilities such as
+        /// 如果需要等待多个异步任务中最先完成的那个，可以使用生态中的工具，例如
         /// [`futures`](https://docs.rs/futures/latest/futures/),
-        /// [`futures-lite`](https://docs.rs/futures-lite/latest/futures_lite/) or
+        /// [`futures-lite`](https://docs.rs/futures-lite/latest/futures_lite/) 或
         /// [`futures-concurrency`](https://docs.rs/futures-concurrency/latest/futures_concurrency/)
-        /// provide streamlined syntax for racing futures:
+        /// 提供的 future 竞速简洁语法：
         ///
         /// - [`futures_concurrency::future::Race`](https://docs.rs/futures-concurrency/latest/futures_concurrency/future/trait.Race.html)
         /// - [`futures::select`](https://docs.rs/futures/latest/futures/macro.select.html)
-        /// - [`futures::stream::select_all`](https://docs.rs/futures/latest/futures/stream/select_all/index.html) (for streams)
+        /// - [`futures::stream::select_all`](https://docs.rs/futures/latest/futures/stream/select_all/index.html)（用于 stream）
         /// - [`futures_lite::future::or`](https://docs.rs/futures-lite/latest/futures_lite/future/fn.or.html)
         /// - [`futures_lite::future::race`](https://docs.rs/futures-lite/latest/futures_lite/future/fn.race.html)
         ///
@@ -569,60 +537,54 @@ doc! {macro_rules! select {
 
 #[cfg(not(doc))]
 doc! {macro_rules! select {
-    // Uses a declarative macro to do **most** of the work. While it is possible
-    // to implement fully with a declarative macro, a procedural macro is used
-    // to enable improved error messages.
+    // 这里使用声明式宏完成 **大部分** 工作。虽然完全用声明式宏实现也是可能的，
+    // 但这里仍使用过程宏来提供更好的错误消息。
     //
-    // The macro is structured as a tt-muncher. All branches are processed and
-    // normalized. Once the input is normalized, it is passed to the top-most
-    // rule. When entering the macro, `@{ }` is inserted at the front. This is
-    // used to collect the normalized input.
+    // 该宏按 tt-muncher 结构组织。所有分支都会被处理并归一化。
+    // 输入归一化后会传给最顶层规则。进入宏时会在前面插入 `@{ }`，
+    // 用于收集归一化后的输入。
     //
-    // The macro only recurses once per branch. This allows using `select!`
-    // without requiring the user to increase the recursion limit.
+    // 该宏对每个分支只递归一次，因此用户无需提高递归限制也能使用 `select!`。
 
-    // All input is normalized, now transform.
+    // 所有输入已经归一化，现在开始转换。
     (@ {
-        // The index of the future to poll first (in bias mode), or the RNG
-        // expression to use to pick a future to poll first.
+        // 在 biased 模式下表示先轮询的 future 索引；否则是用于选择先轮询哪个 future
+        // 的随机数表达式。
         start=$start:expr;
 
-        // One `_` for each branch in the `select!` macro. Passing this to
-        // `count!` converts $skip to an integer.
+        // `select!` 宏中每个分支对应一个 `_`。将它传给 `count!` 可把 `$skip`
+        // 转换为整数。
         ( $($count:tt)* )
 
-        // Normalized select branches. `( $skip )` is a set of `_` characters.
-        // There is one `_` for each select branch **before** this one. Given
-        // that all input futures are stored in a tuple, $skip is useful for
-        // generating a pattern to reference the future for the current branch.
-        // $skip is also used as an argument to `count!`, returning the index of
-        // the current select branch.
+        // 已归一化的 select 分支。`( $skip )` 是一组 `_` 字符。
+        // 当前分支 **之前** 的每个 select 分支都有一个对应的 `_`。由于所有输入 future
+        // 都存储在 tuple 中，`$skip` 可用于生成引用当前分支 future 的 pattern。
+        // `$skip` 也会作为 `count!` 的参数，返回当前 select 分支的索引。
         $( ( $($skip:tt)* ) $bind:pat = $fut:expr, if $c:expr => $handle:expr, )+
 
-        // Fallback expression used when all select branches have been disabled.
+        // 所有 select 分支都被禁用时使用的回退表达式。
         ; $else:expr
 
     }) => {{
-        // Enter a context where stable "function-like" proc macros can be used.
+        // 进入一个可以使用稳定“function-like”过程宏的上下文。
         //
-        // This module is defined within a scope and should not leak out of this
-        // macro.
+        // 该模块定义在作用域内部，不应泄漏到该宏之外。
         #[doc(hidden)]
         mod __tokio_select_util {
-            // Generate an enum with one variant per select branch
+            // 生成一个枚举，每个 select 分支对应一个变体。
             $crate::select_priv_declare_output_enum!( ( $($count)* ) );
         }
 
-        // `tokio::macros::support` is a public, but doc(hidden) module
-        // including a re-export of all types needed by this macro.
+        // `tokio::macros::support` 是公开但 `doc(hidden)` 的模块，
+        // 其中重导出了该宏所需的全部类型。
         use $crate::macros::support::Pin;
 
         const BRANCHES: u32 = $crate::count!( $($count)* );
 
         let mut disabled: __tokio_select_util::Mask = Default::default();
 
-        // First, invoke all the pre-conditions. For any that return true,
-        // set the appropriate bit in `disabled`.
+        // 首先调用所有前置条件。对任何返回 false 的前置条件，
+        // 都在 `disabled` 中设置对应 bit。
         $(
             if !$c {
                 let mask: __tokio_select_util::Mask = 1 << $crate::count!( $($skip)* );
@@ -630,46 +592,39 @@ doc! {macro_rules! select {
             }
         )*
 
-        // Create a scope to separate polling from handling the output. This
-        // adds borrow checker flexibility when using the macro.
+        // 创建作用域，将轮询与处理输出分开。这样使用该宏时，借用检查会更灵活。
         let mut output = {
-            // Store each future directly first (that is, without wrapping the future in a call to
-            // `IntoFuture::into_future`). This allows the `$fut` expression to make use of
-            // temporary lifetime extension.
+            // 先直接存储每个 future，也就是不先用 `IntoFuture::into_future` 包装 future。
+            // 这允许 `$fut` 表达式利用临时值生命周期延长。
             //
             // https://doc.rust-lang.org/1.58.1/reference/destructors.html#temporary-lifetime-extension
             let futures_init = ($( $fut, )+);
 
-            // Safety: Nothing must be moved out of `futures`. This is to
-            // satisfy the requirement of `Pin::new_unchecked` called below.
+            // SAFETY: 不能从 `futures` 中移出任何内容，这用于满足下面调用
+            // `Pin::new_unchecked` 的要求。
             //
-            // We can't use the `pin!` macro for this because `futures` is a
-            // tuple and the standard library provides no way to pin-project to
-            // the fields of a tuple.
+            // 这里不能使用 `pin!` 宏，因为 `futures` 是 tuple，而标准库没有提供
+            // 对 tuple 字段进行 pin projection 的方法。
             let mut futures = ($( $crate::macros::support::IntoFuture::into_future(
                         $crate::count_field!( futures_init.$($skip)* )
             ),)+);
 
-            // This assignment makes sure that the `poll_fn` closure only has a
-            // reference to the futures, instead of taking ownership of them.
-            // This mitigates the issue described in
+            // 该赋值确保 `poll_fn` 闭包只持有这些 future 的引用，而不是取得它们的所有权。
+            // 这可以缓解下面链接中描述的问题：
             // <https://internals.rust-lang.org/t/surprising-soundness-trouble-around-pollfn/17484>
             let mut futures = &mut futures;
 
             $crate::macros::support::poll_fn(|cx| {
-                // Return `Pending` when the task budget is depleted since budget-aware futures
-                // are going to yield anyway and other futures will not cooperate.
+                // 当任务预算耗尽时返回 `Pending`，因为感知预算的 future 本来就会让出，
+                // 其它 future 则不会配合。
                 $crate::macros::support::ready!($crate::macros::support::poll_budget_available(cx));
 
-                // Track if any branch returns pending. If no branch completes
-                // **or** returns pending, this implies that all branches are
-                // disabled.
+                // 跟踪是否有分支返回 pending。如果没有分支完成，**也** 没有分支返回 pending，
+                // 则说明所有分支都被禁用了。
                 let mut is_pending = false;
 
-                // Choose a starting index to begin polling the futures at. In
-                // practice, this will either be a pseudo-randomly generated
-                // number by default, or the constant 0 if `biased;` is
-                // supplied.
+                // 选择开始轮询 future 的起始索引。实践中，它默认是一个伪随机生成的数字；
+                // 如果提供了 `biased;`，则是常量 0。
                 let start = $start;
 
                 for i in 0..BRANCHES {
@@ -682,41 +637,35 @@ doc! {macro_rules! select {
                         $(
                             #[allow(unreachable_code)]
                             $crate::count!( $($skip)* ) => {
-                                // First, if the future has previously been
-                                // disabled, do not poll it again. This is done
-                                // by checking the associated bit in the
-                                // `disabled` bit field.
+                                // 首先，如果该 future 之前已经被禁用，就不要再次轮询它。
+                                // 这里通过检查 `disabled` 位字段中的对应 bit 完成判断。
                                 let mask = 1 << branch;
 
                                 if disabled & mask == mask {
-                                    // The future has been disabled.
+                                    // 该 future 已被禁用。
                                     continue;
                                 }
 
-                                // Extract the future for this branch from the
-                                // tuple
+                                // 从 tuple 中取出该分支对应的 future。
                                 let ( $($skip,)* fut, .. ) = &mut *futures;
 
-                                // Safety: future is stored on the stack above
-                                // and never moved.
+                                // SAFETY: future 存储在上方栈帧中，并且不会被移动。
                                 let mut fut = unsafe { $crate::macros::support::Pin::new_unchecked(fut) };
 
-                                // Try polling it
+                                // 尝试轮询它。
                                 let out = match $crate::macros::support::Future::poll(fut, cx) {
                                     $crate::macros::support::Poll::Ready(out) => out,
                                     $crate::macros::support::Poll::Pending => {
-                                        // Track that at least one future is
-                                        // still pending and continue polling.
+                                        // 记录至少有一个 future 仍处于 pending，并继续轮询。
                                         is_pending = true;
                                         continue;
                                     }
                                 };
 
-                                // Disable the future from future polling.
+                                // 禁用该 future，之后不再轮询。
                                 disabled |= mask;
 
-                                // The future returned a value, check if matches
-                                // the specified pattern.
+                                // 该 future 返回了一个值，检查它是否匹配指定 pattern。
                                 #[allow(unused_variables)]
                                 #[allow(unused_mut)]
                                 match &out {
@@ -724,7 +673,7 @@ doc! {macro_rules! select {
                                     _ => continue,
                                 }
 
-                                // The select is complete, return the value
+                                // select 已完成，返回该值。
                                 return $crate::macros::support::Poll::Ready($crate::select_variant!(__tokio_select_util::Out, ($($skip)*))(out));
                             }
                         )*
@@ -735,7 +684,7 @@ doc! {macro_rules! select {
                 if is_pending {
                     $crate::macros::support::Poll::Pending
                 } else {
-                    // All branches have been disabled.
+                    // 所有分支都已被禁用。
                     $crate::macros::support::Poll::Ready(__tokio_select_util::Out::Disabled)
                 }
             }).await
@@ -750,13 +699,12 @@ doc! {macro_rules! select {
         }
     }};
 
-    // ==== Normalize =====
+    // ## 归一化
 
-    // These rules match a single `select!` branch and normalize it for
-    // processing by the first rule.
+    // 这些规则匹配单个 `select!` 分支，并将其归一化，以便交给第一条规则处理。
 
     (@ { start=$start:expr; $($t:tt)* } ) => {
-        // No `else` branch
+        // 没有 `else` 分支。
         $crate::select!(@{ start=$start; $($t)*; panic!("all branches are disabled and there is no else branch") })
     };
     (@ { start=$start:expr; $($t:tt)* } else => $else:expr $(,)?) => {
@@ -787,7 +735,7 @@ doc! {macro_rules! select {
         $crate::select!(@{ start=$start; ($($s)* _) $($t)* ($($s)*) $p = $f, if true => $h, } $($r)*)
     };
 
-    // ===== Entry point =====
+    // ## 入口
 
     ($(biased;)? else => $else:expr $(,)? ) => {{
         $else
@@ -798,8 +746,7 @@ doc! {macro_rules! select {
     };
 
     ( $p:pat = $($t:tt)* ) => {
-        // Randomly generate a starting point. This makes `select!` a bit more
-        // fair and avoids always polling the first future.
+        // 随机生成起始点。这让 `select!` 稍微更公平，避免总是轮询第一个 future。
         $crate::select!(@{ start={ $crate::macros::support::thread_rng_n(BRANCHES) }; () } $p = $($t)*)
     };
 
@@ -808,8 +755,7 @@ doc! {macro_rules! select {
     };
 }}
 
-// And here... we manually list out matches for up to 64 branches... I'm not
-// happy about it either, but this is how we manage to use a declarative macro!
+// 这里需要手动列出最多 64 个分支的匹配。这样做不优雅，但这是声明式宏实现该功能的方式。
 
 #[macro_export]
 #[doc(hidden)]

@@ -1,5 +1,11 @@
-//! An asynchronously awaitable [`CancellationToken`].
-//! The token allows to signal a cancellation request to one or more tasks.
+//! 一个可异步等待的 [`CancellationToken`]（取消令牌）。
+//!
+//! 取消令牌用于向一个或多个任务发出“请求取消”的信号。令牌之间构成一棵取消树：
+//! 取消某个令牌会级联取消它的所有后代令牌（详见 [`tree_node`] 模块对树结构与锁
+//! 顺序不变量的说明）。
+//!
+//! - `clone()` 得到的克隆与原令牌共享同一个节点：取消任一方都会取消另一方；
+//! - `child_token()` 得到的子令牌只受父级取消影响，取消子令牌不会回传影响父级。
 pub(crate) mod guard;
 pub(crate) mod guard_ref;
 mod tree_node;
@@ -14,15 +20,18 @@ use guard::DropGuard;
 use guard_ref::DropGuardRef;
 use pin_project_lite::pin_project;
 
-/// A token which can be used to signal a cancellation request to one or more
-/// tasks.
+/// 可用于向一个或多个任务发出“请求取消”信号的令牌。
 ///
-/// Tasks can call [`CancellationToken::cancelled()`] in order to
-/// obtain a Future which will be resolved when cancellation is requested.
+/// 任务可调用 [`CancellationToken::cancelled()`] 取得一个在取消被请求时完成的
+/// `Future`。
 ///
-/// Cancellation can be requested through the [`CancellationToken::cancel`] method.
+/// 取消请求通过 [`CancellationToken::cancel`] 方法发出。
 ///
-/// # Examples
+/// 本类型只是一个轻量句柄，内部以 `Arc` 指向真正承载逻辑与树结构的
+/// [`tree_node::TreeNode`]。克隆只增加句柄引用计数，丢弃时减少计数；当某节点的
+/// 句柄计数归零时会被从树中摘除（见 `tree_node` 的不变量说明）。
+///
+/// # 示例
 ///
 /// ```no_run
 /// use tokio::select;
@@ -62,8 +71,7 @@ impl std::panic::UnwindSafe for CancellationToken {}
 impl std::panic::RefUnwindSafe for CancellationToken {}
 
 pin_project! {
-    /// A Future that is resolved once the corresponding [`CancellationToken`]
-    /// is cancelled.
+    /// 一个在对应的 [`CancellationToken`] 被取消时完成的 `Future`。
     #[must_use = "futures do nothing unless polled"]
     pub struct WaitForCancellationFuture<'a> {
         cancellation_token: &'a CancellationToken,
@@ -73,28 +81,24 @@ pin_project! {
 }
 
 pin_project! {
-    /// A Future that is resolved once the corresponding [`CancellationToken`]
-    /// is cancelled.
+    /// 一个在对应的 [`CancellationToken`] 被取消时完成的 `Future`。
     ///
-    /// This is the counterpart to [`WaitForCancellationFuture`] that takes
-    /// [`CancellationToken`] by value instead of using a reference.
+    /// 它是 [`WaitForCancellationFuture`] 的“按值持有”版本：按值取得
+    /// [`CancellationToken`] 而非借用引用。
     #[must_use = "futures do nothing unless polled"]
     pub struct WaitForCancellationFutureOwned {
-        // This field internally has a reference to the cancellation token, but camouflages
-        // the relationship with `'static`. To avoid Undefined Behavior, we must ensure
-        // that the reference is only used while the cancellation token is still alive. To
-        // do that, we ensure that the future is the first field, so that it is dropped
-        // before the cancellation token.
+        // 该字段内部持有一个指向取消令牌的引用，但用 `'static` 掩盖了这层关系。为
+        // 避免未定义行为（UB），必须保证：只在取消令牌仍存活时使用该引用。为此我们
+        // 把 `future` 放在结构体的第一个字段，使它在 `cancellation_token` 之前被析构。
         //
-        // We use `MaybeDanglingFuture` here because without it, the compiler could assert
-        // the reference inside `future` to be valid even after the destructor of that
-        // field runs. (Specifically, when the `WaitForCancellationFutureOwned` is passed
-        // as an argument to a function, the reference can be asserted to be valid for the
-        // rest of that function.) To avoid that, we use `MaybeDangling` which tells the
-        // compiler that the reference stored inside it might not be valid.
+        // 这里用 `MaybeDangling` 包裹 future，是因为如果不这样做，编译器可能在该字段
+        // 的析构函数已经运行之后，仍假定其内部引用有效。（具体来说，当
+        // `WaitForCancellationFutureOwned` 作为参数传入某函数时，编译器可能在该函数
+        // 余下的执行过程中都断言这个引用有效。）`MaybeDangling` 会告诉编译器：里面
+        // 存放的引用可能并不有效，从而抑制上述假定。
         //
-        // See <https://users.rust-lang.org/t/unsafe-code-review-semi-owning-weak-rwlock-t-guard/95706>
-        // for more info.
+        // 更多背景见
+        // <https://users.rust-lang.org/t/unsafe-code-review-semi-owning-weak-rwlock-t-guard/95706>。
         #[pin]
         future: MaybeDangling<tokio::sync::futures::Notified<'static>>,
         cancellation_token: CancellationToken,
@@ -112,8 +116,8 @@ impl core::fmt::Debug for CancellationToken {
 }
 
 impl Clone for CancellationToken {
-    /// Creates a clone of the [`CancellationToken`] which will get cancelled
-    /// whenever the current token gets cancelled, and vice versa.
+    /// 创建本 [`CancellationToken`] 的一个克隆：取消任一方都会取消另一方（两者
+    /// 共享同一个底层节点）。
     fn clone(&self) -> Self {
         tree_node::increase_handle_refcount(&self.inner);
         CancellationToken {
@@ -135,21 +139,19 @@ impl Default for CancellationToken {
 }
 
 impl CancellationToken {
-    /// Creates a new [`CancellationToken`] in the non-cancelled state.
+    /// 创建一个处于“未取消”状态的新 [`CancellationToken`]。
     pub fn new() -> CancellationToken {
         CancellationToken {
             inner: Arc::new(tree_node::TreeNode::new()),
         }
     }
 
-    /// Creates a [`CancellationToken`] which will get cancelled whenever the
-    /// current token gets cancelled. Unlike a cloned [`CancellationToken`],
-    /// cancelling a child token does not cancel the parent token.
+    /// 创建一个子 [`CancellationToken`]：当前令牌被取消时它也会被取消。与克隆得到的
+    /// [`CancellationToken`] 不同，取消子令牌**不会**取消父令牌。
     ///
-    /// If the current token is already cancelled, the child token will get
-    /// returned in cancelled state.
+    /// 如果当前令牌已经处于取消状态，则返回的子令牌也会处于取消状态。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::select;
@@ -187,39 +189,36 @@ impl CancellationToken {
         }
     }
 
-    /// Cancel the [`CancellationToken`] and all child tokens which had been
-    /// derived from it.
+    /// 取消该 [`CancellationToken`] 以及由它派生出的所有子令牌。
     ///
-    /// This will wake up all tasks which are waiting for cancellation.
+    /// 这会唤醒所有正在等待取消的任务。
     ///
-    /// Be aware that cancellation is not an atomic operation. It is possible
-    /// for another thread running in parallel with a call to `cancel` to first
-    /// receive `true` from `is_cancelled` on one child node, and then receive
-    /// `false` from `is_cancelled` on another child node. However, once the
-    /// call to `cancel` returns, all child nodes have been fully cancelled.
+    /// 需要注意：取消并不是一个原子操作。一个与 `cancel` 调用并行运行的线程，有可能
+    /// 先从某个子节点上读到 `is_cancelled` 为 `true`，又从另一个子节点上读到
+    /// `is_cancelled` 为 `false`。不过，一旦 `cancel` 调用返回，所有子节点都已被
+    /// 完全取消。
     pub fn cancel(&self) {
         tree_node::cancel(&self.inner);
     }
 
-    /// Returns `true` if the `CancellationToken` is cancelled.
+    /// 当 `CancellationToken` 已被取消时返回 `true`。
     pub fn is_cancelled(&self) -> bool {
         tree_node::is_cancelled(&self.inner)
     }
 
-    /// Returns a [`Future`] that gets fulfilled when cancellation is requested.
+    /// 返回一个在“请求取消”时完成的 [`Future`]。
     ///
-    /// Equivalent to:
+    /// 等价于：
     ///
     /// ```ignore
     /// async fn cancelled(&self);
     /// ```
     ///
-    /// The future will complete immediately if the token is already cancelled
-    /// when this method is called.
+    /// 如果调用本方法时令牌已经被取消，则该 future 会立即完成。
     ///
-    /// # Cancellation safety
+    /// # 取消安全性（Cancellation safety）
     ///
-    /// This method is cancel safe.
+    /// 本方法是取消安全的。
     pub fn cancelled(&self) -> WaitForCancellationFuture<'_> {
         WaitForCancellationFuture {
             cancellation_token: self,
@@ -227,56 +226,51 @@ impl CancellationToken {
         }
     }
 
-    /// Returns a [`Future`] that gets fulfilled when cancellation is requested.
+    /// 返回一个在“请求取消”时完成的 [`Future`]。
     ///
-    /// Equivalent to:
+    /// 等价于：
     ///
     /// ```ignore
     /// async fn cancelled_owned(self);
     /// ```
     ///
-    /// The future will complete immediately if the token is already cancelled
-    /// when this method is called.
+    /// 如果调用本方法时令牌已经被取消，则该 future 会立即完成。
     ///
-    /// The function takes self by value and returns a future that owns the
-    /// token.
+    /// 本方法按值取得 `self`，返回的 future 持有该令牌的所有权。
     ///
-    /// # Cancellation safety
+    /// # 取消安全性（Cancellation safety）
     ///
-    /// This method is cancel safe.
+    /// 本方法是取消安全的。
     pub fn cancelled_owned(self) -> WaitForCancellationFutureOwned {
         WaitForCancellationFutureOwned::new(self)
     }
 
-    /// Creates a [`DropGuard`] for this token.
+    /// 为本令牌创建一个 [`DropGuard`]。
     ///
-    /// Returned guard will cancel this token (and all its children) on drop
-    /// unless disarmed.
+    /// 除非被解除（disarm），返回的守卫会在被丢弃时取消本令牌（及其所有子令牌）。
     pub fn drop_guard(self) -> DropGuard {
         DropGuard { inner: Some(self) }
     }
 
-    /// Creates a [`DropGuardRef`] for this token.
+    /// 为本令牌创建一个 [`DropGuardRef`]。
     ///
-    /// Returned guard will cancel this token (and all its children) on drop
-    /// unless disarmed.
+    /// 除非被解除（disarm），返回的守卫会在被丢弃时取消本令牌（及其所有子令牌）。
     pub fn drop_guard_ref(&self) -> DropGuardRef<'_> {
         DropGuardRef { inner: Some(self) }
     }
 
-    /// Runs a future to completion and returns its result wrapped inside of an `Option`
-    /// unless the [`CancellationToken`] is cancelled. In that case the function returns
-    /// `None` and the future gets dropped.
+    /// 运行一个 future 直至完成，并把结果用 `Option` 包裹后返回；除非该
+    /// [`CancellationToken`] 在此期间被取消——那种情况下函数返回 `None`，并丢弃该
+    /// future。
     ///
-    /// # Fairness
+    /// # 公平性（Fairness）
     ///
-    /// Calling this on an already-cancelled token directly returns `None`.
-    /// For all subsequent polls, in case of concurrent completion and
-    /// cancellation, this is biased towards the future completion.
+    /// 在一个已经取消的令牌上调用本方法会直接返回 `None`。
+    /// 之后的每一次轮询中，若“future 完成”与“取消”同时发生，则偏向于让 future 完成。
     ///
-    /// # Cancellation safety
+    /// # 取消安全性（Cancellation safety）
     ///
-    /// This method is only cancel safe if `fut` is cancel safe.
+    /// 只有当 `fut` 本身取消安全时，本方法才是取消安全的。
     pub async fn run_until_cancelled<F>(&self, fut: F) -> Option<F::Output>
     where
         F: Future,
@@ -292,21 +286,20 @@ impl CancellationToken {
         }
     }
 
-    /// Runs a future to completion and returns its result wrapped inside of an `Option`
-    /// unless the [`CancellationToken`] is cancelled. In that case the function returns
-    /// `None` and the future gets dropped.
+    /// 运行一个 future 直至完成，并把结果用 `Option` 包裹后返回；除非该
+    /// [`CancellationToken`] 在此期间被取消——那种情况下函数返回 `None`，并丢弃该
+    /// future。
     ///
-    /// The function takes self by value and returns a future that owns the token.
+    /// 本方法按值取得 `self`，返回的 future 持有该令牌的所有权。
     ///
-    /// # Fairness
+    /// # 公平性（Fairness）
     ///
-    /// Calling this on an already-cancelled token directly returns `None`.
-    /// For all subsequent polls, in case of concurrent completion and
-    /// cancellation, this is biased towards the future completion.
+    /// 在一个已经取消的令牌上调用本方法会直接返回 `None`。
+    /// 之后的每一次轮询中，若“future 完成”与“取消”同时发生，则偏向于让 future 完成。
     ///
-    /// # Cancellation safety
+    /// # 取消安全性（Cancellation safety）
     ///
-    /// This method is only cancel safe if `fut` is cancel safe.
+    /// 只有当 `fut` 本身取消安全时，本方法才是取消安全的。
     pub async fn run_until_cancelled_owned<F>(self, fut: F) -> Option<F::Output>
     where
         F: Future,
@@ -333,10 +326,9 @@ impl<'a> Future for WaitForCancellationFuture<'a> {
                 return Poll::Ready(());
             }
 
-            // No wakeups can be lost here because there is always a call to
-            // `is_cancelled` between the creation of the future and the call to
-            // `poll`, and the code that sets the cancelled flag does so before
-            // waking the `Notified`.
+            // 这里不会丢失任何唤醒：因为在创建 future 与调用 `poll` 之间总会先执行
+            // 一次 `is_cancelled`，而设置 cancelled 标志的代码会在唤醒 `Notified`
+            // 之前先把标志置好。
             if this.future.as_mut().poll(cx).is_pending() {
                 return Poll::Pending;
             }
@@ -357,28 +349,25 @@ impl core::fmt::Debug for WaitForCancellationFutureOwned {
 impl WaitForCancellationFutureOwned {
     fn new(cancellation_token: CancellationToken) -> Self {
         WaitForCancellationFutureOwned {
-            // cancellation_token holds a heap allocation and is guaranteed to have a
-            // stable deref, thus it would be ok to move the cancellation_token while
-            // the future holds a reference to it.
+            // cancellation_token 持有一块堆分配，且保证其解引用（deref）地址稳定，
+            // 因此即便 future 持有指向它的引用，移动 cancellation_token 也是安全的。
             //
-            // # Safety
+            // # 安全性
             //
-            // cancellation_token is dropped after future due to the field ordering.
+            // 由于字段顺序，cancellation_token 会在 future 之后才被析构。
             future: MaybeDangling::new(unsafe { Self::new_future(&cancellation_token) }),
             cancellation_token,
         }
     }
 
-    /// # Safety
-    /// The returned future must be destroyed before the cancellation token is
-    /// destroyed.
+    /// # 安全性
+    /// 返回的 future 必须在 cancellation token 被销毁之前先被销毁。
     unsafe fn new_future(
         cancellation_token: &CancellationToken,
     ) -> tokio::sync::futures::Notified<'static> {
         let inner_ptr = Arc::as_ptr(&cancellation_token.inner);
-        // SAFETY: The `Arc::as_ptr` method guarantees that `inner_ptr` remains
-        // valid until the strong count of the Arc drops to zero, and the caller
-        // guarantees that they will drop the future before that happens.
+        // 安全性：`Arc::as_ptr` 保证只要该 Arc 的强引用计数还没归零，`inner_ptr`
+        // 就一直有效；而调用方保证会在此之前先丢弃这个 future。
         (*inner_ptr).notified()
     }
 }
@@ -394,17 +383,16 @@ impl Future for WaitForCancellationFutureOwned {
                 return Poll::Ready(());
             }
 
-            // No wakeups can be lost here because there is always a call to
-            // `is_cancelled` between the creation of the future and the call to
-            // `poll`, and the code that sets the cancelled flag does so before
-            // waking the `Notified`.
+            // 这里不会丢失任何唤醒：因为在创建 future 与调用 `poll` 之间总会先执行
+            // 一次 `is_cancelled`，而设置 cancelled 标志的代码会在唤醒 `Notified`
+            // 之前先把标志置好。
             if this.future.as_mut().poll(cx).is_pending() {
                 return Poll::Pending;
             }
 
-            // # Safety
+            // # 安全性
             //
-            // cancellation_token is dropped after future due to the field ordering.
+            // 由于字段顺序，`cancellation_token` 会在 `future` 之后才被析构。
             this.future.set(MaybeDangling::new(unsafe {
                 Self::new_future(this.cancellation_token)
             }));
@@ -413,9 +401,8 @@ impl Future for WaitForCancellationFutureOwned {
 }
 
 pin_project! {
-    /// A Future that is resolved once the corresponding [`CancellationToken`]
-    /// is cancelled or a given Future gets resolved. It is biased towards the
-    /// Future completion.
+    /// 一个在“对应的 [`CancellationToken`] 被取消”或“给定的 Future 完成”二者之一
+    /// 发生时即完成的 Future。当两者同时发生时，偏向于让该 Future 完成。
     #[must_use = "futures do nothing unless polled"]
     pub(crate) struct RunUntilCancelledFuture<'a, F: Future> {
         #[pin]
@@ -450,9 +437,8 @@ impl<'a, F: Future> Future for RunUntilCancelledFuture<'a, F> {
 }
 
 pin_project! {
-    /// A Future that is resolved once the corresponding [`CancellationToken`]
-    /// is cancelled or a given Future gets resolved. It is biased towards the
-    /// Future completion.
+    /// 一个在“对应的 [`CancellationToken`] 被取消”或“给定的 Future 完成”二者之一
+    /// 发生时即完成的 Future。当两者同时发生时，偏向于让该 Future 完成。
     #[must_use = "futures do nothing unless polled"]
     pub(crate) struct RunUntilCancelledFutureOwned<F: Future> {
         #[pin]

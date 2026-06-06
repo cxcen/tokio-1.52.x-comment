@@ -3,7 +3,12 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::signal::windows::{CtrlBreak, CtrlC};
 
-/// A wrapper around [`CtrlC`] that implements [`Stream`].
+/// 将 [`CtrlC`] 适配为 [`Stream`] 的包装器。
+///
+/// 把 Windows 控制台 Ctrl-C 事件监听器封装成 `Stream`，每次收到 Ctrl-C 产出一个 `()`。
+///
+/// 这是 Windows 专属后端：监听的是控制台 `CTRL_C_EVENT`，而非 Unix 的 POSIX 信号。
+/// 与 Unix 一样存在事件合并语义——两次 poll 之间多次 Ctrl-C 可能只产出一次。
 ///
 /// [`CtrlC`]: struct@tokio::signal::windows::CtrlC
 /// [`Stream`]: trait@crate::Stream
@@ -31,12 +36,12 @@ pub struct CtrlCStream {
 }
 
 impl CtrlCStream {
-    /// Create a new `CtrlCStream`.
+    /// 创建一个 `CtrlCStream`。
     pub fn new(interval: CtrlC) -> Self {
         Self { inner: interval }
     }
 
-    /// Get back the inner `CtrlC`.
+    /// 取回内部的 `CtrlC`。
     pub fn into_inner(self) -> CtrlC {
         self.inner
     }
@@ -62,7 +67,10 @@ impl AsMut<CtrlC> for CtrlCStream {
     }
 }
 
-/// A wrapper around [`CtrlBreak`] that implements [`Stream`].
+/// 将 [`CtrlBreak`] 适配为 [`Stream`] 的包装器。
+///
+/// 与 [`CtrlCStream`] 同属 Windows 控制台后端，但监听的是 `CTRL_BREAK_EVENT`
+/// （Ctrl-Break）而非 Ctrl-C。每次收到 Ctrl-Break 产出一个 `()`，同样存在事件合并语义。
 ///
 /// # Example
 ///
@@ -90,12 +98,12 @@ pub struct CtrlBreakStream {
 }
 
 impl CtrlBreakStream {
-    /// Create a new `CtrlBreakStream`.
+    /// 创建一个 `CtrlBreakStream`。
     pub fn new(interval: CtrlBreak) -> Self {
         Self { inner: interval }
     }
 
-    /// Get back the inner `CtrlBreak`.
+    /// 取回内部的 `CtrlBreak`。
     pub fn into_inner(self) -> CtrlBreak {
         self.inner
     }

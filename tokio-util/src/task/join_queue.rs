@@ -10,54 +10,58 @@ use tokio::{
     task::{AbortHandle, Id, JoinError, JoinHandle},
 };
 
-/// A FIFO queue for of tasks spawned on a Tokio runtime.
+/// 一个用于收割 Tokio 运行时上任务的 FIFO（先进先出）队列。
 ///
-/// A [`JoinQueue`] can be used to await the completion of the tasks in FIFO
-/// order. That is, if tasks are spawned in the order A, B, C, then
-/// awaiting the next completed task will always return A first, then B,
-/// then C, regardless of the order in which the tasks actually complete.
+/// [`JoinQueue`] 按**派生顺序**而非**完成顺序**返回任务结果。也就是说，若依次派生 A、B、
+/// C 三个任务，那么收割时永远先返回 A、再 B、最后 C，**与它们实际完成的先后无关**。这是它
+/// 与 [`JoinSet`]（按完成顺序返回）最核心的区别。
 ///
-/// All of the tasks must have the same return type `T`.
+/// 实现上它就是一个 `VecDeque<AbortOnDropHandle<T>>`：派生时把句柄压入队尾，收割时只看
+/// 队首。因为只 poll 队首句柄，即便队列中靠后的任务早已完成，其输出也要排队等到轮到它时
+/// 才会被取出——所以 [`len`](Self::len) 统计的是“仍在队列中”的任务，既包含运行中的，也包含
+/// 已完成但因 FIFO 顺序尚未被收割的。
 ///
-/// When the [`JoinQueue`] is dropped, all tasks in the [`JoinQueue`] are
-/// immediately aborted.
+/// 所有任务必须具有相同的返回类型 `T`。
+///
+/// 当 [`JoinQueue`] 被 drop 时，队列中所有任务都会被**立即中止**——这一行为由元素类型
+/// [`AbortOnDropHandle`] 的 `Drop` 实现保证。
 pub struct JoinQueue<T>(VecDeque<AbortOnDropHandle<T>>);
 
 impl<T> JoinQueue<T> {
-    /// Create a new empty [`JoinQueue`].
+    /// 创建一个空的 [`JoinQueue`]。
+    ///
+    /// 这是一个 `const fn`，内部 `VecDeque` 初始不分配任何内存，可用于常量上下文。
     pub const fn new() -> Self {
         Self(VecDeque::new())
     }
 
-    /// Creates an empty [`JoinQueue`] with space for at least `capacity` tasks.
+    /// 创建一个空的 [`JoinQueue`]，并预留至少能容纳 `capacity` 个任务的空间。
     pub fn with_capacity(capacity: usize) -> Self {
         Self(VecDeque::with_capacity(capacity))
     }
 
-    /// Returns the number of tasks currently in the [`JoinQueue`].
+    /// 返回当前队列中的任务数量。
     ///
-    /// This includes both tasks that are currently running and tasks that have
-    /// completed but not yet been removed from the queue because outputting of
-    /// them waits for FIFO order.
+    /// 这个计数既包含正在运行的任务，也包含**已完成但尚未被收割**的任务——因为 FIFO 顺序
+    /// 要求靠后的完成结果必须排队等待，所以它们在被取出前一直计入队列长度。
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
-    /// Returns whether the [`JoinQueue`] is empty.
+    /// 返回队列是否为空。
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    /// Spawn the provided task on the [`JoinQueue`], returning an [`AbortHandle`]
-    /// that can be used to remotely cancel the task.
+    /// 在当前 Tokio 运行时上派生任务并压入队尾，返回一个可用于远程取消该任务的
+    /// [`AbortHandle`]。
     ///
-    /// The provided future will start running in the background immediately
-    /// when this method is called, even if you don't await anything on this
-    /// [`JoinQueue`].
+    /// 该 future 在本方法被调用时**立即**开始在后台运行，即使你之后从未对这个
+    /// [`JoinQueue`] 进行 `.await` 收割。
     ///
     /// # Panics
     ///
-    /// This method panics if called outside of a Tokio runtime.
+    /// 在 Tokio 运行时之外调用本方法会 panic。
     ///
     /// [`AbortHandle`]: tokio::task::AbortHandle
     #[track_caller]
@@ -69,13 +73,11 @@ impl<T> JoinQueue<T> {
         self.push_back(tokio::spawn(task))
     }
 
-    /// Spawn the provided task on the provided runtime and store it in this
-    /// [`JoinQueue`] returning an [`AbortHandle`] that can be used to remotely
-    /// cancel the task.
+    /// 在指定的运行时 `handle` 上派生任务并压入本 [`JoinQueue`] 队尾，返回一个可用于远程
+    /// 取消该任务的 [`AbortHandle`]。
     ///
-    /// The provided future will start running in the background immediately
-    /// when this method is called, even if you don't await anything on this
-    /// [`JoinQueue`].
+    /// 该 future 在本方法被调用时**立即**开始在后台运行，即使你之后从未对这个
+    /// [`JoinQueue`] 进行 `.await` 收割。
     ///
     /// [`AbortHandle`]: tokio::task::AbortHandle
     #[track_caller]
@@ -87,17 +89,15 @@ impl<T> JoinQueue<T> {
         self.push_back(handle.spawn(task))
     }
 
-    /// Spawn the provided task on the current [`LocalSet`] or [`LocalRuntime`]
-    /// and store it in this [`JoinQueue`], returning an [`AbortHandle`] that
-    /// can be used to remotely cancel the task.
+    /// 在当前 [`LocalSet`] 或 [`LocalRuntime`] 上派生任务并压入本 [`JoinQueue`] 队尾，
+    /// 返回一个可用于远程取消该任务的 [`AbortHandle`]。
     ///
-    /// The provided future will start running in the background immediately
-    /// when this method is called, even if you don't await anything on this
-    /// [`JoinQueue`].
+    /// 由于运行在本地任务上下文中，future 无需是 `Send`。该 future 在本方法被调用时
+    /// **立即**开始在后台运行，即使你之后从未对这个 [`JoinQueue`] 进行 `.await` 收割。
     ///
     /// # Panics
     ///
-    /// This method panics if it is called outside of a `LocalSet` or `LocalRuntime`.
+    /// 在 `LocalSet` 或 `LocalRuntime` 之外调用本方法会 panic。
     ///
     /// [`LocalSet`]: tokio::task::LocalSet
     /// [`LocalRuntime`]: tokio::runtime::LocalRuntime
@@ -111,13 +111,15 @@ impl<T> JoinQueue<T> {
         self.push_back(tokio::task::spawn_local(task))
     }
 
-    /// Spawn the blocking code on the blocking threadpool and store
-    /// it in this [`JoinQueue`], returning an [`AbortHandle`] that can be
-    /// used to remotely cancel the task.
+    /// 在阻塞线程池上派生一段阻塞代码并压入本 [`JoinQueue`] 队尾，返回一个可用于远程取消
+    /// 该任务的 [`AbortHandle`]。
+    ///
+    /// 注意：阻塞任务一旦开始执行便无法被中止；只有尚未被调度到阻塞工作线程上的阻塞任务
+    /// 才能真正被取消。
     ///
     /// # Panics
     ///
-    /// This method panics if called outside of a Tokio runtime.
+    /// 在 Tokio 运行时之外调用本方法会 panic。
     ///
     /// [`AbortHandle`]: tokio::task::AbortHandle
     #[track_caller]
@@ -129,9 +131,8 @@ impl<T> JoinQueue<T> {
         self.push_back(tokio::task::spawn_blocking(f))
     }
 
-    /// Spawn the blocking code on the blocking threadpool of the
-    /// provided runtime and store it in this [`JoinQueue`], returning an
-    /// [`AbortHandle`] that can be used to remotely cancel the task.
+    /// 在指定运行时 `handle` 的阻塞线程池上派生一段阻塞代码并压入本 [`JoinQueue`] 队尾，
+    /// 返回一个可用于远程取消该任务的 [`AbortHandle`]。
     ///
     /// [`AbortHandle`]: tokio::task::AbortHandle
     #[track_caller]
@@ -143,6 +144,8 @@ impl<T> JoinQueue<T> {
         self.push_back(handle.spawn_blocking(f))
     }
 
+    /// 把一个 [`JoinHandle`] 包装为 [`AbortOnDropHandle`] 并压入队尾，返回其
+    /// `AbortHandle`。所有 `spawn*` 方法都收敛到这里以维持 FIFO 入队不变量。
     fn push_back(&mut self, jh: JoinHandle<T>) -> AbortHandle {
         let jh = AbortOnDropHandle::new(jh);
         let abort_handle = jh.abort_handle();
@@ -150,32 +153,29 @@ impl<T> JoinQueue<T> {
         abort_handle
     }
 
-    /// Waits until the next task in FIFO order completes and returns its output.
+    /// 等待队列中**下一个 FIFO 顺序**的任务完成并返回其输出。
     ///
-    /// Returns `None` if the queue is empty.
+    /// 若队列为空，返回 `None`。注意它只关心队首任务：哪怕后面的任务已经完成，也要等队首
+    /// 完成后才会返回。
     ///
-    /// # Cancel Safety
+    /// # 取消安全性（Cancel Safety）
     ///
-    /// This method is cancel safe. If `join_next` is used as the event in a `tokio::select!`
-    /// statement and some other branch completes first, it is guaranteed that no tasks were
-    /// removed from this [`JoinQueue`].
+    /// 本方法是取消安全的。若把 `join_next` 用作 `tokio::select!` 的一个分支，而其他分支
+    /// 先完成导致本 future 被丢弃，则保证不会有任何任务被从本 [`JoinQueue`] 中移除。
     pub async fn join_next(&mut self) -> Option<Result<T, JoinError>> {
         std::future::poll_fn(|cx| self.poll_join_next(cx)).await
     }
 
-    /// Waits until the next task in FIFO order completes and returns its output,
-    /// along with the [task ID] of the completed task.
+    /// 等待队列中下一个 FIFO 顺序的任务完成，返回其输出以及该任务的 [task ID]。
     ///
-    /// Returns `None` if the queue is empty.
+    /// 若队列为空，返回 `None`。
     ///
-    /// When this method returns an error, then the id of the task that failed can be accessed
-    /// using the [`JoinError::id`] method.
+    /// 当本方法返回错误时，可通过 [`JoinError::id`] 方法取得失败任务的 ID。
     ///
-    /// # Cancel Safety
+    /// # 取消安全性（Cancel Safety）
     ///
-    /// This method is cancel safe. If `join_next_with_id` is used as the event in a `tokio::select!`
-    /// statement and some other branch completes first, it is guaranteed that no tasks were
-    /// removed from this [`JoinQueue`].
+    /// 本方法是取消安全的。若把 `join_next_with_id` 用作 `tokio::select!` 的一个分支，而
+    /// 其他分支先完成导致本 future 被丢弃，则保证不会有任何任务被从本 [`JoinQueue`] 中移除。
     ///
     /// [task ID]: tokio::task::Id
     /// [`JoinError::id`]: fn@tokio::task::JoinError::id
@@ -183,16 +183,17 @@ impl<T> JoinQueue<T> {
         std::future::poll_fn(|cx| self.poll_join_next_with_id(cx)).await
     }
 
-    /// Tries to poll an `AbortOnDropHandle` without blocking or yielding.
+    /// 在不阻塞、不让出执行权的前提下尝试 poll 一个 `AbortOnDropHandle`。
     ///
-    /// Note that on success the handle will panic on subsequent polls
-    /// since it becomes consumed.
+    /// 注意：一旦成功（返回 `Some`），该句柄即被“消费”，对它的后续 poll 会 panic，因此调用方
+    /// 必须在成功后立即把它从队列中移除。
     fn try_poll_handle(jh: &mut AbortOnDropHandle<T>) -> Option<Result<T, JoinError>> {
         let waker = futures_util::task::noop_waker();
         let mut cx = Context::from_waker(&waker);
 
-        // Since this function is not async and cannot be forced to yield, we should
-        // disable budgeting when we want to check for the `JoinHandle` readiness.
+        // 本函数不是 async、无法被强制让出，因此在检查 `JoinHandle` 是否就绪时需要用
+        // `unconstrained` 关闭协作式调度预算（coop budget），否则预算耗尽可能让 poll 返回
+        // `Pending`，从而误判一个其实已经就绪的任务为“未完成”。
         let jh = std::pin::pin!(tokio::task::coop::unconstrained(jh));
         if let Poll::Ready(res) = jh.poll(&mut cx) {
             Some(res)
@@ -201,48 +202,44 @@ impl<T> JoinQueue<T> {
         }
     }
 
-    /// Tries to join the next task in FIFO order if it has completed.
+    /// 若 FIFO 顺序的下一个（队首）任务已完成，则尝试收割它。
     ///
-    /// Returns `None` if the queue is empty or if the next task is not yet ready.
+    /// 当队列为空、或队首任务尚未就绪时返回 `None`（不会阻塞、不会让出）。
     pub fn try_join_next(&mut self) -> Option<Result<T, JoinError>> {
         let jh = self.0.front_mut()?;
         let res = Self::try_poll_handle(jh)?;
-        // Use `detach` to avoid calling `abort` on a task that has already completed.
-        // Dropping `AbortOnDropHandle` would abort the task, but since it is finished,
-        // we only need to drop the `JoinHandle` for cleanup.
+        // 这里用 `detach` 而非直接 drop：任务已经完成，无需再对它调用 `abort`。直接 drop
+        // `AbortOnDropHandle` 会触发其 `Drop` 去 abort 任务（虽对已完成任务无害但语义不当），
+        // 因此 detach 取出内部的 `JoinHandle` 后单独 drop 仅做资源回收。
         drop(self.0.pop_front().unwrap().detach());
         Some(res)
     }
 
-    /// Tries to join the next task in FIFO order if it has completed and return its output,
-    /// along with its [task ID].
+    /// 若 FIFO 顺序的下一个（队首）任务已完成，则尝试收割它，并附带返回其 [task ID]。
     ///
-    /// Returns `None` if the queue is empty or if the next task is not yet ready.
+    /// 当队列为空、或队首任务尚未就绪时返回 `None`。
     ///
-    /// When this method returns an error, then the id of the task that failed can be accessed
-    /// using the [`JoinError::id`] method.
+    /// 当本方法返回错误时，可通过 [`JoinError::id`] 方法取得失败任务的 ID。
     ///
     /// [task ID]: tokio::task::Id
     /// [`JoinError::id`]: fn@tokio::task::JoinError::id
     pub fn try_join_next_with_id(&mut self) -> Option<Result<(Id, T), JoinError>> {
         let jh = self.0.front_mut()?;
         let res = Self::try_poll_handle(jh)?;
-        // Use `detach` to avoid calling `abort` on a task that has already completed.
-        // Dropping `AbortOnDropHandle` would abort the task, but since it is finished,
-        // we only need to drop the `JoinHandle` for cleanup.
+        // 同 `try_join_next`：任务已完成，用 `detach` 取回 `JoinHandle` 以避免无谓的 abort，
+        // 取出 task ID 后再 drop 做资源回收。
         let jh = self.0.pop_front().unwrap().detach();
         let id = jh.id();
         drop(jh);
         Some(res.map(|output| (id, output)))
     }
 
-    /// Aborts all tasks and waits for them to finish shutting down.
+    /// 中止所有任务并等待它们完成关闭。
     ///
-    /// Calling this method is equivalent to calling [`abort_all`] and then calling [`join_next`] in
-    /// a loop until it returns `None`.
+    /// 调用本方法等价于先调用 [`abort_all`]，再在循环中反复调用 [`join_next`] 直到返回
+    /// `None`。
     ///
-    /// This method ignores any panics in the tasks shutting down. When this call returns, the
-    /// [`JoinQueue`] will be empty.
+    /// 本方法会忽略任务在关闭过程中产生的任何 panic。调用返回时，[`JoinQueue`] 必为空。
     ///
     /// [`abort_all`]: fn@Self::abort_all
     /// [`join_next`]: fn@Self::join_next
@@ -251,19 +248,17 @@ impl<T> JoinQueue<T> {
         while self.join_next().await.is_some() {}
     }
 
-    /// Awaits the completion of all tasks in this [`JoinQueue`], returning a vector of their results.
+    /// 等待本 [`JoinQueue`] 中所有任务完成，返回一个收集其全部结果的 `Vec`。
     ///
-    /// The results will be stored in the order they were spawned, not the order they completed.
-    /// This is a convenience method that is equivalent to calling [`join_next`] in
-    /// a loop. If any tasks on the [`JoinQueue`] fail with an [`JoinError`], then this call
-    /// to `join_all` will panic and all remaining tasks on the [`JoinQueue`] are
-    /// cancelled. To handle errors in any other way, manually call [`join_next`]
-    /// in a loop.
+    /// 结果按**派生顺序**存放，而非完成顺序。本方法是“循环调用 [`join_next`]”的便捷封装。
+    /// 若队列中有任意任务以 [`JoinError`] 失败（panic 或被中止），则本次 `join_all` 调用会
+    /// **panic**，且队列中剩余的所有任务都会被取消（随 `self` 一同 drop 时由
+    /// `AbortOnDropHandle` 中止）。如需以其他方式处理错误，请手动在循环中调用 [`join_next`]。
     ///
-    /// # Cancel Safety
+    /// # 取消安全性（Cancel Safety）
     ///
-    /// This method is not cancel safe as it calls `join_next` in a loop. If you need
-    /// cancel safety, manually call `join_next` in a loop with `Vec` accumulator.
+    /// 本方法**不是**取消安全的，因为它在循环中调用 `join_next`。若需要取消安全，请自行在
+    /// 循环里调用 `join_next` 并用一个 `Vec` 累积结果。
     ///
     /// [`join_next`]: fn@Self::join_next
     /// [`JoinError::id`]: fn@tokio::task::JoinError::id
@@ -273,58 +268,56 @@ impl<T> JoinQueue<T> {
         while let Some(res) = self.join_next().await {
             match res {
                 Ok(t) => output.push(t),
+                // panic 类型的错误：还原原始 panic，保留 backtrace 与 panic 负载。
                 Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+                // 其余（如被取消）：以错误信息直接 panic。
                 Err(err) => panic!("{err}"),
             }
         }
         output
     }
 
-    /// Aborts all tasks on this [`JoinQueue`].
+    /// 中止本 [`JoinQueue`] 中的所有任务。
     ///
-    /// This does not remove the tasks from the [`JoinQueue`]. To wait for the tasks to complete
-    /// cancellation, you should call `join_next` in a loop until the [`JoinQueue`] is empty.
+    /// 本方法**不会**把任务从队列中移除。要等待这些任务完成取消，应在循环中调用 `join_next`
+    /// 直到队列为空。
     pub fn abort_all(&mut self) {
         self.0.iter().for_each(|jh| jh.abort());
     }
 
-    /// Removes all tasks from this [`JoinQueue`] without aborting them.
+    /// 把所有任务从本 [`JoinQueue`] 中移除，但**不中止**它们。
     ///
-    /// The tasks removed by this call will continue to run in the background even if the [`JoinQueue`]
-    /// is dropped.
+    /// 被本方法移除的任务会继续在后台运行，即便该 [`JoinQueue`] 随后被 drop 也不受影响——这
+    /// 正是用 `detach` 取出内部 `JoinHandle`（绕过 `AbortOnDropHandle` 的中止语义）的目的。
     pub fn detach_all(&mut self) {
         self.0.drain(..).for_each(|jh| drop(jh.detach()));
     }
 
-    /// Polls for the next task in [`JoinQueue`] to complete.
+    /// poll 等待 [`JoinQueue`] 中下一个（FIFO 队首）任务完成。
     ///
-    /// If this returns `Poll::Ready(Some(_))`, then the task that completed is removed from the queue.
+    /// 若返回 `Poll::Ready(Some(_))`，则完成的那个任务已从队列中移除。
     ///
-    /// When the method returns `Poll::Pending`, the `Waker` in the provided `Context` is scheduled
-    /// to receive a wakeup when a task in the [`JoinQueue`] completes. Note that on multiple calls to
-    /// `poll_join_next`, only the `Waker` from the `Context` passed to the most recent call is
-    /// scheduled to receive a wakeup.
+    /// 当返回 `Poll::Pending` 时，所提供 `Context` 中的 `Waker` 会被登记，以便队首任务完成
+    /// 时收到唤醒。注意：多次调用 `poll_join_next` 时，只有最近一次传入 `Context` 的 `Waker`
+    /// 会被登记接收唤醒。
     ///
-    /// # Returns
+    /// # 返回值
     ///
-    /// This function returns:
+    /// 本函数返回：
     ///
-    ///  * `Poll::Pending` if the [`JoinQueue`] is not empty but there is no task whose output is
-    ///    available right now.
-    ///  * `Poll::Ready(Some(Ok(value)))` if the next task in this [`JoinQueue`] has completed.
-    ///    The `value` is the return value that task.
-    ///  * `Poll::Ready(Some(Err(err)))` if the next task in this [`JoinQueue`] has panicked or been
-    ///    aborted. The `err` is the `JoinError` from the panicked/aborted task.
-    ///  * `Poll::Ready(None)` if the [`JoinQueue`] is empty.
+    ///  * `Poll::Pending`：队列非空，但当前没有可取出的输出（队首任务尚未完成）。
+    ///  * `Poll::Ready(Some(Ok(value)))`：队首任务已成功完成，`value` 为其返回值。
+    ///  * `Poll::Ready(Some(Err(err)))`：队首任务发生 panic 或被中止，`err` 为对应的
+    ///    `JoinError`。
+    ///  * `Poll::Ready(None)`：队列为空。
     pub fn poll_join_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<T, JoinError>>> {
         let jh = match self.0.front_mut() {
             None => return Poll::Ready(None),
             Some(jh) => jh,
         };
         if let Poll::Ready(res) = Pin::new(jh).poll(cx) {
-            // Use `detach` to avoid calling `abort` on a task that has already completed.
-            // Dropping `AbortOnDropHandle` would abort the task, but since it is finished,
-            // we only need to drop the `JoinHandle` for cleanup.
+            // 任务已完成，用 `detach` 取回 `JoinHandle` 以避免对已完成任务调用 abort，
+            // 随后单独 drop 仅做资源回收。
             drop(self.0.pop_front().unwrap().detach());
             Poll::Ready(Some(res))
         } else {
@@ -332,26 +325,23 @@ impl<T> JoinQueue<T> {
         }
     }
 
-    /// Polls for the next task in [`JoinQueue`] to complete.
+    /// poll 等待 [`JoinQueue`] 中下一个（FIFO 队首）任务完成，并附带返回其 [task ID]。
     ///
-    /// If this returns `Poll::Ready(Some(_))`, then the task that completed is removed from the queue.
+    /// 若返回 `Poll::Ready(Some(_))`，则完成的那个任务已从队列中移除。
     ///
-    /// When the method returns `Poll::Pending`, the `Waker` in the provided `Context` is scheduled
-    /// to receive a wakeup when a task in the [`JoinQueue`] completes. Note that on multiple calls to
-    /// `poll_join_next`, only the `Waker` from the `Context` passed to the most recent call is
-    /// scheduled to receive a wakeup.
+    /// 当返回 `Poll::Pending` 时，所提供 `Context` 中的 `Waker` 会被登记，以便队首任务完成
+    /// 时收到唤醒。注意：多次调用时，只有最近一次传入 `Context` 的 `Waker` 会被登记接收唤醒。
     ///
-    /// # Returns
+    /// # 返回值
     ///
-    /// This function returns:
+    /// 本函数返回：
     ///
-    ///  * `Poll::Pending` if the [`JoinQueue`] is not empty but there is no task whose output is
-    ///    available right now.
-    ///  * `Poll::Ready(Some(Ok((id, value))))` if the next task in this [`JoinQueue`] has completed.
-    ///    The `value` is the return value that task, and `id` is its [task ID].
-    ///  * `Poll::Ready(Some(Err(err)))` if the next task in this [`JoinQueue`] has panicked or been
-    ///    aborted. The `err` is the `JoinError` from the panicked/aborted task.
-    ///  * `Poll::Ready(None)` if the [`JoinQueue`] is empty.
+    ///  * `Poll::Pending`：队列非空，但当前没有可取出的输出。
+    ///  * `Poll::Ready(Some(Ok((id, value))))`：队首任务已成功完成，`value` 为其返回值，
+    ///    `id` 为其 [task ID]。
+    ///  * `Poll::Ready(Some(Err(err)))`：队首任务发生 panic 或被中止，`err` 为对应的
+    ///    `JoinError`。
+    ///  * `Poll::Ready(None)`：队列为空。
     ///
     /// [task ID]: tokio::task::Id
     pub fn poll_join_next_with_id(
@@ -363,14 +353,11 @@ impl<T> JoinQueue<T> {
             Some(jh) => jh,
         };
         if let Poll::Ready(res) = Pin::new(jh).poll(cx) {
-            // Use `detach` to avoid calling `abort` on a task that has already completed.
-            // Dropping `AbortOnDropHandle` would abort the task, but since it is finished,
-            // we only need to drop the `JoinHandle` for cleanup.
+            // 任务已完成，用 `detach` 取回 `JoinHandle` 以避免对已完成任务调用 abort。
             let jh = self.0.pop_front().unwrap().detach();
             let id = jh.id();
             drop(jh);
-            // If the task succeeded, add the task ID to the output. Otherwise, the
-            // `JoinError` will already have the task's ID.
+            // 成功时把 task ID 附加到输出上；失败时 `JoinError` 本身已携带任务 ID。
             Poll::Ready(Some(res.map(|output| (id, output))))
         } else {
             Poll::Pending
@@ -392,9 +379,10 @@ impl<T> Default for JoinQueue<T> {
     }
 }
 
-/// Collect an iterator of futures into a [`JoinQueue`].
+/// 把一个 future 迭代器收集为 [`JoinQueue`]。
 ///
-/// This is equivalent to calling [`JoinQueue::spawn`] on each element of the iterator.
+/// 等价于对迭代器中的每个元素调用 [`JoinQueue::spawn`]，因此入队顺序即迭代顺序，也即后续
+/// FIFO 收割的顺序。
 impl<T, F> std::iter::FromIterator<F> for JoinQueue<T>
 where
     F: Future<Output = T> + Send + 'static,
@@ -413,7 +401,8 @@ where
 mod tests {
     use super::*;
 
-    /// A simple type that does not implement [`std::fmt::Debug`].
+    /// 一个故意不实现 [`std::fmt::Debug`] 的类型，用于验证 `JoinQueue` 的 `Debug` 实现
+    /// 不要求其输出类型 `T: Debug`。
     struct NotDebug;
 
     fn is_debug<T: std::fmt::Debug>() {}

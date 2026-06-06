@@ -1,48 +1,44 @@
-//! This mod provides the logic for the inner tree structure of the `CancellationToken`.
+//! 本模块实现了 `CancellationToken` 内部树结构的核心逻辑。
 //!
-//! `CancellationTokens` are only light handles with references to [`TreeNode`].
-//! All the logic is actually implemented in the [`TreeNode`].
+//! `CancellationToken` 只是持有指向 [`TreeNode`] 引用的轻量句柄，全部逻辑实际上都
+//! 实现在 [`TreeNode`] 上。
 //!
-//! A [`TreeNode`] is part of the cancellation tree and may have one parent and an arbitrary number of
-//! children.
+//! 一个 [`TreeNode`] 是取消树的一部分，它可以有一个父节点和任意数量的子节点。
 //!
-//! A [`TreeNode`] can receive the request to perform a cancellation through a `CancellationToken`.
-//! This cancellation request will cancel the node and all of its descendants.
+//! [`TreeNode`] 可以通过 `CancellationToken` 收到执行取消的请求，该请求会取消此节点
+//! 及其所有后代。
 //!
-//! As soon as a node cannot get cancelled any more (because it was already cancelled or it has no
-//! more `CancellationTokens` pointing to it any more), it gets removed from the tree, to keep the
-//! tree as small as possible.
+//! 一旦某个节点再也不可能被取消（因为它已经被取消，或者再没有任何 `CancellationToken`
+//! 指向它），它就会被从树中移除，以尽量保持树的精简。
 //!
-//! # Invariants
+//! # 不变量（Invariants）
 //!
-//! Those invariants shall be true at any time.
+//! 以下不变量在任何时刻都应当成立。
 //!
-//! 1. A node that has no parents and no handles can no longer be cancelled.
-//!    This is important during both cancellation and refcounting.
+//! 1. 既没有父节点、也没有句柄的节点，将永远不可能再被取消。
+//!    这一点在取消与引用计数两个流程中都很重要。
 //!
-//! 2. If node B *is* or *was* a child of node A, then node B was created *after* node A.
-//!    This is important for deadlock safety, as it is used for lock order.
-//!    Node B can only become the child of node A in two ways:
-//!    - being created with `child_node()`, in which case it is trivially true that
-//!      node A already existed when node B was created
-//!    - being moved A->C->B to A->B because node C was removed in `decrease_handle_refcount()`
-//!      or `cancel()`. In this case the invariant still holds, as B was younger than C, and C
-//!      was younger than A, therefore B is also younger than A.
+//! 2. 如果节点 B *是* 或 *曾是* 节点 A 的子节点，那么节点 B 的创建时间晚于节点 A。
+//!    这对避免死锁至关重要，因为它被用作加锁顺序。
+//!    节点 B 只能通过以下两种方式成为节点 A 的子节点：
+//!    - 通过 `child_node()` 创建，这种情况下“节点 B 创建时节点 A 已存在”显然成立；
+//!    - 在 `decrease_handle_refcount()` 或 `cancel()` 中，因节点 C 被移除而把链条
+//!      A->C->B 收缩为 A->B。这种情况下不变量依然成立：B 比 C 年轻，C 比 A 年轻，
+//!      因此 B 也比 A 年轻。
 //!
-//! 3. If two nodes are both unlocked and node A is the parent of node B, then node B is a child of
-//!    node A. It is important to always restore that invariant before dropping the lock of a node.
+//! 3. 如果两个节点都处于未加锁状态，且节点 A 是节点 B 的父节点，那么节点 B 就是节点 A
+//!    的子节点。在释放某个节点的锁之前，务必先恢复这条不变量。
 //!
-//! # Deadlock safety
+//! # 死锁安全性（Deadlock safety）
 //!
-//! We always lock in the order of creation time. We can prove this through invariant #2.
-//! Specifically, through invariant #2, we know that we always have to lock a parent
-//! before its child.
+//! 我们始终按创建时间的先后顺序加锁。这一点可由不变量 #2 证明：具体来说，根据不变量
+//! #2，我们总是必须先锁父节点、再锁子节点。
 //!
 use crate::loom::sync::{Arc, Mutex, MutexGuard};
 
-/// A node of the cancellation tree structure
+/// 取消树结构中的一个节点。
 ///
-/// The actual data it holds is wrapped inside a mutex for synchronization.
+/// 它实际持有的数据被包裹在一个 mutex 里以便同步。
 pub(crate) struct TreeNode {
     inner: Mutex<Inner>,
     waker: tokio::sync::Notify,
@@ -66,10 +62,9 @@ impl TreeNode {
     }
 }
 
-/// The data contained inside a `TreeNode`.
+/// `TreeNode` 内部所承载的数据。
 ///
-/// This struct exists so that the data of the node can be wrapped
-/// in a Mutex.
+/// 单独抽出这个结构体，是为了把节点的数据整体包进一个 Mutex 里。
 struct Inner {
     parent: Option<Arc<TreeNode>>,
     parent_idx: usize,
@@ -78,18 +73,17 @@ struct Inner {
     num_handles: usize,
 }
 
-/// Returns whether or not the node is cancelled
+/// 返回该节点是否已被取消。
 pub(crate) fn is_cancelled(node: &Arc<TreeNode>) -> bool {
     node.inner.lock().unwrap().is_cancelled
 }
 
-/// Creates a child node
+/// 创建一个子节点。
 pub(crate) fn child_node(parent: &Arc<TreeNode>) -> Arc<TreeNode> {
     let mut locked_parent = parent.inner.lock().unwrap();
 
-    // Do not register as child if we are already cancelled.
-    // Cancelled trees can never be uncancelled and therefore
-    // need no connection to parents or children any more.
+    // 如果自己已经处于取消状态，就不要登记为子节点。
+    // 已取消的树永远无法再被“反取消”，因此它不再需要与父、子节点保持任何连接。
     if locked_parent.is_cancelled {
         return Arc::new(TreeNode {
             inner: Mutex::new(Inner {
@@ -119,9 +113,9 @@ pub(crate) fn child_node(parent: &Arc<TreeNode>) -> Arc<TreeNode> {
     child
 }
 
-/// Disconnects the given parent from all of its children.
+/// 断开给定父节点与它所有子节点之间的连接。
 ///
-/// Takes a reference to [Inner] to make sure the parent is already locked.
+/// 参数取 [Inner] 的引用，以此确保父节点已经处于加锁状态。
 fn disconnect_children(node: &mut Inner) {
     for child in std::mem::take(&mut node.children) {
         let mut locked_child = child.inner.lock().unwrap();
@@ -130,23 +124,19 @@ fn disconnect_children(node: &mut Inner) {
     }
 }
 
-/// Figures out the parent of the node and locks the node and its parent atomically.
+/// 确定节点的父节点，并原子地（同时）锁住该节点及其父节点。
 ///
-/// The basic principle of preventing deadlocks in the tree is
-/// that we always lock the parent first, and then the child.
-/// For more info look at *deadlock safety* and *invariant #2*.
+/// 在树中避免死锁的基本原则是：我们总是先锁父节点、再锁子节点。
+/// 更多信息见 *死锁安全性* 与 *不变量 #2*。
 ///
-/// Sadly, it's impossible to figure out the parent of a node without
-/// locking it. To then achieve locking order consistency, the node
-/// has to be unlocked before the parent gets locked.
-/// This leaves a small window where we already assume that we know the parent,
-/// but neither the parent nor the node is locked. Therefore, the parent could change.
+/// 遗憾的是，不先锁住一个节点就无法得知它的父节点。为了保持加锁顺序的一致性，必须在
+/// 锁父节点之前先把该节点解锁。这就留下了一个很小的窗口：此时我们已经认为知道了父节点
+/// 是谁，但父节点和该节点都没有被锁住，因此父节点有可能发生变化。
 ///
-/// To prevent that this problem leaks into the rest of the code, it is abstracted
-/// in this function.
+/// 为了避免这一问题渗透到代码其余部分，它被抽象封装在了本函数中。
 ///
-/// The locked child and optionally its locked parent, if a parent exists, get passed
-/// to the `func` argument via (node, None) or (node, Some(parent)).
+/// 已加锁的子节点，以及（如果存在的话）已加锁的父节点，会通过 (node, None) 或
+/// (node, Some(parent)) 的形式传给 `func` 参数。
 fn with_locked_node_and_parent<F, Ret>(node: &Arc<TreeNode>, func: F) -> Ret
 where
     F: FnOnce(MutexGuard<'_, Inner>, Option<MutexGuard<'_, Inner>>) -> Ret,
@@ -155,25 +145,23 @@ where
 
     let mut locked_node = node.inner.lock().unwrap();
 
-    // Every time this fails, the number of ancestors of the node decreases,
-    // so the loop must succeed after a finite number of iterations.
+    // 每当下面这次尝试失败，节点的祖先数量都会减少，因此循环必然在有限次迭代后成功。
     loop {
-        // Look up the parent of the currently locked node.
+        // 查找当前已加锁节点的父节点。
         let potential_parent = match locked_node.parent.as_ref() {
             Some(potential_parent) => potential_parent.clone(),
             None => return func(locked_node, None),
         };
 
-        // Lock the parent. This may require unlocking the child first.
+        // 锁住父节点。这可能需要先把子节点解锁。
         let locked_parent = match potential_parent.inner.try_lock() {
             Ok(locked_parent) => locked_parent,
             Err(TryLockError::WouldBlock) => {
                 drop(locked_node);
-                // Deadlock safety:
+                // 死锁安全性：
                 //
-                // Due to invariant #2, the potential parent must come before
-                // the child in the creation order. Therefore, we can safely
-                // lock the child while holding the parent lock.
+                // 根据不变量 #2，潜在的父节点在创建顺序上必然先于子节点。因此，我们
+                // 可以在持有父节点锁的同时安全地锁住子节点。
                 let locked_parent = potential_parent.inner.lock().unwrap();
                 locked_node = node.inner.lock().unwrap();
                 locked_parent
@@ -183,8 +171,8 @@ where
             Err(TryLockError::Poisoned(err)) => Err(err).unwrap(),
         };
 
-        // If we unlocked the child, then the parent may have changed. Check
-        // that we still have the right parent.
+        // 如果我们曾把子节点解锁，那么它的父节点可能已经改变。检查一下父节点是否仍是
+        // 我们认为的那个。
         if let Some(actual_parent) = locked_node.parent.as_ref() {
             if Arc::ptr_eq(actual_parent, &potential_parent) {
                 return func(locked_node, Some(locked_parent));
@@ -193,14 +181,14 @@ where
     }
 }
 
-/// Moves all children from `node` to `parent`.
+/// 把 `node` 的所有子节点全部转移到 `parent` 名下。
 ///
-/// `parent` MUST have been a parent of the node when they both got locked,
-/// otherwise there is a potential for a deadlock as invariant #2 would be violated.
+/// 在 `node` 与 `parent` 都被锁住的那一刻，`parent` 必须确实是 `node` 的父节点，
+/// 否则会违反不变量 #2，存在死锁风险。
 ///
-/// To acquire the locks for node and parent, use [`with_locked_node_and_parent`].
+/// 要获取 node 与 parent 的锁，请使用 [`with_locked_node_and_parent`]。
 fn move_children_to_parent(node: &mut Inner, parent: &mut Inner) {
-    // Pre-allocate in the parent, for performance
+    // 出于性能考虑，先在父节点中预留容量。
     parent.children.reserve(node.children.len());
 
     for child in std::mem::take(&mut node.children) {
@@ -213,27 +201,25 @@ fn move_children_to_parent(node: &mut Inner, parent: &mut Inner) {
     }
 }
 
-/// Removes a child from the parent.
+/// 从父节点中移除一个子节点。
 ///
-/// `parent` MUST be the parent of `node`.
-/// To acquire the locks for node and parent, use [`with_locked_node_and_parent`].
+/// `parent` 必须是 `node` 的父节点。
+/// 要获取 node 与 parent 的锁，请使用 [`with_locked_node_and_parent`]。
 fn remove_child(parent: &mut Inner, mut node: MutexGuard<'_, Inner>) {
-    // Query the position from where to remove a node
+    // 取出要移除节点所在的位置
     let pos = node.parent_idx;
     node.parent = None;
     node.parent_idx = 0;
 
-    // Unlock node, so that only one child at a time is locked.
-    // Otherwise we would violate the lock order (see 'deadlock safety') as we
-    // don't know the creation order of the child nodes
+    // 解锁 node，使得任意时刻只有一个子节点处于加锁状态。
+    // 否则就会违反加锁顺序（见“死锁安全性”），因为我们并不知道各子节点之间的创建顺序。
     drop(node);
 
-    // If `node` is the last element in the list, we don't need any swapping
+    // 如果 `node` 是列表中的最后一个元素，就不需要做任何交换
     if parent.children.len() == pos + 1 {
         parent.children.pop().unwrap();
     } else {
-        // If `node` is not the last element in the list, we need to
-        // replace it with the last element
+        // 如果 `node` 不是列表中的最后一个元素，就用最后一个元素来替换它
         let replacement_child = parent.children.pop().unwrap();
         replacement_child.inner.lock().unwrap().parent_idx = pos;
         parent.children[pos] = replacement_child;
@@ -245,21 +231,20 @@ fn remove_child(parent: &mut Inner, mut node: MutexGuard<'_, Inner>) {
     }
 }
 
-/// Increases the reference count of handles.
+/// 增加句柄的引用计数。
 pub(crate) fn increase_handle_refcount(node: &Arc<TreeNode>) {
     let mut locked_node = node.inner.lock().unwrap();
 
-    // Once no handles are left over, the node gets detached from the tree.
-    // There should never be a new handle once all handles are dropped.
+    // 一旦不再有任何句柄存活，节点就会从树中被摘除。
+    // 而当所有句柄都被丢弃之后，就不应当再出现新的句柄。
     assert!(locked_node.num_handles > 0);
 
     locked_node.num_handles += 1;
 }
 
-/// Decreases the reference count of handles.
+/// 减少句柄的引用计数。
 ///
-/// Once no handle is left, we can remove the node from the
-/// tree and connect its parent directly to its children.
+/// 一旦再无句柄存活，我们就可以把该节点从树中移除，并把它的父节点直接连到它的子节点上。
 pub(crate) fn decrease_handle_refcount(node: &Arc<TreeNode>) {
     let num_handles = {
         let mut locked_node = node.inner.lock().unwrap();
@@ -269,23 +254,21 @@ pub(crate) fn decrease_handle_refcount(node: &Arc<TreeNode>) {
 
     if num_handles == 0 {
         with_locked_node_and_parent(node, |mut node, parent| {
-            // Remove the node from the tree
+            // 把节点从树中移除
             match parent {
                 Some(mut parent) => {
-                    // As we want to remove ourselves from the tree,
-                    // we have to move the children to the parent, so that
-                    // they still receive the cancellation event without us.
-                    // Moving them does not violate invariant #1.
+                    // 由于我们想把自己从树中摘掉，必须先把子节点转移给父节点，
+                    // 这样它们在没有我们的情况下仍能收到取消事件。
+                    // 这样的转移不会违反不变量 #1。
                     move_children_to_parent(&mut node, &mut parent);
 
-                    // Remove the node from the parent
+                    // 把节点从父节点中移除
                     remove_child(&mut parent, node);
                 }
                 None => {
-                    // Due to invariant #1, we can assume that our
-                    // children can no longer be cancelled through us.
-                    // (as we now have neither a parent nor handles)
-                    // Therefore we can disconnect them.
+                    // 根据不变量 #1，可以断定我们的子节点已无法再通过我们被取消
+                    //（因为此刻我们既没有父节点、也没有句柄）。
+                    // 因此可以直接断开它们的连接。
                     disconnect_children(&mut node);
                 }
             }
@@ -293,7 +276,7 @@ pub(crate) fn decrease_handle_refcount(node: &Arc<TreeNode>) {
     }
 }
 
-/// Cancels a node and its children.
+/// 取消一个节点及其所有子节点。
 pub(crate) fn cancel(node: &Arc<TreeNode>) {
     let mut locked_node = node.inner.lock().unwrap();
 
@@ -301,47 +284,45 @@ pub(crate) fn cancel(node: &Arc<TreeNode>) {
         return;
     }
 
-    // One by one, adopt grandchildren and then cancel and detach the child
+    // 逐个处理：先收养孙节点，再取消并断开该子节点
     while let Some(child) = locked_node.children.pop() {
-        // This can't deadlock because the mutex we are already
-        // holding is the parent of child.
+        // 这里不会死锁，因为我们已经持有的锁正是 child 的父节点。
         let mut locked_child = child.inner.lock().unwrap();
 
-        // Detach the child from node
-        // No need to modify node.children, as the child already got removed with `.pop`
+        // 把子节点从 node 上断开
+        // 无需修改 node.children，因为该子节点已经通过 `.pop` 被移除了
         locked_child.parent = None;
         locked_child.parent_idx = 0;
 
-        // If child is already cancelled, detaching is enough
+        // 如果子节点已经被取消，断开连接就足够了
         if locked_child.is_cancelled {
             continue;
         }
 
-        // Cancel or adopt grandchildren
+        // 取消或收养孙节点
         while let Some(grandchild) = locked_child.children.pop() {
-            // This can't deadlock because the two mutexes we are already
-            // holding is the parent and grandparent of grandchild.
+            // 这里不会死锁，因为我们已经持有的两个锁正是 grandchild 的父节点与祖父节点。
             let mut locked_grandchild = grandchild.inner.lock().unwrap();
 
-            // Detach the grandchild
+            // 断开孙节点
             locked_grandchild.parent = None;
             locked_grandchild.parent_idx = 0;
 
-            // If grandchild is already cancelled, detaching is enough
+            // 如果孙节点已经被取消，断开连接就足够了
             if locked_grandchild.is_cancelled {
                 continue;
             }
 
-            // For performance reasons, only adopt grandchildren that have children.
-            // Otherwise, just cancel them right away, no need for another iteration.
+            // 出于性能考虑，只收养那些自己还有子节点的孙节点。
+            // 否则直接就地取消它们即可，无需再多一轮迭代。
             if locked_grandchild.children.is_empty() {
-                // Cancel the grandchild
+                // 取消该孙节点
                 locked_grandchild.is_cancelled = true;
                 locked_grandchild.children = Vec::new();
                 drop(locked_grandchild);
                 grandchild.waker.notify_waiters();
             } else {
-                // Otherwise, adopt grandchild
+                // 否则，收养该孙节点
                 locked_grandchild.parent = Some(node.clone());
                 locked_grandchild.parent_idx = locked_node.children.len();
                 drop(locked_grandchild);
@@ -349,17 +330,17 @@ pub(crate) fn cancel(node: &Arc<TreeNode>) {
             }
         }
 
-        // Cancel the child
+        // 取消该子节点
         locked_child.is_cancelled = true;
         locked_child.children = Vec::new();
         drop(locked_child);
         child.waker.notify_waiters();
 
-        // Now the child is cancelled and detached and all its children are adopted.
-        // Just continue until all (including adopted) children are cancelled and detached.
+        // 至此该子节点已被取消并断开，其所有子节点也已被收养。
+        // 继续循环即可，直到所有（包括被收养的）子节点都被取消并断开。
     }
 
-    // Cancel the node itself.
+    // 取消节点自身。
     locked_node.is_cancelled = true;
     locked_node.children = Vec::new();
     drop(locked_node);

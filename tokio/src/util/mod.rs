@@ -17,17 +17,17 @@ pub(crate) use blocking_check::check_socket_for_blocking;
 pub(crate) mod metric_atomics;
 
 #[cfg(any(
-    // io driver uses `WakeList` directly
+    // I/O driver 会直接使用 `WakeList`。
     feature = "net",
     feature = "process",
-    // `sync` enables `Notify` and `batch_semaphore`, which require `WakeList`.
+    // `sync` 启用的 `Notify` 和 `batch_semaphore` 需要 `WakeList`。
     feature = "sync",
-    // `fs` uses `batch_semaphore`, which requires `WakeList`.
+    // `fs` 使用 `batch_semaphore`，因此也需要 `WakeList`。
     feature = "fs",
-    // rt and signal use `Notify`, which requires `WakeList`.
+    // `rt` 和 `signal` 使用 `Notify`，因此需要 `WakeList`。
     feature = "rt",
     feature = "signal",
-    // time driver uses `WakeList` in `Handle::process_at_time`.
+    // time driver 在 `Handle::process_at_time` 中使用 `WakeList`。
     feature = "time",
 ))]
 mod wake_list;
@@ -103,8 +103,8 @@ cfg_io_driver_impl! {
 
 use std::{ops::DerefMut, pin::Pin};
 
-/// Copy of [`std::pin::Pin::as_deref_mut`].
-// TODO: Remove this once we bump the MSRV to 1.84.
+/// [`std::pin::Pin::as_deref_mut`] 的本地副本。
+// TODO: MSRV 提升到 1.84 后移除。
 pub(crate) fn pin_as_deref_mut<P: DerefMut>(ptr: Pin<&mut Pin<P>>) -> Pin<&mut P::Target> {
     unsafe { ptr.get_unchecked_mut() }.as_mut()
 }

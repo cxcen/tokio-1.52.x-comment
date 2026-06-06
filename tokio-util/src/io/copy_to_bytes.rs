@@ -6,10 +6,16 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 pin_project! {
-    /// A helper that wraps a [`Sink`]`<`[`Bytes`]`>` and converts it into a
-    /// [`Sink`]`<&'a [u8]>` by copying each byte slice into an owned [`Bytes`].
+    /// 一个包裹 [`Sink`]`<`[`Bytes`]`>` 的辅助适配器，把它转换成
+    /// [`Sink`]`<&'a [u8]>`：在 `start_send` 时把传入的字节切片复制进一个
+    /// 拥有所有权的 [`Bytes`]，再转交给内部 sink。
     ///
-    /// See the documentation for [`SinkWriter`] for an example.
+    /// 这里之所以需要「复制」，是因为 `&[u8]` 只是借用，而内部 sink 接收的
+    /// `Bytes` 需要自有所有权；`Bytes::copy_from_slice` 会分配一块新内存并拷贝
+    /// 数据。其余 sink 协议方法（`poll_ready` / `poll_flush` / `poll_close`）
+    /// 都原样转发给内部 sink，不引入额外缓冲或状态。
+    ///
+    /// 用法示例见 [`SinkWriter`] 的文档。
     ///
     /// [`Bytes`]: bytes::Bytes
     /// [`SinkWriter`]: crate::io::SinkWriter
@@ -22,22 +28,22 @@ pin_project! {
 }
 
 impl<S> CopyToBytes<S> {
-    /// Creates a new [`CopyToBytes`].
+    /// 新建一个 [`CopyToBytes`]。
     pub fn new(inner: S) -> Self {
         Self { inner }
     }
 
-    /// Gets a reference to the underlying sink.
+    /// 获取底层 sink 的共享引用。
     pub fn get_ref(&self) -> &S {
         &self.inner
     }
 
-    /// Gets a mutable reference to the underlying sink.
+    /// 获取底层 sink 的可变引用。
     pub fn get_mut(&mut self) -> &mut S {
         &mut self.inner
     }
 
-    /// Consumes this [`CopyToBytes`], returning the underlying sink.
+    /// 消费该 [`CopyToBytes`]，取回底层 sink。
     pub fn into_inner(self) -> S {
         self.inner
     }

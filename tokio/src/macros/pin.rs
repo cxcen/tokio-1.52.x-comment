@@ -1,18 +1,17 @@
-/// Pins a value on the stack.
+/// 将值固定在栈上。
 ///
-/// Calls to `async fn` return anonymous [`Future`] values that are `!Unpin`.
-/// These values must be pinned before they can be polled. Calling `.await` will
-/// handle this, but consumes the future. If it is required to call `.await` on
-/// a `&mut _` reference, the caller is responsible for pinning the future.
+/// 调用 `async fn` 会返回匿名 [`Future`] 值，这类值通常是 `!Unpin`。
+/// 它们在被轮询前必须先被 pin 住。直接调用 `.await` 会处理 pinning，
+/// 但也会消费该 future；如果需要在 `&mut _` 引用上调用 `.await`，
+/// 调用者就必须先负责 pin 住这个 future。
 ///
-/// Pinning may be done by allocating with [`Box::pin`] or by using the stack
-/// with the `pin!` macro.
+/// Pinning 可以通过 [`Box::pin`] 分配到堆上完成，也可以使用 `pin!` 宏在栈上完成。
 ///
-/// The following will **fail to compile**:
+/// 下面的代码会 **编译失败**：
 ///
 /// ```compile_fail
 /// async fn my_async_fn() {
-///     // async logic here
+///     // 这里是异步逻辑。
 /// }
 ///
 /// #[tokio::main]
@@ -22,13 +21,13 @@
 /// }
 /// ```
 ///
-/// To make this work requires pinning:
+/// 要让它正常工作，需要先进行 pinning：
 ///
 /// ```
 /// use tokio::pin;
 ///
 /// async fn my_async_fn() {
-///     // async logic here
+///     // 这里是异步逻辑。
 /// }
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -40,22 +39,21 @@
 /// # }
 /// ```
 ///
-/// Pinning is useful when using `select!` and stream operators that require `T:
-/// Stream + Unpin`.
+/// 使用 `select!`，以及使用要求 `T: Stream + Unpin` 的 stream 操作符时，
+/// pinning 会很有用。
 ///
 /// [`Future`]: trait@std::future::Future
 /// [`Box::pin`]: std::boxed::Box::pin
 ///
-/// # Usage
+/// # 用法
 ///
-/// The `pin!` macro takes **identifiers** as arguments. It does **not** work
-/// with expressions.
+/// `pin!` 宏接受 **标识符** 作为参数。它 **不能** 直接作用于表达式。
 ///
-/// The following does not compile as an expression is passed to `pin!`.
+/// 下面的代码把表达式传给了 `pin!`，因此无法编译。
 ///
 /// ```compile_fail
 /// async fn my_async_fn() {
-///     // async logic here
+///     // 这里是异步逻辑。
 /// }
 ///
 /// #[tokio::main]
@@ -65,16 +63,16 @@
 /// }
 /// ```
 ///
-/// # Examples
+/// # 示例
 ///
-/// Using with select:
+/// 与 `select!` 配合使用：
 ///
 /// ```
 /// use tokio::{pin, select};
 /// use tokio_stream::{self as stream, StreamExt};
 ///
 /// async fn my_async_fn() {
-///     // async logic here
+///     // 这里是异步逻辑。
 /// }
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -87,7 +85,7 @@
 /// loop {
 ///     select! {
 ///         _ = &mut future => {
-///             // Stop looping `future` will be polled after completion
+///             // `future` 完成后停止循环，避免继续轮询它。
 ///             break;
 ///         }
 ///         Some(val) = stream.next() => {
@@ -98,14 +96,14 @@
 /// # }
 /// ```
 ///
-/// Because assigning to a variable followed by pinning is common, there is also
-/// a variant of the macro that supports doing both in one go.
+/// 由于“先赋值给变量，再 pin 住变量”很常见，该宏还提供了一个变体，
+/// 可以一次性完成这两步。
 ///
 /// ```
 /// use tokio::{pin, select};
 ///
 /// async fn my_async_fn() {
-///     // async logic here
+///     // 这里是异步逻辑。
 /// }
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -124,10 +122,9 @@
 #[macro_export]
 macro_rules! pin {
     ($($x:ident),*) => { $(
-        // Move the value to ensure that it is owned
+        // 移动该值，确保当前绑定拥有它。
         let mut $x = $x;
-        // Shadow the original binding so that it can't be directly accessed
-        // ever again.
+        // 遮蔽原始绑定，避免之后再直接访问未 pin 的值。
         #[allow(unused_mut)]
         let mut $x = unsafe {
             $crate::macros::support::Pin::new_unchecked(&mut $x)

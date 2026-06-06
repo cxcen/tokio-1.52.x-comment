@@ -6,13 +6,17 @@ use std::{cmp, fmt, io, str};
 
 const DEFAULT_SEEK_DELIMITERS: &[u8] = b",;\n\r";
 const DEFAULT_SEQUENCE_WRITER: &[u8] = b",";
-/// A simple [`Decoder`] and [`Encoder`] implementation that splits up data into chunks based on any character in the given delimiter string.
+/// 一个 [`Decoder`] / [`Encoder`] 实现：按「给定分隔符集合中的任意一个字符」把数据切分成块。
+///
+/// 与 `LinesCodec` 只认 `\n` 不同，本编解码器接受**一组**分隔符——只要遇到其中任意一个字节，
+/// 就在该处断开一块。解码产出的是 [`Bytes`]（不强制 UTF-8 校验）。编码时则在每块之后追加
+/// 一段固定的「序列写出分隔符」(`sequence_writer`)。
 ///
 /// [`Decoder`]: crate::codec::Decoder
 /// [`Encoder`]: crate::codec::Encoder
 ///
-/// # Example
-/// Decode string of bytes containing various different delimiters.
+/// # 示例
+/// 解码一段包含多种不同分隔符的字节串。
 ///
 /// [`BytesMut`]: bytes::BytesMut
 /// [`Error`]: std::io::Error
@@ -39,37 +43,33 @@ const DEFAULT_SEQUENCE_WRITER: &[u8] = b",";
 ///
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct AnyDelimiterCodec {
-    // Stored index of the next index to examine for the delimiter character.
-    // This is used to optimize searching.
-    // For example, if `decode` was called with `abc` and the delimiter is '{}', it would hold `3`,
-    // because that is the next index to examine.
-    // The next time `decode` is called with `abcde}`, the method will
-    // only look at `de}` before returning.
+    // 下次搜索分隔符时应从缓冲区的哪个下标开始检查（搜索优化用）。
+    // 例如：若以 `abc` 调用 `decode` 而分隔符是 `{}`，这里会记成 `3`，因为下标 3
+    // 是下一个待检查的位置。等下次以 `abcde}` 调用时，方法只需检查 `de}`，
+    // 不必重新扫描已看过的 `abc`。
     next_index: usize,
 
-    /// The maximum length for a given chunk. If `usize::MAX`, chunks will be
-    /// read until a delimiter character is reached.
+    /// 单块允许的最大长度。若为 `usize::MAX`，则一直读到遇见分隔符为止（无上限）。
     max_length: usize,
 
-    /// Are we currently discarding the remainder of a chunk which was over
-    /// the length limit?
+    /// 当前是否正处于「丢弃一块剩余部分」的状态——即某块已超过长度上限，正在把它
+    /// 余下的字节一直丢弃到下一个分隔符为止。
     is_discarding: bool,
 
-    /// The bytes that are using for search during decode
+    /// 解码时用于搜索的分隔符字节集合；命中其中任意一个字节即视为块边界。
     seek_delimiters: Vec<u8>,
 
-    /// The bytes that are using for encoding
+    /// 编码时追加在每块之后的分隔符字节序列。
     sequence_writer: Vec<u8>,
 }
 
 impl AnyDelimiterCodec {
-    /// Returns a `AnyDelimiterCodec` for splitting up data into chunks.
+    /// 返回一个用于按分隔符切块的 `AnyDelimiterCodec`。
     ///
-    /// # Note
+    /// # 注意
     ///
-    /// The returned `AnyDelimiterCodec` will not have an upper bound on the length
-    /// of a buffered chunk. See the documentation for [`new_with_max_length`]
-    /// for information on why this could be a potential security risk.
+    /// 这样构造出的 `AnyDelimiterCodec` 对单块缓冲长度**没有上限**。关于为何这可能
+    /// 是安全隐患，参见 [`new_with_max_length`] 的文档。
     ///
     /// [`new_with_max_length`]: crate::codec::AnyDelimiterCodec::new_with_max_length()
     pub fn new(seek_delimiters: Vec<u8>, sequence_writer: Vec<u8>) -> AnyDelimiterCodec {
@@ -82,22 +82,18 @@ impl AnyDelimiterCodec {
         }
     }
 
-    /// Returns a `AnyDelimiterCodec` with a maximum chunk length limit.
+    /// 返回一个带「单块最大长度」限制的 `AnyDelimiterCodec`。
     ///
-    /// If this is set, calls to `AnyDelimiterCodec::decode` will return a
-    /// [`AnyDelimiterCodecError`] when a chunk exceeds the length limit. Subsequent calls
-    /// will discard up to `limit` bytes from that chunk until a delimiter
-    /// character is reached, returning `None` until the delimiter over the limit
-    /// has been fully discarded. After that point, calls to `decode` will
-    /// function as normal.
+    /// 设置该限制后，当某一块超过长度上限时，`AnyDelimiterCodec::decode` 会返回
+    /// [`AnyDelimiterCodecError`]。其后的若干次调用会从该块中持续丢弃至多 `limit`
+    /// 字节，直到遇到分隔符；在「超限的那一块」被完整丢弃之前，这些调用一律返回
+    /// `None`。该块被丢尽之后，`decode` 恢复正常工作。
     ///
-    /// # Note
+    /// # 注意
     ///
-    /// Setting a length limit is highly recommended for any `AnyDelimiterCodec` which
-    /// will be exposed to untrusted input. Otherwise, the size of the buffer
-    /// that holds the chunk currently being read is unbounded. An attacker could
-    /// exploit this unbounded buffer by sending an unbounded amount of input
-    /// without any delimiter characters, causing unbounded memory consumption.
+    /// 凡是会接触不可信输入的 `AnyDelimiterCodec`，都强烈建议设置长度上限。否则，存放
+    /// 「当前正在读取的块」的缓冲区大小是无界的：攻击者可以持续发送不含任何分隔符的数据，
+    /// 迫使内存无限增长（拒绝服务）。
     ///
     /// [`AnyDelimiterCodecError`]: crate::codec::AnyDelimiterCodecError
     pub fn new_with_max_length(
@@ -111,7 +107,7 @@ impl AnyDelimiterCodec {
         }
     }
 
-    /// Returns the maximum chunk length when decoding.
+    /// 返回解码时的单块最大长度。
     ///
     /// ```
     /// use std::usize;
@@ -137,8 +133,8 @@ impl Decoder for AnyDelimiterCodec {
 
     fn decode(&mut self, buf: &mut BytesMut) -> Result<Option<Bytes>, AnyDelimiterCodecError> {
         loop {
-            // Determine how far into the buffer we'll search for a delimiter. If
-            // there's no max_length set, we'll read to the end of the buffer.
+            // 确定本次在缓冲区中搜索分隔符的上界：若设置了 max_length，则最多搜索到
+            // `max_length + 1`（多看一位以便检测「超限」），否则搜索到缓冲区末尾。
             let read_to = cmp::min(self.max_length.saturating_add(1), buf.len());
 
             let new_chunk_offset = buf[self.next_index..read_to]
@@ -147,17 +143,15 @@ impl Decoder for AnyDelimiterCodec {
 
             match (self.is_discarding, new_chunk_offset) {
                 (true, Some(offset)) => {
-                    // If we found a new chunk, discard up to that offset and
-                    // then stop discarding. On the next iteration, we'll try
-                    // to read a chunk normally.
+                    // 处于丢弃状态且找到了分隔符：把直到该分隔符（含）的字节全部丢弃，
+                    // 然后退出丢弃状态。下一轮循环将恢复正常读取一块。
                     buf.advance(offset + self.next_index + 1);
                     self.is_discarding = false;
                     self.next_index = 0;
                 }
                 (true, None) => {
-                    // Otherwise, we didn't find a new chunk, so we'll discard
-                    // everything we read. On the next iteration, we'll continue
-                    // discarding up to max_len bytes unless we find a new chunk.
+                    // 处于丢弃状态但没找到分隔符：把已检查过的字节全部丢弃。下一轮继续
+                    // 丢弃（至多 max_len 字节），直到找到分隔符为止。
                     buf.advance(read_to);
                     self.next_index = 0;
                     if buf.is_empty() {
@@ -165,24 +159,25 @@ impl Decoder for AnyDelimiterCodec {
                     }
                 }
                 (false, Some(offset)) => {
-                    // Found a chunk!
+                    // 找到了一块！
                     let new_chunk_index = offset + self.next_index;
                     self.next_index = 0;
+                    // split_to 取出含分隔符在内的这一块，再 truncate 掉末尾的分隔符字节，
+                    // 然后 freeze 成不可变的 `Bytes` 返回（零拷贝，共享底层分配）。
                     let mut chunk = buf.split_to(new_chunk_index + 1);
                     chunk.truncate(chunk.len() - 1);
                     let chunk = chunk.freeze();
                     return Ok(Some(chunk));
                 }
                 (false, None) if buf.len() > self.max_length => {
-                    // Reached the maximum length without finding a
-                    // new chunk, return an error and start discarding on the
-                    // next call.
+                    // 已读到长度上限仍未发现分隔符：返回错误，并在下一次调用时进入丢弃
+                    // 状态，把这条超长块的剩余部分丢弃掉。
                     self.is_discarding = true;
                     return Err(AnyDelimiterCodecError::MaxChunkLengthExceeded);
                 }
                 (false, None) => {
-                    // We didn't find a chunk or reach the length limit, so the next
-                    // call will resume searching at the current offset.
+                    // 既没凑齐一块也没到长度上限：记下当前进度，下次调用从这里继续搜索，
+                    // 并返回 None 以请求更多数据。
                     self.next_index = read_to;
                     return Ok(None);
                 }
@@ -194,7 +189,7 @@ impl Decoder for AnyDelimiterCodec {
         Ok(match self.decode(buf)? {
             Some(frame) => Some(frame),
             None => {
-                // return remaining data, if any
+                // 流已结束、却没有以分隔符收尾：把缓冲区中剩余的数据作为最后一块返回。
                 if buf.is_empty() {
                     None
                 } else {
@@ -215,6 +210,7 @@ where
 
     fn encode(&mut self, chunk: T, buf: &mut BytesMut) -> Result<(), AnyDelimiterCodecError> {
         let chunk = chunk.as_ref();
+        // 预留「块内容 + 序列写出分隔符」的空间，避免两次写入各触发一次重分配。
         buf.reserve(chunk.len() + self.sequence_writer.len());
         buf.put(chunk.as_bytes());
         buf.put(self.sequence_writer.as_ref());
@@ -232,12 +228,12 @@ impl Default for AnyDelimiterCodec {
     }
 }
 
-/// An error occurred while encoding or decoding a chunk.
+/// 编码或解码一块数据时发生的错误。
 #[derive(Debug)]
 pub enum AnyDelimiterCodecError {
-    /// The maximum chunk length was exceeded.
+    /// 超过了单块最大长度限制。
     MaxChunkLengthExceeded,
-    /// An IO error occurred.
+    /// 发生了底层 I/O 错误。
     Io(io::Error),
 }
 

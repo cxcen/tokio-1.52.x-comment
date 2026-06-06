@@ -9,12 +9,14 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 use tokio::task::{spawn_local, JoinHandle, LocalSet};
 
-/// A cloneable handle to a local pool, used for spawning `!Send` tasks.
+/// 指向本地任务池的可克隆句柄，用于派生 `!Send` 的任务。
 ///
-/// Internally the local pool uses a [`tokio::task::LocalSet`] for each worker thread
-/// in the pool. Consequently you can also use [`tokio::task::spawn_local`] (which will
-/// execute on the same thread) inside the Future you supply to the various spawn methods
-/// of `LocalPoolHandle`.
+/// 内部为池中**每个工作线程**各维护一个 [`tokio::task::LocalSet`]（运行在该线程独立的
+/// current-thread 运行时上）。因此，你也可以在交给各 `spawn_*` 方法的 future 内部使用
+/// [`tokio::task::spawn_local`]——它会在同一个工作线程上执行。
+///
+/// 由于任务被“钉”在某个工作线程上、不会跨线程迁移，future 本身无需是 `Send`；但负责**构造**
+/// 该 future 的 [`FnOnce`] 闭包仍需 `Send`，因为它要被发送到目标工作线程后才在那里被调用。
 ///
 /// [`tokio::task::LocalSet`]: tokio::task::LocalSet
 /// [`tokio::task::spawn_local`]: tokio::task::spawn_local
@@ -56,12 +58,12 @@ pub struct LocalPoolHandle {
 }
 
 impl LocalPoolHandle {
-    /// Create a new pool of threads to handle `!Send` tasks. Spawn tasks onto this
-    /// pool via [`LocalPoolHandle::spawn_pinned`].
+    /// 新建一个用于处理 `!Send` 任务的线程池。通过
+    /// [`LocalPoolHandle::spawn_pinned`] 把任务派生到该池上。
     ///
     /// # Panics
     ///
-    /// Panics if the pool size is less than one.
+    /// 当 `pool_size` 小于 1 时 panic。
     #[track_caller]
     pub fn new(pool_size: usize) -> LocalPoolHandle {
         assert!(pool_size > 0);
@@ -75,14 +77,13 @@ impl LocalPoolHandle {
         LocalPoolHandle { pool }
     }
 
-    /// Returns the number of threads of the Pool.
+    /// 返回池中工作线程的数量。
     #[inline]
     pub fn num_threads(&self) -> usize {
         self.pool.workers.len()
     }
 
-    /// Returns the number of tasks scheduled on each worker. The indices of the
-    /// worker threads correspond to the indices of the returned `Vec`.
+    /// 返回每个工作线程上已调度的任务数。返回 `Vec` 的下标与工作线程的下标一一对应。
     pub fn get_task_loads_for_each_worker(&self) -> Vec<usize> {
         self.pool
             .workers
@@ -91,9 +92,12 @@ impl LocalPoolHandle {
             .collect::<Vec<_>>()
     }
 
-    /// Spawn a task onto a worker thread and pin it there so it can't be moved
-    /// off of the thread. Note that the future is not [`Send`], but the
-    /// [`FnOnce`] which creates it is.
+    /// 把任务派生到某个工作线程上并将其“钉住”，使其无法迁移到其他线程。注意：future 本身
+    /// 不要求 [`Send`]，但创建它的 [`FnOnce`] 闭包要求 `Send`（因为闭包要被发送到目标线程
+    /// 后再执行）。
+    ///
+    /// 选择的是当前任务数最少的工作线程；若要指定具体线程，使用
+    /// [`spawn_pinned_by_idx`](Self::spawn_pinned_by_idx)。
     ///
     /// # Examples
     /// ```
@@ -134,20 +138,18 @@ impl LocalPoolHandle {
             .spawn_pinned(create_task, WorkerChoice::LeastBurdened)
     }
 
-    /// Differs from `spawn_pinned` only in that you can choose a specific worker thread
-    /// of the pool, whereas `spawn_pinned` chooses the worker with the smallest
-    /// number of tasks scheduled.
+    /// 与 `spawn_pinned` 的唯一区别在于：本方法可指定具体的工作线程，而 `spawn_pinned`
+    /// 会自动选择当前任务数最少的工作线程。
     ///
-    /// A worker thread is chosen by index. Indices are 0 based and the largest index
-    /// is given by `num_threads() - 1`
+    /// 工作线程按下标选择。下标从 0 开始，最大值为 `num_threads() - 1`。
     ///
     /// # Panics
     ///
-    /// This method panics if the index is out of bounds.
+    /// 当 `idx` 越界时 panic。
     ///
     /// # Examples
     ///
-    /// This method can be used to spawn a task on all worker threads of the pool:
+    /// 本方法可用于在池中**每个**工作线程上各派生一个任务：
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -207,7 +209,17 @@ struct LocalPool {
 }
 
 impl LocalPool {
-    /// Spawn a `?Send` future onto a worker
+    /// 把一个 `?Send` 的 future 派生到某个工作线程上。
+    ///
+    /// 整体流程跨越了三层执行环境，需特别留意所有权的传递：
+    ///
+    /// 1. 选定工作线程（并据 `worker_choice` 递增其任务计数，由 `job_guard` 负责在结束时
+    ///    回落）。
+    /// 2. 在该工作线程的运行时上派生一个“代理 future”，使本方法能**立即**返回一个 join
+    ///    handle，而不必等待真正的 `spawn_local` 完成。
+    /// 3. 代理 future 把“构造并 `spawn_local` 目标 future”的闭包通过 channel 发送给该线程上
+    ///    运行 `LocalSet` 的任务，再经 oneshot 取回目标任务的 join handle，最后 `.await` 它
+    ///    并把结果（或 panic）转发出去。
     #[track_caller]
     fn spawn_pinned<F, Fut>(
         &self,
@@ -227,60 +239,56 @@ impl LocalPool {
         };
         let worker_spawner = worker.spawner.clone();
 
-        // Spawn a future onto the worker's runtime so we can immediately return
-        // a join handle.
+        // 在工作线程的运行时上派生一个 future，以便能立即返回 join handle。
         worker.runtime_handle.spawn(async move {
-            // Move the job guard into the task
+            // 把任务计数守卫 move 进本任务，使计数在本任务结束时才回落。
             let _job_guard = job_guard;
 
-            // Propagate aborts via Abortable/AbortHandle
+            // 借助 Abortable/AbortHandle 传播“取消”：当本代理任务被中止（其 future 被 drop）
+            // 时，`_abort_guard` 的析构会调用 abort，从而连带中止真正的目标任务。
             let (abort_handle, abort_registration) = AbortHandle::new_pair();
             let _abort_guard = AbortGuard(abort_handle);
 
-            // Inside the future we can't run spawn_local yet because we're not
-            // in the context of a LocalSet. We need to send create_task to the
-            // LocalSet task for spawning.
+            // 在这个 future 内部还不能直接 `spawn_local`，因为此处并不在 `LocalSet` 的上下文
+            // 里。于是把 `create_task` 打包成一个闭包，发送给 `LocalSet` 任务去执行。
             let spawn_task = Box::new(move || {
-                // Once we're in the LocalSet context we can call spawn_local
+                // 进入 `LocalSet` 上下文后才能调用 `spawn_local`。
                 let join_handle =
                     spawn_local(
                         async move { Abortable::new(create_task(), abort_registration).await },
                     );
 
-                // Send the join handle back to the spawner. If sending fails,
-                // we assume the parent task was canceled, so cancel this task
-                // as well.
+                // 把 join handle 经 oneshot 送回派生方。若发送失败，说明父任务（接收端）已被
+                // 取消，于是同样中止这个刚派生的本地任务。
                 if let Err(join_handle) = sender.send(join_handle) {
                     join_handle.abort()
                 }
             });
 
-            // Send the callback to the LocalSet task
+            // 把上述闭包发送给 `LocalSet` 任务。
             if let Err(e) = worker_spawner.send(spawn_task) {
-                // Propagate the error as a panic in the join handle.
+                // 发送失败：以 panic 形式经由本任务的 join handle 向外传播错误。
                 panic!("Failed to send job to worker: {e}");
             }
 
-            // Wait for the task's join handle
+            // 等待目标任务的 join handle 回传。
             let join_handle = match receiver.await {
                 Ok(handle) => handle,
                 Err(e) => {
-                    // We sent the task successfully, but failed to get its
-                    // join handle... We assume something happened to the worker
-                    // and the task was not spawned. Propagate the error as a
-                    // panic in the join handle.
+                    // 闭包已成功发出，却没能取回 join handle……推断工作线程出了问题、任务并未
+                    // 被真正派生。以 panic 形式经由本任务的 join handle 向外传播错误。
                     panic!("Worker failed to send join handle: {e}");
                 }
             };
 
-            // Wait for the task to complete
+            // 等待目标任务完成。
             let join_result = join_handle.await;
 
             match join_result {
                 Ok(Ok(output)) => output,
                 Ok(Err(_)) => {
-                    // Pinned task was aborted. But that only happens if this
-                    // task is aborted. So this is an impossible branch.
+                    // 目标任务被 `Abortable` 中止。但这只会在“本代理任务自身被中止”时发生，
+                    // 而那种情况下本任务早已不再运行，不可能走到这里——故此分支不可达。
                     unreachable!(
                         "Reaching this branch means this task was previously \
                          aborted but it continued running anyways"
@@ -288,16 +296,15 @@ impl LocalPool {
                 }
                 Err(e) => {
                     if e.is_panic() {
+                        // 目标任务 panic：还原其 panic，保留原始负载。
                         std::panic::resume_unwind(e.into_panic());
                     } else if e.is_cancelled() {
-                        // No one else should have the join handle, so this is
-                        // unexpected. Forward this error as a panic in the join
-                        // handle.
+                        // join handle 不应被其他任何人持有，因此“被取消”是意料之外的。把它
+                        // 作为 panic 经由本任务的 join handle 转发出去。
                         panic!("spawn_pinned task was canceled: {e}");
                     } else {
-                        // Something unknown happened (not a panic or
-                        // cancellation). Forward this error as a panic in the
-                        // join handle.
+                        // 既非 panic 也非取消的未知错误。同样作为 panic 经由本任务的 join
+                        // handle 转发出去。
                         panic!("spawn_pinned task failed: {e}");
                     }
                 }
@@ -305,12 +312,10 @@ impl LocalPool {
         })
     }
 
-    /// Find the worker with the least number of tasks, increment its task
-    /// count, and return its handle. Make sure to actually spawn a task on
-    /// the worker so the task count is kept consistent with load.
+    /// 找出任务数最少的工作线程，递增其任务计数，并返回其句柄。调用方必须确实在该工作线程上
+    /// 派生一个任务，以保证任务计数与实际负载一致。
     ///
-    /// A job count guard is also returned to ensure the task count gets
-    /// decremented when the job is done.
+    /// 同时返回一个任务计数守卫（`JobCountGuard`），用于在任务结束时把计数减回去。
     fn find_and_incr_least_burdened_worker(&self) -> (&LocalWorkerHandle, JobCountGuard) {
         loop {
             let (worker, task_count) = self
@@ -320,8 +325,8 @@ impl LocalPool {
                 .min_by_key(|&(_, count)| count)
                 .expect("There must be more than one worker");
 
-            // Make sure the task count hasn't changed since when we choose this
-            // worker. Otherwise, restart the search.
+            // 用 CAS 确认自选定该工作线程以来其任务计数未被其他线程改动；若已改动则重新搜索。
+            // 成功分支用 SeqCst，失败分支用 Relaxed（失败时无需建立同步，下一轮会重读）。
             if worker
                 .task_count
                 .compare_exchange(
@@ -346,19 +351,18 @@ impl LocalPool {
     }
 }
 
-/// Automatically decrements a worker's job count when a job finishes (when
-/// this gets dropped).
+/// 在任务结束（即本守卫被 drop）时自动把对应工作线程的任务计数减一。
 struct JobCountGuard(Arc<AtomicUsize>);
 
 impl Drop for JobCountGuard {
     fn drop(&mut self) {
-        // Decrement the job count
+        // 任务计数减一。SeqCst 与递增侧保持一致的全序，便于 `find_and_incr_*` 的 CAS 观测。
         let previous_value = self.0.fetch_sub(1, Ordering::SeqCst);
         debug_assert!(previous_value >= 1);
     }
 }
 
-/// Calls abort on the handle when dropped.
+/// 在被 drop 时对其持有的 handle 调用 abort，用于把“代理任务被取消”传播为“目标任务被中止”。
 struct AbortGuard(AbortHandle);
 
 impl Drop for AbortGuard {
@@ -376,7 +380,10 @@ struct LocalWorkerHandle {
 }
 
 impl LocalWorkerHandle {
-    /// Create a new worker for executing pinned tasks
+    /// 新建一个用于执行钉住任务（pinned task）的工作线程。
+    ///
+    /// 它在一条独立的 OS 线程上启动一个 current-thread 运行时，并把该运行时的 `Handle` 留在
+    /// 主进程侧，从而可以从外部向这条线程派生任务。
     fn new_worker() -> LocalWorkerHandle {
         let (sender, receiver) = unbounded_channel();
         let runtime = Builder::new_current_thread()
@@ -402,26 +409,27 @@ impl LocalWorkerHandle {
         task_count: Arc<AtomicUsize>,
     ) {
         let local_set = LocalSet::new();
+        // 在 `LocalSet` 上下文中阻塞运行：不断接收派生闭包并执行（每个闭包内部会
+        // `spawn_local` 真正的目标 future）。当所有 `spawner` 发送端都被丢弃、channel 关闭
+        // 后，循环结束。
         local_set.block_on(&runtime, async {
             while let Some(spawn_task) = task_receiver.recv().await {
-                // Calls spawn_local(future)
+                // 执行闭包，即调用 spawn_local(future)。
                 (spawn_task)();
             }
         });
 
-        // If there are any tasks on the runtime associated with a LocalSet task
-        // that has already completed, but whose output has not yet been
-        // reported, let that task complete.
+        // 此时运行时上可能仍存在这样的任务：其对应的 `LocalSet` 任务（即 `spawn_pinned` 派生
+        // 的那个代理任务）已经完成，但它的输出还没来得及被上报。这里给这些任务一个完成的机会。
         //
-        // Since the task_count is decremented when the runtime task exits,
-        // reading that counter lets us know if any such tasks completed during
-        // the call to `block_on`.
+        // 由于运行时任务退出时会递减 task_count，读取这个计数即可判断在 `block_on` 期间是否
+        // 有此类任务完成。
         //
-        // Tasks on the LocalSet can't complete during this loop since they're
-        // stored on the LocalSet and we aren't accessing it.
+        // 注意：在本循环期间，`LocalSet` 上的任务不会完成——因为它们存放在 `LocalSet` 里，而
+        // 我们此刻并未驱动它。
         let mut previous_task_count = task_count.load(Ordering::SeqCst);
         loop {
-            // This call will also run tasks spawned on the runtime.
+            // 这次调用也会驱动运行时上派生的任务。
             runtime.block_on(tokio::task::yield_now());
             let new_task_count = task_count.load(Ordering::SeqCst);
             if new_task_count == previous_task_count {
@@ -431,14 +439,11 @@ impl LocalWorkerHandle {
             }
         }
 
-        // It's now no longer possible for a task on the runtime to be
-        // associated with a LocalSet task that has completed. Drop both the
-        // LocalSet and runtime to let tasks on the runtime be cancelled if and
-        // only if they are still on the LocalSet.
+        // 至此，运行时上已不可能再有“对应 `LocalSet` 任务已完成”的任务。先 drop `LocalSet`、
+        // 再 drop 运行时，使得当且仅当某个运行时任务仍挂在 `LocalSet` 上时它才会被取消。
         //
-        // Drop the LocalSet task first so that anyone awaiting the runtime
-        // JoinHandle will see the cancelled error after the LocalSet task
-        // destructor has completed.
+        // 必须**先** drop `LocalSet` 任务：这样任何等待运行时 JoinHandle 的人都会在
+        // `LocalSet` 任务的析构完成之后才观察到“被取消”错误（保证析构先于错误上报）。
         drop(local_set);
         drop(runtime);
     }

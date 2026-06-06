@@ -70,20 +70,17 @@ cfg_time! {
     pub use chunks_timeout::ChunksTimeout;
 }
 
-/// An extension trait for the [`Stream`] trait that provides a variety of
-/// convenient combinator functions.
+/// [`Stream`] trait 的扩展 trait，提供一系列方便的组合器（combinator）方法。
 ///
-/// Be aware that the `Stream` trait in Tokio is a re-export of the trait found
-/// in the [futures] crate, however both Tokio and futures provide separate
-/// `StreamExt` utility traits, and some utilities are only available on one of
-/// these traits. Click [here][futures-StreamExt] to see the other `StreamExt`
-/// trait in the futures crate.
+/// 请注意：Tokio 中的 `Stream` trait 实际上是 [futures] crate 中同名 trait 的
+/// 重导出；但 Tokio 与 futures **各自**提供了独立的 `StreamExt` 扩展 trait，
+/// 有些工具方法只存在于其中一个。点击 [这里][futures-StreamExt] 可查看 futures
+/// crate 中的另一个 `StreamExt`。
 ///
-/// If you need utilities from both `StreamExt` traits, you should prefer to
-/// import one of them, and use the other through the fully qualified call
-/// syntax. For example:
+/// 如果你需要同时用到两个 `StreamExt` 的方法，建议只 `use` 其中之一，另一个
+/// 通过完全限定调用语法来使用，以避免方法名冲突。例如：
 /// ```
-/// // import one of the traits:
+/// // 引入其中一个 trait：
 /// use futures::stream::StreamExt;
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() {
@@ -91,10 +88,10 @@ cfg_time! {
 /// let a = tokio_stream::iter(vec![1, 3, 5]);
 /// let b = tokio_stream::iter(vec![2, 4, 6]);
 ///
-/// // use the fully qualified call syntax for the other trait:
+/// // 对另一个 trait 使用完全限定调用语法：
 /// let merged = tokio_stream::StreamExt::merge(a, b);
 ///
-/// // use normal call notation for futures::stream::StreamExt::collect
+/// // 对 futures::stream::StreamExt::collect 使用普通调用语法
 /// let output: Vec<_> = merged.collect().await;
 /// assert_eq!(output, vec![1, 2, 3, 4, 5, 6]);
 /// # }
@@ -104,29 +101,25 @@ cfg_time! {
 /// [futures]: https://docs.rs/futures
 /// [futures-StreamExt]: https://docs.rs/futures/0.3/futures/stream/trait.StreamExt.html
 pub trait StreamExt: Stream {
-    /// Consumes and returns the next value in the stream or `None` if the
-    /// stream is finished.
+    /// 取出并返回流中的下一个值；若流已结束则返回 `None`。
     ///
-    /// Equivalent to:
+    /// 等价于：
     ///
     /// ```ignore
     /// async fn next(&mut self) -> Option<Self::Item>;
     /// ```
     ///
-    /// Note that because `next` doesn't take ownership over the stream,
-    /// the [`Stream`] type must be [`Unpin`]. If you want to use `next` with a
-    /// [`!Unpin`](Unpin) stream, you'll first have to pin the stream. This can
-    /// be done by boxing the stream using [`Box::pin`] or
-    /// pinning it to the stack using the `pin_mut!` macro from the `pin_utils`
-    /// crate.
+    /// 注意：由于 `next` 只借用而不获取流的所有权，所以 [`Stream`] 必须是
+    /// [`Unpin`]。若想对一个 [`!Unpin`](Unpin) 的流调用 `next`，需先将其固定
+    /// （pin）：可用 [`Box::pin`] 固定到堆上，或用 `pin_utils` crate 的
+    /// `pin_mut!` 宏固定到栈上。
     ///
-    /// # Cancel safety
+    /// # 取消安全性（Cancel safety）
     ///
-    /// This method is cancel safe. The returned future only
-    /// holds onto a reference to the underlying stream,
-    /// so dropping it will never lose a value.
+    /// 该方法是取消安全的。返回的 future 仅持有对底层流的引用，因此即便丢弃
+    /// 它也绝不会丢失任何值。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[tokio::main(flavor = "current_thread")]
@@ -148,27 +141,25 @@ pub trait StreamExt: Stream {
         Next::new(self)
     }
 
-    /// Consumes and returns the next item in the stream. If an error is
-    /// encountered before the next item, the error is returned instead.
+    /// 取出并返回流中的下一项；若在拿到下一项之前遇到错误，则返回该错误。
     ///
-    /// Equivalent to:
+    /// 等价于：
     ///
     /// ```ignore
     /// async fn try_next(&mut self) -> Result<Option<T>, E>;
     /// ```
     ///
-    /// This is similar to the [`next`](StreamExt::next) combinator,
-    /// but returns a [`Result<Option<T>, E>`](Result) rather than
-    /// an [`Option<Result<T, E>>`](Option), making for easy use
-    /// with the [`?`](std::ops::Try) operator.
+    /// 它与 [`next`](StreamExt::next) 组合器类似，但返回的是
+    /// [`Result<Option<T>, E>`](Result) 而非
+    /// [`Option<Result<T, E>>`](Option)，从而便于配合 [`?`](std::ops::Try)
+    /// 运算符使用。
     ///
-    /// # Cancel safety
+    /// # 取消安全性（Cancel safety）
     ///
-    /// This method is cancel safe. The returned future only
-    /// holds onto a reference to the underlying stream,
-    /// so dropping it will never lose a value.
+    /// 该方法是取消安全的。返回的 future 仅持有对底层流的引用，因此即便丢弃
+    /// 它也绝不会丢失任何值。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[tokio::main(flavor = "current_thread")]
@@ -190,18 +181,16 @@ pub trait StreamExt: Stream {
         TryNext::new(self)
     }
 
-    /// Maps this stream's items to a different type, returning a new stream of
-    /// the resulting type.
+    /// 将本流的每一项映射为另一种类型，返回一条产出新类型的流。
     ///
-    /// The provided closure is executed over all elements of this stream as
-    /// they are made available. It is executed inline with calls to
-    /// [`poll_next`](Stream::poll_next).
+    /// 给定的闭包会在流的每个元素可用时对其执行；它是**内联**在对
+    /// [`poll_next`](Stream::poll_next) 的调用中同步执行的（即映射本身不应是
+    /// 异步/会阻塞的操作，若需异步映射请用 [`then`](StreamExt::then)）。
     ///
-    /// Note that this function consumes the stream passed into it and returns a
-    /// wrapped version of it, similar to the existing `map` methods in the
-    /// standard library.
+    /// 注意：本函数会消耗传入的流并返回它的包装版本，行为类似标准库中现有的
+    /// `map` 方法。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[tokio::main(flavor = "current_thread")]
@@ -224,20 +213,17 @@ pub trait StreamExt: Stream {
         Map::new(self, f)
     }
 
-    /// Map this stream's items to a different type for as long as determined by
-    /// the provided closure. A stream of the target type will be returned,
-    /// which will yield elements until the closure returns `None`.
+    /// 在给定闭包允许的范围内，把本流的各项映射为另一种类型。返回一条产出目标
+    /// 类型的流，它会持续产出元素，直到闭包返回 `None` 为止。
     ///
-    /// The provided closure is executed over all elements of this stream as
-    /// they are made available, until it returns `None`. It is executed inline
-    /// with calls to [`poll_next`](Stream::poll_next). Once `None` is returned,
-    /// the underlying stream will not be polled again.
+    /// 闭包会在每个元素可用时对其执行，内联于对
+    /// [`poll_next`](Stream::poll_next) 的调用中。**一旦闭包返回 `None`，底层
+    /// 流就不会再被轮询**（即新流就此结束）。
     ///
-    /// Note that this function consumes the stream passed into it and returns a
-    /// wrapped version of it, similar to the [`Iterator::map_while`] method in the
-    /// standard library.
+    /// 注意：本函数会消耗传入的流并返回它的包装版本，行为类似标准库中的
+    /// [`Iterator::map_while`] 方法。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[tokio::main(flavor = "current_thread")]
@@ -266,22 +252,19 @@ pub trait StreamExt: Stream {
         MapWhile::new(self, f)
     }
 
-    /// Maps this stream's items asynchronously to a different type, returning a
-    /// new stream of the resulting type.
+    /// 异步地把本流的各项映射为另一种类型，返回一条产出新类型的流。
     ///
-    /// The provided closure is executed over all elements of this stream as
-    /// they are made available, and the returned future is executed. Only one
-    /// future is executed at the time.
+    /// 给定闭包会在每个元素可用时对其执行，并 `await` 它返回的 future。
+    /// **同一时刻只会执行一个 future**（即元素是顺序处理而非并发处理的）。
     ///
-    /// Note that this function consumes the stream passed into it and returns a
-    /// wrapped version of it, similar to the existing `then` methods in the
-    /// standard library.
+    /// 注意：本函数会消耗传入的流并返回它的包装版本，行为类似标准库中现有的
+    /// `then` 方法。
     ///
-    /// Be aware that if the future is not `Unpin`, then neither is the `Stream`
-    /// returned by this method. To handle this, you can use `tokio::pin!` as in
-    /// the example below or put the stream in a `Box` with `Box::pin(stream)`.
+    /// 另请注意：如果闭包返回的 future 不是 `Unpin`，那么本方法返回的 `Stream`
+    /// 也不是 `Unpin`。要处理这种情况，可像下面的示例那样使用 `tokio::pin!`，
+    /// 或用 `Box::pin(stream)` 把流放进 `Box`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[tokio::main(flavor = "current_thread")]
@@ -311,24 +294,21 @@ pub trait StreamExt: Stream {
         Then::new(self, f)
     }
 
-    /// Combine two streams into one by interleaving the output of both as it
-    /// is produced.
+    /// 把两条流交织（interleave）合并为一条，边产生边输出。
     ///
-    /// Values are produced from the merged stream in the order they arrive from
-    /// the two source streams. If both source streams provide values
-    /// simultaneously, the merge stream alternates between them. This provides
-    /// some level of fairness. You should not chain calls to `merge`, as this
-    /// will break the fairness of the merging.
+    /// 合并后的流按值从两条源流到达的先后顺序产出。如果两条源流**同时**有值
+    /// 就绪，合并流会在二者之间轮流取值，从而提供一定程度的公平性。**不应**
+    /// 把多个 `merge` 调用链式串联，否则会破坏这种公平性（应改用
+    /// [`StreamMap`]）。
     ///
-    /// The merged stream completes once **both** source streams complete. When
-    /// one source stream completes before the other, the merge stream
-    /// exclusively polls the remaining stream.
+    /// 合并流只有在**两条**源流都结束后才结束。当其中一条先结束时，合并流会
+    /// 专一地轮询剩下的那条。
     ///
-    /// For merging multiple streams, consider using [`StreamMap`] instead.
+    /// 若要合并多条流，请考虑改用 [`StreamMap`]。
     ///
     /// [`StreamMap`]: crate::StreamMap
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio_stream::{StreamExt, Stream};
@@ -347,7 +327,7 @@ pub trait StreamExt: Stream {
     ///     let (tx1, mut rx1) = mpsc::channel::<usize>(10);
     ///     let (tx2, mut rx2) = mpsc::channel::<usize>(10);
     ///
-    ///     // Convert the channels to a `Stream`.
+    ///     // 把这两个 channel 转换为 `Stream`。
     ///     let rx1 = Box::pin(async_stream::stream! {
     ///           while let Some(item) = rx1.recv().await {
     ///               yield item;
@@ -363,25 +343,25 @@ pub trait StreamExt: Stream {
     ///     let mut rx = rx1.merge(rx2);
     ///
     ///     tokio::spawn(async move {
-    ///         // Send some values immediately
+    ///         // 立即发送一些值
     ///         tx1.send(1).await.unwrap();
     ///         tx1.send(2).await.unwrap();
     ///
-    ///         // Let the other task send values
+    ///         // 让另一个任务有机会发送值
     ///         time::sleep(Duration::from_millis(20)).await;
     ///
     ///         tx1.send(4).await.unwrap();
     ///     });
     ///
     ///     tokio::spawn(async move {
-    ///         // Wait for the first task to send values
+    ///         // 等待第一个任务先发送值
     ///         time::sleep(Duration::from_millis(5)).await;
     ///
     ///         tx2.send(3).await.unwrap();
     ///
     ///         time::sleep(Duration::from_millis(25)).await;
     ///
-    ///         // Send the final value
+    ///         // 发送最后一个值
     ///         tx2.send(5).await.unwrap();
     ///     });
     ///
@@ -391,7 +371,7 @@ pub trait StreamExt: Stream {
     ///    assert_eq!(4, rx.next().await.unwrap());
     ///    assert_eq!(5, rx.next().await.unwrap());
     ///
-    ///    // The merged stream is consumed
+    ///    // 合并流已被消费完毕
     ///    assert!(rx.next().await.is_none());
     /// }
     /// ```
@@ -403,20 +383,15 @@ pub trait StreamExt: Stream {
         Merge::new(self, other)
     }
 
-    /// Filters the values produced by this stream according to the provided
-    /// predicate.
+    /// 按给定谓词过滤本流产出的值。
     ///
-    /// As values of this stream are made available, the provided predicate `f`
-    /// will be run against them. If the predicate
-    /// resolves to `true`, then the stream will yield the value, but if the
-    /// predicate resolves to `false`, then the value
-    /// will be discarded and the next value will be produced.
+    /// 当流中的值可用时，谓词 `f` 会作用于它们：若谓词返回 `true`，流就产出该
+    /// 值；若返回 `false`，该值被丢弃并继续产生下一个值。
     ///
-    /// Note that this function consumes the stream passed into it and returns a
-    /// wrapped version of it, similar to [`Iterator::filter`] method in the
-    /// standard library.
+    /// 注意：本函数会消耗传入的流并返回它的包装版本，行为类似标准库中的
+    /// [`Iterator::filter`] 方法。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[tokio::main(flavor = "current_thread")]
@@ -441,19 +416,15 @@ pub trait StreamExt: Stream {
         Filter::new(self, f)
     }
 
-    /// Filters the values produced by this stream while simultaneously mapping
-    /// them to a different type according to the provided closure.
+    /// 在过滤本流的同时，按给定闭包把保留下来的值映射为另一种类型。
     ///
-    /// As values of this stream are made available, the provided function will
-    /// be run on them. If the predicate `f` resolves to
-    /// [`Some(item)`](Some) then the stream will yield the value `item`, but if
-    /// it resolves to [`None`], then the value will be skipped.
+    /// 当流中的值可用时，给定函数会作用于它们：若 `f` 返回
+    /// [`Some(item)`](Some)，流就产出值 `item`；若返回 [`None`]，该值被跳过。
     ///
-    /// Note that this function consumes the stream passed into it and returns a
-    /// wrapped version of it, similar to [`Iterator::filter_map`] method in the
-    /// standard library.
+    /// 注意：本函数会消耗传入的流并返回它的包装版本，行为类似标准库中的
+    /// [`Iterator::filter_map`] 方法。
     ///
-    /// # Examples
+    /// # 示例
     /// ```
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
@@ -479,14 +450,13 @@ pub trait StreamExt: Stream {
         FilterMap::new(self, f)
     }
 
-    /// Creates a stream which ends after the first `None`.
+    /// 创建一条在首次出现 `None` 之后即结束的流。
     ///
-    /// After a stream returns `None`, behavior is undefined. Future calls to
-    /// `poll_next` may or may not return `Some(T)` again or they may panic.
-    /// `fuse()` adapts a stream, ensuring that after `None` is given, it will
-    /// return `None` forever.
+    /// 按 `Stream` 契约，一条流返回 `None` 之后其行为是未定义的：后续对
+    /// `poll_next` 的调用可能再次返回 `Some(T)`，也可能 panic。`fuse()` 对流
+    /// 进行适配，确保**一旦返回过 `None`，此后将永远返回 `None`**。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio_stream::{Stream, StreamExt};
@@ -494,7 +464,7 @@ pub trait StreamExt: Stream {
     /// use std::pin::Pin;
     /// use std::task::{Context, Poll};
     ///
-    /// // a stream which alternates between Some and None
+    /// // 一条在 Some 与 None 之间交替的流
     /// struct Alternate {
     ///     state: i32,
     /// }
@@ -506,7 +476,7 @@ pub trait StreamExt: Stream {
     ///         let val = self.state;
     ///         self.state = self.state + 1;
     ///
-    ///         // if it's even, Some(i32), else None
+    ///         // 偶数返回 Some(i32)，否则返回 None
     ///         if val % 2 == 0 {
     ///             Poll::Ready(Some(val))
     ///         } else {
@@ -522,19 +492,19 @@ pub trait StreamExt: Stream {
     /// async fn main() {
     ///     let mut stream = Alternate { state: 0 };
     ///
-    ///     // the stream goes back and forth
+    ///     // 这条流来回往复地交替
     ///     assert_eq!(stream.next().await, Some(0));
     ///     assert_eq!(stream.next().await, None);
     ///     assert_eq!(stream.next().await, Some(2));
     ///     assert_eq!(stream.next().await, None);
     ///
-    ///     // however, once it is fused
+    ///     // 然而，一旦它被 fuse
     ///     let mut stream = stream.fuse();
     ///
     ///     assert_eq!(stream.next().await, Some(4));
     ///     assert_eq!(stream.next().await, None);
     ///
-    ///     // it will always return `None` after the first time.
+    ///     // 此后它在首次返回 None 之后将永远返回 `None`。
     ///     assert_eq!(stream.next().await, None);
     ///     assert_eq!(stream.next().await, None);
     ///     assert_eq!(stream.next().await, None);
@@ -547,12 +517,11 @@ pub trait StreamExt: Stream {
         Fuse::new(self)
     }
 
-    /// Creates a new stream of at most `n` items of the underlying stream.
+    /// 创建一条最多产出底层流前 `n` 项的新流。
     ///
-    /// Once `n` items have been yielded from this stream then it will always
-    /// return that the stream is done.
+    /// 一旦已从本流产出 `n` 项，它此后将始终报告流已结束。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[tokio::main(flavor = "current_thread")]
@@ -574,14 +543,13 @@ pub trait StreamExt: Stream {
         Take::new(self, n)
     }
 
-    /// Take elements from this stream while the provided predicate
-    /// resolves to `true`.
+    /// 在给定谓词持续返回 `true` 期间，从本流取元素。
     ///
-    /// This function, like `Iterator::take_while`, will take elements from the
-    /// stream until the predicate `f` resolves to `false`. Once one element
-    /// returns false it will always return that the stream is done.
+    /// 与 `Iterator::take_while` 一样，本方法会不断从流中取元素，直到谓词 `f`
+    /// 对某个元素返回 `false`。**一旦有一个元素使谓词返回 `false`，此后将始终
+    /// 报告流已结束**（且那个使谓词为假的元素本身也不会被产出）。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[tokio::main(flavor = "current_thread")]
@@ -604,10 +572,9 @@ pub trait StreamExt: Stream {
         TakeWhile::new(self, f)
     }
 
-    /// Creates a new stream that will skip the `n` first items of the
-    /// underlying stream.
+    /// 创建一条会跳过底层流前 `n` 项的新流。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[tokio::main(flavor = "current_thread")]
@@ -629,16 +596,15 @@ pub trait StreamExt: Stream {
         Skip::new(self, n)
     }
 
-    /// Skip elements from the underlying stream while the provided predicate
-    /// resolves to `true`.
+    /// 在给定谓词持续返回 `true` 期间，跳过底层流中的元素。
     ///
-    /// This function, like [`Iterator::skip_while`], will ignore elements from the
-    /// stream until the predicate `f` resolves to `false`. Once one element
-    /// returns false, the rest of the elements will be yielded.
+    /// 与 [`Iterator::skip_while`] 一样，本方法会忽略流中的元素，直到谓词 `f`
+    /// 对某个元素返回 `false`。**一旦有一个元素使谓词返回 `false`，其后的所有
+    /// 元素（包括该元素本身）都会被产出**。
     ///
     /// [`Iterator::skip_while`]: std::iter::Iterator::skip_while()
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[tokio::main(flavor = "current_thread")]
@@ -660,28 +626,27 @@ pub trait StreamExt: Stream {
         SkipWhile::new(self, f)
     }
 
-    /// Tests if every element of the stream matches a predicate.
+    /// 测试流中是否**每个**元素都满足某谓词。
     ///
-    /// Equivalent to:
+    /// 等价于：
     ///
     /// ```ignore
     /// async fn all<F>(&mut self, f: F) -> bool;
     /// ```
     ///
-    /// `all()` takes a closure that returns `true` or `false`. It applies
-    /// this closure to each element of the stream, and if they all return
-    /// `true`, then so does `all`. If any of them return `false`, it
-    /// returns `false`. An empty stream returns `true`.
+    /// `all()` 接受一个返回 `true` 或 `false` 的闭包，并把它作用于流的每个
+    /// 元素：若全部返回 `true`，`all` 也返回 `true`；只要有一个返回 `false`，
+    /// 它就返回 `false`。空流返回 `true`。
     ///
-    /// `all()` is short-circuiting; in other words, it will stop processing
-    /// as soon as it finds a `false`, given that no matter what else happens,
-    /// the result will also be `false`.
+    /// `all()` 是**短路**的：一旦遇到 `false` 就立即停止处理，因为无论后续如何
+    /// 结果都必定为 `false`。注意它只借用 `&mut self`，因此短路返回后流中剩余
+    /// 的元素仍可继续使用。
     ///
-    /// An empty stream returns `true`.
+    /// 空流返回 `true`。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Basic usage:
+    /// 基本用法：
     ///
     /// ```
     /// # #[tokio::main(flavor = "current_thread")]
@@ -696,7 +661,7 @@ pub trait StreamExt: Stream {
     /// # }
     /// ```
     ///
-    /// Stopping at the first `false`:
+    /// 在第一个 `false` 处停止：
     ///
     /// ```
     /// # #[tokio::main(flavor = "current_thread")]
@@ -709,7 +674,7 @@ pub trait StreamExt: Stream {
     ///
     /// assert!(!iter.all(|&x| x != 2).await);
     ///
-    /// // we can still use `iter`, as there are more elements.
+    /// // 由于流中还有更多元素，`iter` 仍可继续使用。
     /// assert_eq!(iter.next().await, Some(&3));
     /// # }
     /// ```
@@ -721,26 +686,25 @@ pub trait StreamExt: Stream {
         AllFuture::new(self, f)
     }
 
-    /// Tests if any element of the stream matches a predicate.
+    /// 测试流中是否**存在**某个元素满足某谓词。
     ///
-    /// Equivalent to:
+    /// 等价于：
     ///
     /// ```ignore
     /// async fn any<F>(&mut self, f: F) -> bool;
     /// ```
     ///
-    /// `any()` takes a closure that returns `true` or `false`. It applies
-    /// this closure to each element of the stream, and if any of them return
-    /// `true`, then so does `any()`. If they all return `false`, it
-    /// returns `false`.
+    /// `any()` 接受一个返回 `true` 或 `false` 的闭包，并把它作用于流的每个
+    /// 元素：只要有一个返回 `true`，`any()` 就返回 `true`；若全部返回
+    /// `false`，它就返回 `false`。
     ///
-    /// `any()` is short-circuiting; in other words, it will stop processing
-    /// as soon as it finds a `true`, given that no matter what else happens,
-    /// the result will also be `true`.
+    /// `any()` 是**短路**的：一旦遇到 `true` 就立即停止处理，因为无论后续如何
+    /// 结果都必定为 `true`。注意它只借用 `&mut self`，因此短路返回后流中剩余
+    /// 的元素仍可继续使用。
     ///
-    /// An empty stream returns `false`.
+    /// 空流返回 `false`。
     ///
-    /// Basic usage:
+    /// 基本用法：
     ///
     /// ```
     /// # #[tokio::main(flavor = "current_thread")]
@@ -755,7 +719,7 @@ pub trait StreamExt: Stream {
     /// # }
     /// ```
     ///
-    /// Stopping at the first `true`:
+    /// 在第一个 `true` 处停止：
     ///
     /// ```
     /// # #[tokio::main(flavor = "current_thread")]
@@ -768,7 +732,7 @@ pub trait StreamExt: Stream {
     ///
     /// assert!(iter.any(|&x| x != 2).await);
     ///
-    /// // we can still use `iter`, as there are more elements.
+    /// // 由于流中还有更多元素，`iter` 仍可继续使用。
     /// assert_eq!(iter.next().await, Some(&2));
     /// # }
     /// ```
@@ -780,13 +744,12 @@ pub trait StreamExt: Stream {
         AnyFuture::new(self, f)
     }
 
-    /// Combine two streams into one by first returning all values from the
-    /// first stream then all values from the second stream.
+    /// 把两条流首尾相接为一条：先产出第一条流的全部值，再产出第二条流的全部值。
     ///
-    /// As long as `self` still has values to emit, no values from `other` are
-    /// emitted, even if some are ready.
+    /// 只要 `self`（第一条流）还有值可产出，就**绝不会**产出 `other` 的任何值，
+    /// 即使 `other` 已经有值就绪也是如此。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio_stream::{self as stream, StreamExt};
@@ -815,17 +778,19 @@ pub trait StreamExt: Stream {
         Chain::new(self, other)
     }
 
-    /// A combinator that applies a function to every element in a stream
-    /// producing a single, final value.
+    /// 把某个函数作用于流中每个元素，最终归约（fold）出单个值的组合器。
     ///
-    /// Equivalent to:
+    /// 它从初始累加值 `init` 出发，依次对每个元素调用 `f(acc, item)` 更新累加
+    /// 值，待流结束后返回最终累加值。
+    ///
+    /// 等价于：
     ///
     /// ```ignore
     /// async fn fold<B, F>(self, init: B, f: F) -> B;
     /// ```
     ///
-    /// # Examples
-    /// Basic usage:
+    /// # 示例
+    /// 基本用法：
     /// ```
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
@@ -845,35 +810,33 @@ pub trait StreamExt: Stream {
         FoldFuture::new(self, init, f)
     }
 
-    /// Drain stream pushing all emitted values into a collection.
+    /// 抽干（drain）整条流，把产出的所有值收集进一个集合。
     ///
-    /// Equivalent to:
+    /// 等价于：
     ///
     /// ```ignore
     /// async fn collect<T>(self) -> T;
     /// ```
     ///
-    /// `collect` streams all values, awaiting as needed. Values are pushed into
-    /// a collection. A number of different target collection types are
-    /// supported, including [`Vec`], [`String`], and [`Bytes`].
+    /// `collect` 会按需 `await` 并流式取出所有值，逐个推入目标集合。支持多种
+    /// 目标集合类型，包括 [`Vec`]、[`String`] 和 [`Bytes`]。
     ///
     /// [`Bytes`]: https://docs.rs/bytes/0.6.0/bytes/struct.Bytes.html
     ///
     /// # `Result`
     ///
-    /// `collect()` can also be used with streams of type `Result<T, E>` where
-    /// `T: FromStream<_>`. In this case, `collect()` will stream as long as
-    /// values yielded from the stream are `Ok(_)`. If `Err(_)` is encountered,
-    /// streaming is terminated and `collect()` returns the `Err`.
+    /// 当流的元素类型为 `Result<T, E>`（且 `T: FromStream<_>`）时也可使用
+    /// `collect()`。此时它会在元素为 `Ok(_)` 期间持续收集；**一旦遇到
+    /// `Err(_)`，立即终止收集并返回该 `Err`**（即“短路”出第一个错误）。
     ///
-    /// # Notes
+    /// # 注意
     ///
-    /// `FromStream` is currently a sealed trait. Stabilization is pending
-    /// enhancements to the Rust language.
+    /// `FromStream` 目前是一个**密封（sealed）trait**，无法在外部为自定义类型
+    /// 实现。其稳定化有待 Rust 语言的相关增强。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Basic usage:
+    /// 基本用法：
     ///
     /// ```
     /// use tokio_stream::{self as stream, StreamExt};
@@ -890,14 +853,14 @@ pub trait StreamExt: Stream {
     /// # }
     /// ```
     ///
-    /// Collecting a stream of `Result` values
+    /// 收集一条产出 `Result` 的流
     ///
     /// ```
     /// use tokio_stream::{self as stream, StreamExt};
     ///
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
-    /// // A stream containing only `Ok` values will be collected
+    /// // 全为 `Ok` 的流会被完整收集
     /// let values: Result<Vec<i32>, &str> =
     ///     stream::iter(vec![Ok(1), Ok(2), Ok(3)])
     ///         .collect()
@@ -905,7 +868,7 @@ pub trait StreamExt: Stream {
     ///
     /// assert_eq!(Ok(vec![1, 2, 3]), values);
     ///
-    /// // A stream containing `Err` values will return the first error.
+    /// // 含 `Err` 的流会返回第一个错误。
     /// let results = vec![Ok(1), Err("no"), Ok(2), Ok(3), Err("nein")];
     ///
     /// let values: Result<Vec<i32>, &str> =
@@ -924,29 +887,25 @@ pub trait StreamExt: Stream {
         Collect::new(self)
     }
 
-    /// Applies a per-item timeout to the passed stream.
+    /// 为传入的流施加**逐项超时**。
     ///
-    /// `timeout()` takes a `Duration` that represents the maximum amount of
-    /// time each element of the stream has to complete before timing out.
+    /// `timeout()` 接受一个 `Duration`，表示流的每个元素在超时之前最多可用多长
+    /// 时间来产生。
     ///
-    /// If the wrapped stream yields a value before the deadline is reached, the
-    /// value is returned. Otherwise, an error is returned. The caller may decide
-    /// to continue consuming the stream and will eventually get the next source
-    /// stream value once it becomes available. See
-    /// [`timeout_repeating`](StreamExt::timeout_repeating) for an alternative
-    /// where the timeouts will repeat.
+    /// 若被包装的流在截止时刻之前产出了值，则返回该值；否则返回一个错误。调用
+    /// 方可以选择继续消费该流，并在下一个源值就绪时拿到它。若希望超时后**反复**
+    /// 报错，请参见 [`timeout_repeating`](StreamExt::timeout_repeating)。
     ///
-    /// # Notes
+    /// # 注意
     ///
-    /// This function consumes the stream passed into it and returns a
-    /// wrapped version of it.
+    /// 本函数会消耗传入的流并返回它的包装版本。
     ///
-    /// Polling the returned stream will continue to poll the inner stream even
-    /// if one or more items time out.
+    /// 即便有一项或多项超时，继续轮询返回的流仍会继续轮询内层流（超时不会终止
+    /// 内层流）。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Suppose we have a stream `int_stream` that yields 3 numbers (1, 2, 3):
+    /// 设有一条流 `int_stream` 会产出 3 个数字（1, 2, 3）：
     ///
     /// ```
     /// # #[tokio::main(flavor = "current_thread")]
@@ -958,13 +917,13 @@ pub trait StreamExt: Stream {
     /// let int_stream = int_stream.timeout(Duration::from_secs(1));
     /// tokio::pin!(int_stream);
     ///
-    /// // When no items time out, we get the 3 elements in succession:
+    /// // 没有任何项超时时，会依次拿到 3 个元素：
     /// assert_eq!(int_stream.try_next().await, Ok(Some(1)));
     /// assert_eq!(int_stream.try_next().await, Ok(Some(2)));
     /// assert_eq!(int_stream.try_next().await, Ok(Some(3)));
     /// assert_eq!(int_stream.try_next().await, Ok(None));
     ///
-    /// // If the second item times out, we get an error and continue polling the stream:
+    /// // 若第二项超时，会拿到一个错误，之后仍可继续轮询该流：
     /// # let mut int_stream = stream::iter(vec![Ok(1), Err(()), Ok(2), Ok(3)]);
     /// assert_eq!(int_stream.try_next().await, Ok(Some(1)));
     /// assert!(int_stream.try_next().await.is_err());
@@ -972,8 +931,7 @@ pub trait StreamExt: Stream {
     /// assert_eq!(int_stream.try_next().await, Ok(Some(3)));
     /// assert_eq!(int_stream.try_next().await, Ok(None));
     ///
-    /// // If we want to stop consuming the source stream the first time an
-    /// // element times out, we can use the `take_while` operator:
+    /// // 如果希望在某项首次超时时就停止消费源流，可以配合 `take_while`：
     /// # let int_stream = stream::iter(vec![Ok(1), Err(()), Ok(2), Ok(3)]);
     /// let mut int_stream = int_stream.take_while(Result::is_ok);
     ///
@@ -982,8 +940,8 @@ pub trait StreamExt: Stream {
     /// # }
     /// ```
     ///
-    /// Once a timeout error is received, no further events will be received
-    /// unless the wrapped stream yields a value (timeouts do not repeat).
+    /// 一旦收到一个超时错误，在被包装的流产出下一个值之前不会再收到任何事件
+    /// （即超时**不会重复**）。
     ///
     /// ```
     /// # #[tokio::main(flavor = "current_thread", start_paused = true)]
@@ -994,7 +952,7 @@ pub trait StreamExt: Stream {
     /// let timeout_stream = interval_stream.timeout(Duration::from_millis(10));
     /// tokio::pin!(timeout_stream);
     ///
-    /// // Only one timeout will be received between values in the source stream.
+    /// // 源流的两个值之间只会收到一次超时。
     /// assert!(timeout_stream.try_next().await.is_ok());
     /// assert!(timeout_stream.try_next().await.is_err(), "expected one timeout");
     /// assert!(timeout_stream.try_next().await.is_ok(), "expected no more timeouts");
@@ -1009,30 +967,26 @@ pub trait StreamExt: Stream {
         Timeout::new(self, duration)
     }
 
-    /// Applies a per-item timeout to the passed stream.
+    /// 为传入的流施加**逐项超时**。
     ///
-    /// `timeout_repeating()` takes an [`Interval`] that controls the time each
-    /// element of the stream has to complete before timing out.
+    /// `timeout_repeating()` 接受一个 [`Interval`]，由它控制流的每个元素在超时
+    /// 之前可用多长时间来产生。
     ///
-    /// If the wrapped stream yields a value before the deadline is reached, the
-    /// value is returned. Otherwise, an error is returned. The caller may decide
-    /// to continue consuming the stream and will eventually get the next source
-    /// stream value once it becomes available. Unlike `timeout()`, if no value
-    /// becomes available before the deadline is reached, additional errors are
-    /// returned at the specified interval. See [`timeout`](StreamExt::timeout)
-    /// for an alternative where the timeouts do not repeat.
+    /// 若被包装的流在截止时刻之前产出了值，则返回该值；否则返回一个错误。调用
+    /// 方可以选择继续消费该流，并在下一个源值就绪时拿到它。与 `timeout()` 不同
+    /// 的是：若在截止时刻前始终没有值可用，本方法会按给定的 interval **反复**
+    /// 返回错误。若希望超时**不重复**，请参见 [`timeout`](StreamExt::timeout)。
     ///
-    /// # Notes
+    /// # 注意
     ///
-    /// This function consumes the stream passed into it and returns a
-    /// wrapped version of it.
+    /// 本函数会消耗传入的流并返回它的包装版本。
     ///
-    /// Polling the returned stream will continue to poll the inner stream even
-    /// if one or more items time out.
+    /// 即便有一项或多项超时，继续轮询返回的流仍会继续轮询内层流（超时不会终止
+    /// 内层流）。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Suppose we have a stream `int_stream` that yields 3 numbers (1, 2, 3):
+    /// 设有一条流 `int_stream` 会产出 3 个数字（1, 2, 3）：
     ///
     /// ```
     /// # #[tokio::main(flavor = "current_thread")]
@@ -1044,13 +998,13 @@ pub trait StreamExt: Stream {
     /// let int_stream = int_stream.timeout_repeating(tokio::time::interval(Duration::from_secs(1)));
     /// tokio::pin!(int_stream);
     ///
-    /// // When no items time out, we get the 3 elements in succession:
+    /// // 没有任何项超时时，会依次拿到 3 个元素：
     /// assert_eq!(int_stream.try_next().await, Ok(Some(1)));
     /// assert_eq!(int_stream.try_next().await, Ok(Some(2)));
     /// assert_eq!(int_stream.try_next().await, Ok(Some(3)));
     /// assert_eq!(int_stream.try_next().await, Ok(None));
     ///
-    /// // If the second item times out, we get an error and continue polling the stream:
+    /// // 若第二项超时，会拿到一个错误，之后仍可继续轮询该流：
     /// # let mut int_stream = stream::iter(vec![Ok(1), Err(()), Ok(2), Ok(3)]);
     /// assert_eq!(int_stream.try_next().await, Ok(Some(1)));
     /// assert!(int_stream.try_next().await.is_err());
@@ -1058,8 +1012,7 @@ pub trait StreamExt: Stream {
     /// assert_eq!(int_stream.try_next().await, Ok(Some(3)));
     /// assert_eq!(int_stream.try_next().await, Ok(None));
     ///
-    /// // If we want to stop consuming the source stream the first time an
-    /// // element times out, we can use the `take_while` operator:
+    /// // 如果希望在某项首次超时时就停止消费源流，可以配合 `take_while`：
     /// # let int_stream = stream::iter(vec![Ok(1), Err(()), Ok(2), Ok(3)]);
     /// let mut int_stream = int_stream.take_while(Result::is_ok);
     ///
@@ -1068,8 +1021,7 @@ pub trait StreamExt: Stream {
     /// # }
     /// ```
     ///
-    /// Timeout errors will be continuously produced at the specified interval
-    /// until the wrapped stream yields a value.
+    /// 在被包装的流产出值之前，超时错误会按给定 interval **持续不断**地产生。
     ///
     /// ```
     /// # #[tokio::main(flavor = "current_thread", start_paused = true)]
@@ -1080,11 +1032,11 @@ pub trait StreamExt: Stream {
     /// let timeout_stream = interval_stream.timeout_repeating(tokio::time::interval(Duration::from_millis(9)));
     /// tokio::pin!(timeout_stream);
     ///
-    /// // Multiple timeouts will be received between values in the source stream.
+    /// // 源流的两个值之间会收到多次超时。
     /// assert!(timeout_stream.try_next().await.is_ok());
     /// assert!(timeout_stream.try_next().await.is_err(), "expected one timeout");
     /// assert!(timeout_stream.try_next().await.is_err(), "expected a second timeout");
-    /// // Will eventually receive another value from the source stream...
+    /// // 最终会再次从源流收到一个值……
     /// assert!(timeout_stream.try_next().await.is_ok(), "expected non-timeout");
     /// # }
     /// ```
@@ -1097,13 +1049,13 @@ pub trait StreamExt: Stream {
         TimeoutRepeating::new(self, interval)
     }
 
-    /// Slows down a stream by enforcing a delay between items.
+    /// 通过在相邻项之间强制插入延迟来**减缓**一条流的产出速率。
     ///
-    /// The underlying timer behind this utility has a granularity of one millisecond.
+    /// 该工具底层依赖的定时器粒度为 1 毫秒。
     ///
-    /// # Example
+    /// # 示例
     ///
-    /// Create a throttled stream.
+    /// 创建一条节流（throttle）后的流。
     /// ```rust,no_run
     /// use std::time::Duration;
     /// use tokio_stream::StreamExt;
@@ -1113,7 +1065,7 @@ pub trait StreamExt: Stream {
     /// tokio::pin!(item_stream);
     ///
     /// loop {
-    ///     // The string will be produced at most every 2 seconds
+    ///     // 该字符串最多每 2 秒产生一次
     ///     println!("{:?}", item_stream.next().await);
     /// }
     /// # }
@@ -1127,21 +1079,21 @@ pub trait StreamExt: Stream {
         throttle(duration, self)
     }
 
-    /// Batches the items in the given stream using a maximum duration and size for each batch.
+    /// 按给定的最大时长与最大批大小，把流中的项分批（batch）输出。
     ///
-    /// This stream returns the next batch of items in the following situations:
-    ///  1. The inner stream has returned at least `max_size` many items since the last batch.
-    ///  2. The time since the first item of a batch is greater than the given duration.
-    ///  3. The end of the stream is reached.
+    /// 在以下任一情形发生时，本流会产出下一批项：
+    ///  1. 自上一批以来，内层流已产出至少 `max_size` 个项；
+    ///  2. 自本批第一个项到达起，经过的时间超过了给定的 `duration`；
+    ///  3. 内层流到达末尾（流结束）。
     ///
-    /// The length of the returned vector is never empty or greater than the maximum size. Empty batches
-    /// will not be emitted if no items are received upstream.
+    /// 返回的 `Vec` 既不会为空，也不会超过最大批大小。如果上游没有收到任何项，
+    /// 则不会产出空批。
     ///
     /// # Panics
     ///
-    /// This function panics if `max_size` is zero
+    /// 当 `max_size` 为 0 时，本函数会 panic。
     ///
-    /// # Example
+    /// # 示例
     ///
     /// ```rust
     /// use std::time::Duration;
@@ -1165,11 +1117,11 @@ pub trait StreamExt: Stream {
     ///         .chunks_timeout(3, Duration::from_secs(2));
     ///     tokio::pin!(chunk_stream);
     ///
-    ///     // a full batch was received
+    ///     // 凑满了一整批
     ///     assert_eq!(chunk_stream.next().await, Some(vec![1,2,3]));
-    ///     // deadline was reached before max_size was reached
+    ///     // 在凑满 max_size 之前就先到达了截止时间
     ///     assert_eq!(chunk_stream.next().await, Some(vec![4]));
-    ///     // last element in the stream
+    ///     // 流中的最后一个元素
     ///     assert_eq!(chunk_stream.next().await, Some(vec![5]));
     /// }
     /// ```
@@ -1184,8 +1136,8 @@ pub trait StreamExt: Stream {
         ChunksTimeout::new(self, max_size, duration)
     }
 
-    /// Turns the stream into a peekable stream, whose next element can be peeked at without being
-    /// consumed.
+    /// 把流转换成一条**可窥视（peekable）**的流：可以在不消费下一个元素的前提下
+    /// 先“看一眼”它。
     /// ```rust
     /// use tokio_stream::{self as stream, StreamExt};
     ///
@@ -1210,9 +1162,15 @@ pub trait StreamExt: Stream {
     }
 }
 
+// 为所有实现了 `Stream` 的类型自动实现 `StreamExt`（blanket impl）：因此任意流
+// 都能直接使用上面的全部组合器方法。`?Sized` 允许对 `dyn Stream` 这类非定长
+// 类型也生效。
 impl<St: ?Sized> StreamExt for St where St: Stream {}
 
-/// Merge the size hints from two streams.
+/// 合并两条流的大小提示（size hint）。
+///
+/// 下界相加（用饱和加法防溢出）；上界仅在两侧都已知时相加（用 checked 加法，
+/// 溢出则视为未知），任一侧未知则结果上界为 `None`。
 fn merge_size_hints(
     (left_low, left_high): (usize, Option<usize>),
     (right_low, right_high): (usize, Option<usize>),

@@ -2,8 +2,7 @@ use crate::loom::cell::UnsafeCell;
 
 use std::rc::Rc;
 
-/// This is exactly like `Cell<Option<Rc<T>>>`, except that it provides a `get`
-/// method even though `Rc` is not `Copy`.
+/// 类似 `Cell<Option<Rc<T>>>`，但即使 `Rc` 不是 `Copy` 也提供 `get` 方法。
 pub(crate) struct RcCell<T> {
     inner: UnsafeCell<Option<Rc<T>>>,
 }
@@ -16,7 +15,7 @@ impl<T> RcCell<T> {
         }
     }
 
-    // The UnsafeCell in loom does not have a const `new` fn.
+    // loom 中的 `UnsafeCell` 没有 const `new` 函数。
     #[cfg(all(loom, test))]
     pub(crate) fn new() -> Self {
         Self {
@@ -24,29 +23,28 @@ impl<T> RcCell<T> {
         }
     }
 
-    /// Safety: This method may not be called recursively.
+    /// # Safety
+    ///
+    /// 该方法不能递归调用。
     #[inline]
     unsafe fn with_inner<F, R>(&self, f: F) -> R
     where
         F: FnOnce(&mut Option<Rc<T>>) -> R,
     {
-        // safety: This type is not Sync, so concurrent calls of this method
-        // cannot happen. Furthermore, the caller guarantees that the method is
-        // not called recursively. Finally, this is the only place that can
-        // create mutable references to the inner Rc. This ensures that any
-        // mutable references created here are exclusive.
+        // SAFETY: 该类型不是 `Sync`，因此该方法不会并发调用。调用方还保证不会
+        // 递归调用。最后，这是唯一会创建内部 `Rc` 可变引用的位置，因此这里创建的
+        // 可变引用是独占的。
         self.inner.with_mut(|ptr| f(unsafe { &mut *ptr }))
     }
 
     pub(crate) fn get(&self) -> Option<Rc<T>> {
-        // safety: The `Rc::clone` method will not call any unknown user-code,
-        // so it will not result in a recursive call to `with_inner`.
+        // SAFETY: `Rc::clone` 不会调用未知用户代码，因此不会递归进入 `with_inner`。
         unsafe { self.with_inner(|rc| rc.clone()) }
     }
 
     pub(crate) fn replace(&self, val: Option<Rc<T>>) -> Option<Rc<T>> {
-        // safety: No destructors or other unknown user-code will run inside the
-        // `with_inner` call, so no recursive call to `with_inner` can happen.
+        // SAFETY: `with_inner` 调用内部不会运行析构函数或其它未知用户代码，因此不会递归进入
+        // `with_inner`。
         unsafe { self.with_inner(|rc| std::mem::replace(rc, val)) }
     }
 

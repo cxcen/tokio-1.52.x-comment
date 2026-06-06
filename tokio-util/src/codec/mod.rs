@@ -1,18 +1,16 @@
-//! Adaptors from `AsyncRead`/`AsyncWrite` to Stream/Sink
+//! 把 `AsyncRead`/`AsyncWrite` 适配为 Stream/Sink 的工具。
 //!
-//! Raw I/O objects work with byte sequences, but higher-level code usually
-//! wants to batch these into meaningful chunks, called "frames".
+//! 裸 I/O 对象以字节序列为单位工作，而上层代码通常希望把这些字节归整为有意义的块——
+//! 即「帧」(frames)。
 //!
-//! This module contains adapters to go from streams of bytes, [`AsyncRead`] and
-//! [`AsyncWrite`], to framed streams implementing [`Sink`] and [`Stream`].
-//! Framed streams are also known as transports.
+//! 本模块提供一组适配器，将字节流 [`AsyncRead`]、[`AsyncWrite`] 转换为实现了
+//! [`Sink`] 与 [`Stream`] 的分帧流。这类分帧流也被称为「传输」(transports)。
 //!
-//! # Example encoding using `LinesCodec`
+//! # 使用 `LinesCodec` 编码的示例
 //!
-//! The following example demonstrates how to use a codec such as [`LinesCodec`] to
-//! write framed data. [`FramedWrite`] can be used to achieve this. Data sent to
-//! [`FramedWrite`] are first framed according to a specific codec, and then sent to
-//! an implementor of [`AsyncWrite`].
+//! 下例演示如何用 [`LinesCodec`] 这样的编解码器来写出分帧数据，借助 [`FramedWrite`]
+//! 完成：送入 [`FramedWrite`] 的数据会先按指定编解码器分帧，再写入某个 [`AsyncWrite`]
+//! 实现。
 //!
 //! ```
 //! use futures::sink::SinkExt;
@@ -25,12 +23,10 @@
 //! let messages = vec!["Hello", "World"];
 //! let encoder = LinesCodec::new();
 //!
-//! // FramedWrite is a sink which means you can send values into it
-//! // asynchronously.
+//! // FramedWrite 是一个 sink，可以异步地把值发送进去。
 //! let mut writer = FramedWrite::new(buffer, encoder);
 //!
-//! // To be able to send values into a FramedWrite, you need to bring the
-//! // `SinkExt` trait into scope.
+//! // 要向 FramedWrite 发送值，需要把 `SinkExt` trait 引入作用域。
 //! writer.send(messages[0]).await.unwrap();
 //! writer.send(messages[1]).await.unwrap();
 //!
@@ -40,11 +36,10 @@
 //! # }
 //!```
 //!
-//! # Example decoding using `LinesCodec`
-//! The following example demonstrates how to use a codec such as [`LinesCodec`] to
-//! read a stream of framed data. [`FramedRead`] can be used to achieve this. [`FramedRead`]
-//! will keep reading from an [`AsyncRead`] implementor until a whole frame, according to a codec,
-//! can be parsed.
+//! # 使用 `LinesCodec` 解码的示例
+//! 下例演示如何用 [`LinesCodec`] 这样的编解码器读取一段分帧数据流，借助 [`FramedRead`]
+//! 完成。[`FramedRead`] 会持续从 [`AsyncRead`] 实现中读取，直到按编解码器规则能解析出
+//! 一个完整帧为止。
 //!
 //!```
 //! use tokio_stream::StreamExt;
@@ -56,13 +51,11 @@
 //! let message = "Hello\nWorld".as_bytes();
 //! let decoder = LinesCodec::new();
 //!
-//! // FramedRead can be used to read a stream of values that are framed according to
-//! // a codec. FramedRead will read from its input (here `buffer`) until a whole frame
-//! // can be parsed.
+//! // FramedRead 可用于读取按编解码器分帧的值流。FramedRead 会从其输入（这里是
+//! // `buffer`）持续读取，直到能解析出一个完整帧。
 //! let mut reader = FramedRead::new(message, decoder);
 //!
-//! // To read values from a FramedRead, you need to bring the
-//! // `StreamExt` trait into scope.
+//! // 要从 FramedRead 读取值，需要把 `StreamExt` trait 引入作用域。
 //! let frame1 = reader.next().await.unwrap().unwrap();
 //! let frame2 = reader.next().await.unwrap().unwrap();
 //!
@@ -72,44 +65,34 @@
 //! # }
 //! ```
 //!
-//! # The Decoder trait
+//! # Decoder trait
 //!
-//! A [`Decoder`] is used together with [`FramedRead`] or [`Framed`] to turn an
-//! [`AsyncRead`] into a [`Stream`]. The job of the decoder trait is to specify
-//! how sequences of bytes are turned into a sequence of frames, and to
-//! determine where the boundaries between frames are.  The job of the
-//! `FramedRead` is to repeatedly switch between reading more data from the IO
-//! resource, and asking the decoder whether we have received enough data to
-//! decode another frame of data.
+//! [`Decoder`] 与 [`FramedRead`] 或 [`Framed`] 配合，把 [`AsyncRead`] 转换为
+//! [`Stream`]。解码器 trait 的职责是规定「字节序列如何变成帧序列」、并确定帧与帧之间的
+//! 边界在哪里。而 `FramedRead` 的职责是反复地在「从 I/O 资源读取更多数据」与「询问
+//! 解码器是否已收到足够数据以再解码出一帧」之间切换。
 //!
-//! The main method on the `Decoder` trait is the [`decode`] method. This method
-//! takes as argument the data that has been read so far, and when it is called,
-//! it will be in one of the following situations:
+//! `Decoder` trait 上的主方法是 [`decode`]。它以「迄今为止已读入的数据」为参数；被调用时，
+//! 缓冲区会处于以下三种情形之一：
 //!
-//!  1. The buffer contains less than a full frame.
-//!  2. The buffer contains exactly a full frame.
-//!  3. The buffer contains more than a full frame.
+//!  1. 缓冲区中不足一个完整帧。
+//!  2. 缓冲区中恰好是一个完整帧。
+//!  3. 缓冲区中多于一个完整帧。
 //!
-//! In the first situation, the decoder should return `Ok(None)`.
+//! 第一种情形下，解码器应返回 `Ok(None)`。
 //!
-//! In the second situation, the decoder should clear the provided buffer and
-//! return `Ok(Some(the_decoded_frame))`.
+//! 第二种情形下，解码器应清空所提供的缓冲区，并返回 `Ok(Some(the_decoded_frame))`。
 //!
-//! In the third situation, the decoder should use a method such as [`split_to`]
-//! or [`advance`] to modify the buffer such that the frame is removed from the
-//! buffer, but any data in the buffer after that frame should still remain in
-//! the buffer. The decoder should also return `Ok(Some(the_decoded_frame))` in
-//! this case.
+//! 第三种情形下，解码器应使用诸如 [`split_to`] 或 [`advance`] 之类的方法修改缓冲区，
+//! 使得该帧被移除、但该帧之后的数据仍保留在缓冲区中；同样返回
+//! `Ok(Some(the_decoded_frame))`。
 //!
-//! Finally the decoder may return an error if the data is invalid in some way.
-//! The decoder should _not_ return an error just because it has yet to receive
-//! a full frame.
+//! 最后，若数据以某种方式无效，解码器可以返回错误。但**不应**仅仅因为「尚未收到完整帧」
+//! 就返回错误。
 //!
-//! It is guaranteed that, from one call to `decode` to another, the provided
-//! buffer will contain the exact same data as before, except that if more data
-//! has arrived through the IO resource, that data will have been appended to
-//! the buffer.  This means that reading frames from a `FramedRead` is
-//! essentially equivalent to the following loop:
+//! 有一条重要保证：从一次 `decode` 调用到下一次，所提供的缓冲区会包含与之前**完全相同**
+//! 的数据，唯一的区别是——若期间又从 I/O 资源读到了更多数据，这些新数据会被**追加**到
+//! 缓冲区末尾。这意味着，从 `FramedRead` 读取帧，本质上等价于下面这个循环：
 //!
 //! ```no_run
 //! use tokio::io::AsyncReadExt;
@@ -121,7 +104,7 @@
 //!
 //! let mut buf = bytes::BytesMut::new();
 //! loop {
-//!     // The read_buf call will append to buf rather than overwrite existing data.
+//!     // read_buf 会把数据追加到 buf，而不会覆盖已有数据。
 //!     let len = io_resource.read_buf(&mut buf).await?;
 //!
 //!     if len == 0 {
@@ -137,16 +120,14 @@
 //! }
 //! # }}
 //! ```
-//! The example above uses `yield` whenever the `Stream` produces an item.
+//! 上例中每当 `Stream` 产出一项时就使用 `yield`。
 //!
-//! ## Example decoder
+//! ## 解码器示例
 //!
-//! As an example, consider a protocol that can be used to send strings where
-//! each frame is a four byte integer that contains the length of the frame,
-//! followed by that many bytes of string data. The decoder fails with an error
-//! if the string data is not valid utf-8 or too long.
+//! 举例来说，考虑这样一个协议：用它发送字符串，每个帧由一个 4 字节整数（表示该帧的长度）
+//! 打头，后跟相应字节数的字符串数据。若字符串数据不是合法 UTF-8 或过长，解码器以错误失败。
 //!
-//! Such a decoder can be written like this:
+//! 这样的解码器可以这样写：
 //! ```
 //! use tokio_util::codec::Decoder;
 //! use bytes::{BytesMut, Buf};
@@ -164,17 +145,16 @@
 //!         src: &mut BytesMut
 //!     ) -> Result<Option<Self::Item>, Self::Error> {
 //!         if src.len() < 4 {
-//!             // Not enough data to read length marker.
+//!             // 数据不足以读出长度标记。
 //!             return Ok(None);
 //!         }
 //!
-//!         // Read length marker.
+//!         // 读出长度标记。
 //!         let mut length_bytes = [0u8; 4];
 //!         length_bytes.copy_from_slice(&src[..4]);
 //!         let length = u32::from_le_bytes(length_bytes) as usize;
 //!
-//!         // Check that the length is not too large to avoid a denial of
-//!         // service attack where the server runs out of memory.
+//!         // 校验长度不要过大，以避免「服务端因耗尽内存而拒绝服务」的攻击。
 //!         if length > MAX {
 //!             return Err(std::io::Error::new(
 //!                 std::io::ErrorKind::InvalidData,
@@ -183,23 +163,20 @@
 //!         }
 //!
 //!         if src.len() < 4 + length {
-//!             // The full string has not yet arrived.
+//!             // 完整字符串尚未到达。
 //!             //
-//!             // We reserve more space in the buffer. This is not strictly
-//!             // necessary, but is a good idea performance-wise.
+//!             // 这里为缓冲区预留更多空间。这并非严格必需，但对性能有益。
 //!             src.reserve(4 + length - src.len());
 //!
-//!             // We inform the Framed that we need more bytes to form the next
-//!             // frame.
+//!             // 告知 Framed：还需要更多字节才能组成下一帧。
 //!             return Ok(None);
 //!         }
 //!
-//!         // Use advance to modify src such that it no longer contains
-//!         // this frame.
+//!         // 用 advance 修改 src，使其不再包含本帧。
 //!         let data = src[4..4 + length].to_vec();
 //!         src.advance(4 + length);
 //!
-//!         // Convert the data to a string, or fail if it is not valid utf-8.
+//!         // 把数据转成字符串；若非合法 UTF-8 则失败。
 //!         match String::from_utf8(data) {
 //!             Ok(string) => Ok(Some(string)),
 //!             Err(utf8_error) => {
@@ -213,23 +190,19 @@
 //! }
 //! ```
 //!
-//! # The Encoder trait
+//! # Encoder trait
 //!
-//! An [`Encoder`] is used together with [`FramedWrite`] or [`Framed`] to turn
-//! an [`AsyncWrite`] into a [`Sink`]. The job of the encoder trait is to
-//! specify how frames are turned into a sequences of bytes.  The job of the
-//! `FramedWrite` is to take the resulting sequence of bytes and write it to the
-//! IO resource.
+//! [`Encoder`] 与 [`FramedWrite`] 或 [`Framed`] 配合，把 [`AsyncWrite`] 转换为
+//! [`Sink`]。编码器 trait 的职责是规定「帧如何变成字节序列」。而 `FramedWrite` 的职责是
+//! 把得到的字节序列写入 I/O 资源。
 //!
-//! The main method on the `Encoder` trait is the [`encode`] method. This method
-//! takes an item that is being written, and a buffer to write the item to. The
-//! buffer may already contain data, and in this case, the encoder should append
-//! the new frame to the buffer rather than overwrite the existing data.
+//! `Encoder` trait 上的主方法是 [`encode`]。它接收一个待写出的项，以及一个用于写入该项的
+//! 缓冲区。该缓冲区中**可能已经包含数据**，此时编码器应把新帧**追加**到缓冲区，而不是
+//! 覆盖已有数据。
 //!
-//! It is guaranteed that, from one call to `encode` to another, the provided
-//! buffer will contain the exact same data as before, except that some of the
-//! data may have been removed from the front of the buffer. Writing to a
-//! `FramedWrite` is essentially equivalent to the following loop:
+//! 有一条保证：从一次 `encode` 调用到下一次，所提供的缓冲区会包含与之前**完全相同**的
+//! 数据，唯一的区别是——可能有一部分数据已经从缓冲区**头部**被移除（即已写出的部分）。
+//! 向 `FramedWrite` 写入，本质上等价于下面这个循环：
 //!
 //! ```no_run
 //! use tokio::io::AsyncWriteExt;
@@ -261,18 +234,15 @@
 //! }
 //! # }
 //! ```
-//! Here the `next_frame` method corresponds to any frames you write to the
-//! `FramedWrite`. The `no_more_frames` method corresponds to closing the
-//! `FramedWrite` with [`SinkExt::close`].
+//! 这里的 `next_frame` 方法对应你写入 `FramedWrite` 的任意帧；`no_more_frames` 方法
+//! 则对应用 [`SinkExt::close`] 关闭 `FramedWrite`。
 //!
-//! ## Example encoder
+//! ## 编码器示例
 //!
-//! As an example, consider a protocol that can be used to send strings where
-//! each frame is a four byte integer that contains the length of the frame,
-//! followed by that many bytes of string data. The encoder will fail if the
-//! string is too long.
+//! 举例来说，考虑这样一个协议：用它发送字符串，每个帧由一个 4 字节整数（表示该帧的长度）
+//! 打头，后跟相应字节数的字符串数据。若字符串过长，编码器将失败。
 //!
-//! Such an encoder can be written like this:
+//! 这样的编码器可以这样写：
 //! ```
 //! use tokio_util::codec::Encoder;
 //! use bytes::BytesMut;
@@ -285,8 +255,7 @@
 //!     type Error = std::io::Error;
 //!
 //!     fn encode(&mut self, item: String, dst: &mut BytesMut) -> Result<(), Self::Error> {
-//!         // Don't send a string if it is longer than the other end will
-//!         // accept.
+//!         // 若字符串比对端能接受的更长，则不发送。
 //!         if item.len() > MAX {
 //!             return Err(std::io::Error::new(
 //!                 std::io::ErrorKind::InvalidData,
@@ -294,14 +263,14 @@
 //!             ));
 //!         }
 //!
-//!         // Convert the length into a byte array.
-//!         // The cast to u32 cannot overflow due to the length check above.
+//!         // 把长度转成字节数组。
+//!         // 由于上面的长度校验，转换为 u32 不会溢出。
 //!         let len_slice = u32::to_le_bytes(item.len() as u32);
 //!
-//!         // Reserve space in the buffer.
+//!         // 在缓冲区中预留空间。
 //!         dst.reserve(4 + item.len());
 //!
-//!         // Write the length and string to the buffer.
+//!         // 把长度和字符串写入缓冲区。
 //!         dst.extend_from_slice(&len_slice);
 //!         dst.extend_from_slice(item.as_bytes());
 //!         Ok(())

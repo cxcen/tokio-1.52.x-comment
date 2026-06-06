@@ -1,5 +1,7 @@
-//! This module defines a macro that lets you go from a raw pointer to a struct
-//! to a raw pointer to a field of the struct.
+//! 定义用于从结构体原始指针取得字段原始指针的宏。
+//!
+//! 该宏生成的方法会直接使用 `addr_of_mut!`，避免为了定位字段而创建中间引用；
+//! 这对侵入式链表等依赖 pinning 和原始指针 provenance 的结构很重要。
 
 macro_rules! generate_addr_of_methods {
     (
@@ -13,13 +15,13 @@ macro_rules! generate_addr_of_methods {
         impl<$($gen)*> $struct_name {$(
             #[doc = "# Safety"]
             #[doc = ""]
-            #[doc = "The `me` pointer must be valid."]
+            #[doc = "`me` 指针必须有效。"]
             $(#[$attrs])*
             $vis unsafe fn $fn_name(me: ::core::ptr::NonNull<Self>) -> ::core::ptr::NonNull<$field_type> {
                 let me = me.as_ptr();
-                // safety: the caller guarantees that `me` is valid
+                // SAFETY: 调用者保证 `me` 有效。
                 let field = unsafe { ::std::ptr::addr_of_mut!((*me) $(.$field_name)+ ) };
-                // safety: the field pointer is never null
+                // SAFETY: 字段指针绝不会为 null。
                 unsafe { ::core::ptr::NonNull::new_unchecked(field) }
             }
         )*}

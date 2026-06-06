@@ -5,16 +5,16 @@ use std::mem::ManuallyDrop;
 use std::ops::Deref;
 use std::task::{RawWaker, RawWakerVTable, Waker};
 
-/// Simplified waking interface based on Arcs.
+/// 基于 `Arc` 的简化唤醒接口。
 pub(crate) trait Wake: Send + Sync + Sized + 'static {
-    /// Wake by value.
+    /// 按值唤醒。
     fn wake(arc_self: Arc<Self>);
 
-    /// Wake by reference.
+    /// 按引用唤醒。
     fn wake_by_ref(arc_self: &Arc<Self>);
 }
 
-/// A `Waker` that is only valid for a given lifetime.
+/// 只在给定生命周期内有效的 `Waker`。
 #[derive(Debug)]
 pub(crate) struct WakerRef<'a> {
     waker: ManuallyDrop<Waker>,
@@ -29,7 +29,7 @@ impl Deref for WakerRef<'_> {
     }
 }
 
-/// Creates a reference to a `Waker` from a reference to `Arc<impl Wake>`.
+/// 从 `Arc<impl Wake>` 的引用创建 `Waker` 引用。
 pub(crate) fn waker_ref<W: Wake>(wake: &Arc<W>) -> WakerRef<'_> {
     let ptr = Arc::as_ptr(wake).cast::<()>();
 
@@ -51,7 +51,7 @@ fn waker_vtable<W: Wake>() -> &'static RawWakerVTable {
 }
 
 unsafe fn clone_arc_raw<T: Wake>(data: *const ()) -> RawWaker {
-    // Safety: `data` was created from an `Arc::as_ptr` in function `waker_ref`.
+    // SAFETY: `data` 由 `waker_ref` 函数中的 `Arc::as_ptr` 创建。
     unsafe {
         Arc::<T>::increment_strong_count(data as *const T);
     }
@@ -59,20 +59,20 @@ unsafe fn clone_arc_raw<T: Wake>(data: *const ()) -> RawWaker {
 }
 
 unsafe fn wake_arc_raw<T: Wake>(data: *const ()) {
-    // Safety: `data` was created from an `Arc::as_ptr` in function `waker_ref`.
+    // SAFETY: `data` 由 `waker_ref` 函数中的 `Arc::as_ptr` 创建。
     let arc: Arc<T> = unsafe { Arc::from_raw(data as *const T) };
     Wake::wake(arc);
 }
 
-// used by `waker_ref`
+// 供 `waker_ref` 使用。
 unsafe fn wake_by_ref_arc_raw<T: Wake>(data: *const ()) {
-    // Retain Arc, but don't touch refcount by wrapping in ManuallyDrop
-    // Safety: `data` was created from an `Arc::as_ptr` in function `waker_ref`.
+    // 保留 `Arc`，但用 `ManuallyDrop` 包装以避免触碰引用计数。
+    // SAFETY: `data` 由 `waker_ref` 函数中的 `Arc::as_ptr` 创建。
     let arc = ManuallyDrop::new(unsafe { Arc::<T>::from_raw(data.cast()) });
     Wake::wake_by_ref(&arc);
 }
 
 unsafe fn drop_arc_raw<T: Wake>(data: *const ()) {
-    // Safety: `data` was created from an `Arc::as_ptr` in function `waker_ref`.
+    // SAFETY: `data` 由 `waker_ref` 函数中的 `Arc::as_ptr` 创建。
     drop(unsafe { Arc::<T>::from_raw(data.cast()) });
 }

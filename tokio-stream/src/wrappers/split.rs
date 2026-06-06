@@ -6,7 +6,16 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncBufRead, Split};
 
 pin_project! {
-    /// A wrapper around [`tokio::io::Split`] that implements [`Stream`].
+    /// 将 [`tokio::io::Split`] 适配为 [`Stream`] 的包装器。
+    ///
+    /// `Split` 来自 `AsyncBufReadExt::split(byte)`，按指定分隔字节切分异步读取流。
+    /// `SplitStream` 把它的 `next_segment().await` 封装成 `Stream`，逐段产出
+    /// `io::Result<Vec<u8>>`。
+    ///
+    /// 每个产出项是**不含分隔符**的字节段；读到末尾返回 `None`。注意 `Item` 是裸
+    /// `Vec<u8>` 而非 `String`，不做 UTF-8 校验，适合处理二进制或非文本分隔数据。
+    /// `poll_next` 内部通过 `Result::transpose` 把 `Result<Option<_>>` 转成
+    /// `Option<Result<_>>` 以契合 `Stream` 约定。
     ///
     /// # Example
     ///
@@ -37,17 +46,17 @@ pin_project! {
 }
 
 impl<R> SplitStream<R> {
-    /// Create a new `SplitStream`.
+    /// 创建一个 `SplitStream`。
     pub fn new(split: Split<R>) -> Self {
         Self { inner: split }
     }
 
-    /// Get back the inner `Split`.
+    /// 取回内部的 `Split`。
     pub fn into_inner(self) -> Split<R> {
         self.inner
     }
 
-    /// Obtain a pinned reference to the inner `Split<R>`.
+    /// 获取内部 `Split<R>` 的固定（pinned）可变引用。
     pub fn as_pin_mut(self: Pin<&mut Self>) -> Pin<&mut Split<R>> {
         self.project().inner
     }

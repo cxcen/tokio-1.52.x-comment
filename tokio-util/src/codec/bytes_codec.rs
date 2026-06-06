@@ -4,14 +4,21 @@ use crate::codec::encoder::Encoder;
 use bytes::{BufMut, Bytes, BytesMut};
 use std::io;
 
-/// A simple [`Decoder`] and [`Encoder`] implementation that just ships bytes around.
+/// 一个最简单的 [`Decoder`] / [`Encoder`] 实现：原样搬运字节，不做任何分帧。
+///
+/// 解码时，每次 `decode` 把缓冲区中**当前已有的全部字节**作为一帧取出（缓冲区非空时），
+/// 因此帧边界完全取决于底层 I/O 每次读到了多少字节——它**不保证**任何消息边界。
+/// 编码时直接把传入的字节追加到写缓冲区。
+///
+/// `BytesCodec` 同时实现了 `Encoder<Bytes>` 与 `Encoder<BytesMut>`，可接受这两种
+/// 输入类型。
 ///
 /// [`Decoder`]: crate::codec::Decoder
 /// [`Encoder`]: crate::codec::Encoder
 ///
-/// # Example
+/// # 示例
 ///
-/// Turn an [`AsyncRead`] into a stream of `Result<`[`BytesMut`]`, `[`Error`]`>`.
+/// 把一个 [`AsyncRead`] 转换为 `Result<`[`BytesMut`]`, `[`Error`]`>` 的流。
 ///
 /// [`AsyncRead`]: tokio::io::AsyncRead
 /// [`BytesMut`]: bytes::BytesMut
@@ -45,7 +52,7 @@ use std::io;
 pub struct BytesCodec(());
 
 impl BytesCodec {
-    /// Creates a new `BytesCodec` for shipping around raw bytes.
+    /// 创建一个用于原样搬运裸字节的 `BytesCodec`。
     pub fn new() -> BytesCodec {
         BytesCodec(())
     }

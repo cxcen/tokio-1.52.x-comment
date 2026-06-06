@@ -3,22 +3,23 @@ cfg_rt! {
 
     #[derive(Copy, Clone)]
     pub(crate) struct SpawnMeta<'a> {
-        /// The name of the task
+        /// 任务名称。
         #[cfg(all(tokio_unstable, feature = "tracing"))]
         pub(crate) name: Option<&'a str>,
-        /// The original size of the future or function being spawned
+        /// 被生成的 future 或函数的原始大小。
         #[cfg(all(tokio_unstable, feature = "tracing"))]
         pub(crate) original_size: usize,
-        /// The source code location where the task was spawned.
+        /// 生成任务的源码位置。
         ///
-        /// This is wrapped in a type that may be empty when `tokio_unstable` is
-        /// not enabled.
+        /// 它包装在一个类型中；未启用 `tokio_unstable` 时，该类型可能为空。
         pub(crate) spawned_at: crate::runtime::task::SpawnLocation,
         _pd: PhantomData<&'a ()>,
     }
 
     impl<'a> SpawnMeta<'a> {
-        /// Create new spawn meta with a name and original size (before possible auto-boxing)
+        /// 创建带名称和原始大小的生成元数据。
+        ///
+        /// 原始大小指可能自动装箱前的大小。
         #[cfg(all(tokio_unstable, feature = "tracing"))]
         #[track_caller]
         pub(crate) fn new(name: Option<&'a str>, original_size: usize) -> Self {
@@ -30,7 +31,9 @@ cfg_rt! {
             }
         }
 
-        /// Create a new unnamed spawn meta with the original size (before possible auto-boxing)
+        /// 创建带原始大小的未命名生成元数据。
+        ///
+        /// 原始大小指可能自动装箱前的大小。
         #[track_caller]
         pub(crate) fn new_unnamed(original_size: usize) -> Self {
             #[cfg(not(all(tokio_unstable, feature = "tracing")))]
@@ -167,14 +170,14 @@ cfg_rt! {
     cfg_not_trace! {
         #[inline]
         pub(crate) fn task<F>(task: F, _kind: &'static str, _meta: SpawnMeta<'_>, _id: u64) -> F {
-            // nop
+            // 无操作。
             task
         }
 
         #[inline]
         pub(crate) fn blocking_task<Fn, Fut>(task: Fut, _spawn_meta: SpawnMeta<'_>, _id: u64) -> Fut {
             let _ = PhantomData::<&Fn>;
-            // nop
+            // 无操作。
             task
         }
     }

@@ -7,15 +7,15 @@ use tokio::sync::mpsc::Sender;
 
 use super::ReusableBoxFuture;
 
-/// Error returned by the `PollSender` when the channel is closed.
+/// `PollSender` 在底层 channel 已关闭时返回的错误。
 #[derive(Debug)]
 pub struct PollSendError<T>(Option<T>);
 
 impl<T> PollSendError<T> {
-    /// Consumes the stored value, if any.
+    /// 取出错误中存放的值（若有）。
     ///
-    /// If this error was encountered when calling `start_send`/`send_item`, this will be the item
-    /// that the caller attempted to send.  Otherwise, it will be `None`.
+    /// 如果该错误是在调用 `start_send`/`send_item` 时产生的，那么这里会是调用方
+    /// 当时试图发送的那个值；其他情况下返回 `None`。
     pub fn into_inner(self) -> Option<T> {
         self.0
     }
@@ -29,17 +29,30 @@ impl<T> fmt::Display for PollSendError<T> {
 
 impl<T: fmt::Debug> std::error::Error for PollSendError<T> {}
 
+// `PollSender` 的内部状态机。
+//
+// 状态转移大致为：`Idle` --(开始预留)--> `Acquiring` --(拿到许可)--> `ReadyToSend`
+// --(发送完成)--> `Idle`。任意状态都可能因关闭而进入 `Closed`（终态）。
 #[derive(Debug)]
 enum State<T> {
+    // 空闲：持有一个可用于发起预留的 `Sender`，尚未开始预留槽位。
     Idle(Sender<T>),
+    // 正在通过获取 future 预留 channel 的一个发送槽位。
     Acquiring,
+    // 已拿到许可（`OwnedPermit`），可以立即无阻塞地发送一个元素。
     ReadyToSend(OwnedPermit<T>),
+    // 已关闭，终态。可能是调用方主动关闭，也可能是底层 channel 关闭所致。
     Closed,
 }
 
-/// A wrapper around [`mpsc::Sender`] that can be polled.
+/// 对 [`mpsc::Sender`] 的包装，使其可以在 `poll` 上下文中使用。
+///
+/// 它把 `Sender` 的 `async` 风格预留/发送流程拆成 `poll_reserve` + `send_item`
+/// 两步，从而实现 [`Sink`] trait。内部用一个可复用的获取 future（见
+/// [`PollSenderFuture`]）承载预留过程，避免每次预留都重新分配。
 ///
 /// [`mpsc::Sender`]: tokio::sync::mpsc::Sender
+/// [`Sink`]: futures_sink::Sink
 #[derive(Debug)]
 pub struct PollSender<T> {
     sender: Option<Sender<T>>,
@@ -47,11 +60,12 @@ pub struct PollSender<T> {
     acquire: PollSenderFuture<T>,
 }
 
-// Creates a future for acquiring a permit from the underlying channel.  This is used to ensure
-// there's capacity for a send to complete.
+// 构造一个“从底层 channel 预留发送许可”的 future，用来确保发送时 channel 有容量。
 //
-// By reusing the same async fn for both `Some` and `None`, we make sure every future passed to
-// ReusableBoxFuture has the same underlying type, and hence the same size and alignment.
+// 关键点：无论 `Some` 还是 `None` 分支都复用同一个 `async fn`，这样传给
+// `ReusableBoxFuture` 的 future 始终是同一个底层类型，从而具有相同的大小和对齐，
+// 保证 `ReusableBoxFuture::set` 能原地复用分配而不重新分配。`None` 分支实际上永远
+// 不会被轮询到（仅用于占位、丢弃在途 future），因此命中即 `unreachable!`。
 async fn make_acquire_future<T>(
     data: Option<Sender<T>>,
 ) -> Result<OwnedPermit<T>, PollSendError<T>> {
@@ -67,48 +81,54 @@ async fn make_acquire_future<T>(
 type InnerFuture<'a, T> = ReusableBoxFuture<'a, Result<OwnedPermit<T>, PollSendError<T>>>;
 
 #[derive(Debug)]
-// TODO: This should be replace with a type_alias_impl_trait to eliminate `'static` and all the transmutes
+// TODO: 这里应当用 type_alias_impl_trait 替换，以消除 `'static` 以及所有 transmute。
 struct PollSenderFuture<T>(InnerFuture<'static, T>);
 
 impl<T> PollSenderFuture<T> {
-    /// Create with an empty inner future with no `Send` bound.
+    /// 创建一个不带 `Send` 约束的空 future。
+    ///
+    /// 用于 `clone` 等场景：此时 `T` 可能不满足 `Send`，无法走 `make_acquire_future`
+    /// 路径（它经由 `Sender<T>` 传递性地要求 `T: Send`）。故仅放一个永不轮询的占位
+    /// future，待真正发送前再由 `set` 替换为合法的获取 future。
     fn empty() -> Self {
-        // We don't use `make_acquire_future` here because our relaxed bounds on `T` are not
-        // compatible with the transitive bounds required by `Sender<T>`.
         Self(ReusableBoxFuture::new(async { unreachable!() }))
     }
 }
 
 impl<T: Send> PollSenderFuture<T> {
-    /// Create with an empty inner future.
+    /// 创建一个空的获取 future。
     fn new() -> Self {
         let v = InnerFuture::new(make_acquire_future(None));
-        // This is safe because `make_acquire_future(None)` is actually `'static`
+        // 安全性：`make_acquire_future(None)` 实际上不捕获任何非 `'static` 的引用，
+        // 因此它本身就是 `'static` 的，这里把生命周期标注 transmute 成 `'static`
+        // 不会引入悬垂引用。
         Self(unsafe { mem::transmute::<InnerFuture<'_, T>, InnerFuture<'static, T>>(v) })
     }
 
-    /// Poll the inner future.
+    /// 轮询内部 future。
     fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Result<OwnedPermit<T>, PollSendError<T>>> {
         self.0.poll(cx)
     }
 
-    /// Replace the inner future.
+    /// 替换内部 future。
     fn set(&mut self, sender: Option<Sender<T>>) {
         let inner: *mut InnerFuture<'static, T> = &mut self.0;
         let inner: *mut InnerFuture<'_, T> = inner.cast();
-        // SAFETY: The `make_acquire_future(sender)` future must not exist after the type `T`
-        // becomes invalid, and this casts away the type-level lifetime check for that. However, the
-        // inner future is never moved out of this `PollSenderFuture<T>`, so the future will not
-        // live longer than the `PollSenderFuture<T>` lives. A `PollSenderFuture<T>` is guaranteed
-        // to not exist after the type `T` becomes invalid, because it is annotated with a `T`, so
-        // this is ok.
+        // 安全性：`make_acquire_future(sender)` 这个 future 捕获了 `sender`，它在类型
+        // `T` 失效后不得继续存在；这里的指针强转抹掉了编译器对该生命周期的检查。但
+        // 这是安全的，因为内部 future 永远不会被移出 `PollSenderFuture<T>`，因此它的
+        // 存活期不会超过所属的 `PollSenderFuture<T>`；而 `PollSenderFuture<T>` 带有
+        // 类型参数 `T`，保证它本身不会在 `T` 失效后继续存在，故获取 future 也不会。
         let inner = unsafe { &mut *inner };
         inner.set(make_acquire_future(sender));
     }
 }
 
 impl<T: Send> PollSender<T> {
-    /// Creates a new `PollSender`.
+    /// 创建一个新的 `PollSender`。
+    ///
+    /// 内部会克隆一份 `sender`：一份存入 `self.sender` 作为“主发送端”（用于在
+    /// 预留期间被丢弃后仍能补发/克隆），另一份放入 `Idle` 状态作为发起预留的句柄。
     pub fn new(sender: Sender<T>) -> Self {
         Self {
             sender: Some(sender.clone()),
@@ -117,45 +137,44 @@ impl<T: Send> PollSender<T> {
         }
     }
 
+    // 取出当前状态并把状态位重置为 `Closed`，以便在 match 中按值消费旧状态后再写回
+    // 新状态。若中途提前返回，则保持 `Closed`（安全的终态兜底）。
     fn take_state(&mut self) -> State<T> {
         mem::replace(&mut self.state, State::Closed)
     }
 
-    /// Attempts to prepare the sender to receive a value.
+    /// 尝试让发送端准备好接收一个待发送的值（预留一个发送槽位）。
     ///
-    /// This method must be called and return `Poll::Ready(Ok(()))` prior to each call to
-    /// `send_item`.
+    /// 在每次调用 `send_item` 之前，本方法必须先被调用并返回 `Poll::Ready(Ok(()))`。
     ///
-    /// This method returns `Poll::Ready` once the underlying channel is ready to receive a value,
-    /// by reserving a slot in the channel for the item to be sent. If this method returns
-    /// `Poll::Pending`, the current task is registered to be notified (via
-    /// `cx.waker().wake_by_ref()`) when `poll_reserve` should be called again.
+    /// 当底层 channel 准备好接收值（即成功为待发送元素预留到一个槽位）时返回
+    /// `Poll::Ready`。若返回 `Poll::Pending`，当前任务会被登记（通过
+    /// `cx.waker().wake_by_ref()`），在应当再次调用 `poll_reserve` 时收到唤醒。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// If the channel is closed, an error will be returned.  This is a permanent state.
+    /// 若 channel 已关闭，返回错误。这是一个永久状态。
     pub fn poll_reserve(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), PollSendError<T>>> {
         loop {
             let (result, next_state) = match self.take_state() {
                 State::Idle(sender) => {
-                    // Start trying to acquire a permit to reserve a slot for our send, and
-                    // immediately loop back around to poll it the first time.
+                    // 开始尝试获取一个许可来为本次发送预留槽位，并立即循环回去做第一次轮询。
                     self.acquire.set(Some(sender));
                     (None, State::Acquiring)
                 }
                 State::Acquiring => match self.acquire.poll(cx) {
-                    // Channel has capacity.
+                    // channel 有容量，拿到许可。
                     Poll::Ready(Ok(permit)) => {
                         (Some(Poll::Ready(Ok(()))), State::ReadyToSend(permit))
                     }
-                    // Channel is closed.
+                    // channel 已关闭。
                     Poll::Ready(Err(e)) => (Some(Poll::Ready(Err(e))), State::Closed),
-                    // Channel doesn't have capacity yet, so we need to wait.
+                    // channel 暂时没有容量，需要等待。
                     Poll::Pending => (Some(Poll::Pending), State::Acquiring),
                 },
-                // We're closed, either by choice or because the underlying sender was closed.
+                // 已关闭（主动关闭或底层 sender 关闭）。
                 s @ State::Closed => (Some(Poll::Ready(Err(PollSendError(None)))), s),
-                // We're already ready to send an item.
+                // 已经处于可发送状态。
                 s @ State::ReadyToSend(_) => (Some(Poll::Ready(Ok(()))), s),
             };
 
@@ -166,32 +185,33 @@ impl<T: Send> PollSender<T> {
         }
     }
 
-    /// Sends an item to the channel.
+    /// 向 channel 发送一个元素。
     ///
-    /// Before calling `send_item`, `poll_reserve` must be called with a successful return
-    /// value of `Poll::Ready(Ok(()))`.
+    /// 调用 `send_item` 之前，必须先调用 `poll_reserve` 并得到 `Poll::Ready(Ok(()))`
+    /// 的成功返回值。
     ///
-    /// # Errors
+    /// # 错误
     ///
-    /// If the channel is closed, an error will be returned.  This is a permanent state.
+    /// 若 channel 已关闭，返回错误。这是一个永久状态。
     ///
     /// # Panics
     ///
-    /// If `poll_reserve` was not successfully called prior to calling `send_item`, then this method
-    /// will panic.
+    /// 若在调用 `send_item` 之前没有成功调用过 `poll_reserve`，本方法会 panic。
     #[track_caller]
     pub fn send_item(&mut self, value: T) -> Result<(), PollSendError<T>> {
         let (result, next_state) = match self.take_state() {
             State::Idle(_) | State::Acquiring => {
                 panic!("`send_item` called without first calling `poll_reserve`")
             }
-            // We have a permit to send our item, so go ahead, which gets us our sender back.
+            // 我们持有发送许可，直接发送；`permit.send` 会把底层 `Sender` 归还给我们。
             State::ReadyToSend(permit) => (Ok(()), State::Idle(permit.send(value))),
-            // We're closed, either by choice or because the underlying sender was closed.
+            // 已关闭（主动关闭或底层 sender 关闭）。
             State::Closed => (Err(PollSendError(Some(value))), State::Closed),
         };
 
-        // Handle deferred closing if `close` was called between `poll_reserve` and `send_item`.
+        // 处理延迟关闭：如果在 `poll_reserve` 和 `send_item` 之间调用过 `close`
+        // （此时 `self.sender` 已被置 `None`），即便本次发送成功，也要把状态切到
+        // `Closed`，不再回到 `Idle`。
         self.state = if self.sender.is_some() {
             next_state
         } else {
@@ -200,40 +220,37 @@ impl<T: Send> PollSender<T> {
         result
     }
 
-    /// Checks whether this sender is closed.
+    /// 检查该发送端是否已关闭。
     ///
-    /// The underlying channel that this sender was wrapping may still be open.
+    /// 注意：这里关闭的是本 `PollSender`；它原本包装的底层 channel 可能仍然开着。
     pub fn is_closed(&self) -> bool {
         matches!(self.state, State::Closed) || self.sender.is_none()
     }
 
-    /// Gets a reference to the `Sender` of the underlying channel.
+    /// 获取底层 channel 的 `Sender` 引用。
     ///
-    /// If `PollSender` has been closed, `None` is returned. The underlying channel that this sender
-    /// was wrapping may still be open.
+    /// 若 `PollSender` 已关闭，返回 `None`。底层 channel 可能仍然开着。
     pub fn get_ref(&self) -> Option<&Sender<T>> {
         self.sender.as_ref()
     }
 
-    /// Closes this sender.
+    /// 关闭该发送端。
     ///
-    /// No more messages will be able to be sent from this sender, but the underlying channel will
-    /// remain open until all senders have dropped, or until the [`Receiver`] closes the channel.
+    /// 关闭后本发送端不能再发送任何消息，但底层 channel 会一直开着，直到所有发送端
+    /// 都被丢弃，或 [`Receiver`] 主动关闭 channel 为止。
     ///
-    /// If a slot was previously reserved by calling `poll_reserve`, then a final call can be made
-    /// to `send_item` in order to consume the reserved slot.  After that, no further sends will be
-    /// possible.  If you do not intend to send another item, you can release the reserved slot back
-    /// to the underlying sender by calling [`abort_send`].
+    /// 如果此前已经通过 `poll_reserve` 预留了一个槽位，仍可以最后调用一次
+    /// `send_item` 来消费这个已预留的槽位；此后将无法再发送。若不打算再发送元素，
+    /// 可调用 [`abort_send`] 把预留的槽位归还给底层 sender。
     ///
     /// [`abort_send`]: crate::sync::PollSender::abort_send
     /// [`Receiver`]: tokio::sync::mpsc::Receiver
     pub fn close(&mut self) {
-        // Mark ourselves officially closed by dropping our main sender.
+        // 丢弃主发送端，正式把自己标记为已关闭。
         self.sender = None;
 
-        // If we're already idle, closed, or we haven't yet reserved a slot, we can quickly
-        // transition to the closed state.  Otherwise, leave the existing permit in place for the
-        // caller if they want to complete the send.
+        // 如果当前处于空闲、已关闭、或尚未预留槽位的状态，可以立即切到 `Closed`。
+        // 否则（已持有许可），保留现有许可，留给调用方决定是否完成这次发送。
         match self.state {
             State::Idle(_) => self.state = State::Closed,
             State::Acquiring => {
@@ -244,31 +261,29 @@ impl<T: Send> PollSender<T> {
         }
     }
 
-    /// Aborts the current in-progress send, if any.
+    /// 中止当前正在进行的发送（若有）。
     ///
-    /// Returns `true` if a send was aborted.  If the sender was closed prior to calling
-    /// `abort_send`, then the sender will remain in the closed state, otherwise the sender will be
-    /// ready to attempt another send.
+    /// 若确实中止了一次发送，返回 `true`。如果在调用 `abort_send` 之前发送端已被
+    /// 关闭，则中止后仍保持关闭状态；否则发送端恢复到可再次尝试发送的状态。
     pub fn abort_send(&mut self) -> bool {
-        // We may have been closed in the meantime, after a call to `poll_reserve` already
-        // succeeded.  We'll check if `self.sender` is `None` to see if we should transition to the
-        // closed state when we actually abort a send, rather than resetting ourselves back to idle.
+        // 我们可能在某次 `poll_reserve` 成功之后又被关闭了。因此在真正中止发送时，
+        // 通过检查 `self.sender` 是否为 `None` 来决定是切到关闭状态，还是重置回空闲。
 
         let (result, next_state) = match self.take_state() {
-            // We're currently trying to reserve a slot to send into.
+            // 当前正在预留一个发送槽位。
             State::Acquiring => {
-                // Replacing the future drops the in-flight one.
+                // 替换（丢弃）在途的获取 future，相当于放弃这次预留。
                 self.acquire.set(None);
 
-                // If we haven't closed yet, we have to clone our stored sender since we have no way
-                // to get it back from the acquire future we just dropped.
+                // 如果尚未关闭，由于已经无法从刚刚丢弃的获取 future 里取回 sender，
+                // 只能克隆一份我们存着的主 sender 来回到空闲状态。
                 let state = match self.sender.clone() {
                     Some(sender) => State::Idle(sender),
                     None => State::Closed,
                 };
                 (true, state)
             }
-            // We got the permit.  If we haven't closed yet, get the sender back.
+            // 已经拿到许可。若尚未关闭，则通过 `permit.release()` 取回 sender。
             State::ReadyToSend(permit) => {
                 let state = if self.sender.is_some() {
                     State::Idle(permit.release())
@@ -286,9 +301,11 @@ impl<T: Send> PollSender<T> {
 }
 
 impl<T> Clone for PollSender<T> {
-    /// Clones this `PollSender`.
+    /// 克隆该 `PollSender`。
     ///
-    /// The resulting `PollSender` will have an initial state identical to calling `PollSender::new`.
+    /// 得到的 `PollSender` 初始状态等同于刚刚调用 `PollSender::new`：即处于空闲、
+    /// 没有在途预留。注意 `acquire` 用 [`empty`](PollSenderFuture::empty) 构造，
+    /// 因为克隆不要求 `T: Send`。
     fn clone(&self) -> PollSender<T> {
         let (sender, state) = match self.sender.clone() {
             Some(sender) => (Some(sender.clone()), State::Idle(sender)),

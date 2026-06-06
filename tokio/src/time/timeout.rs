@@ -1,6 +1,6 @@
-//! Allows a future to execute for a maximum amount of time.
+//! 限制 future 的最长执行时间。
 //!
-//! See [`Timeout`] documentation for more details.
+//! 更多细节见 [`Timeout`] 文档。
 //!
 //! [`Timeout`]: struct@Timeout
 
@@ -15,38 +15,32 @@ use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::task::{self, Poll};
 
-/// Requires a `Future` to complete before the specified duration has elapsed.
+/// 要求一个 `Future` 在指定时长经过前完成。
 ///
-/// If the future completes before the duration has elapsed, then the completed
-/// value is returned. Otherwise, an error is returned and the future is
-/// canceled.
+/// 如果内部 future 先于该时长完成，则返回其完成值。否则返回错误，并取消内部 future。
 ///
-/// Note that the timeout is checked before polling the future, so if the future
-/// does not yield during execution then it is possible for the future to complete
-/// and exceed the timeout _without_ returning an error.
+/// 注意：timeout 会在 poll 内部 future 之前检查。如果内部 future 执行期间一直不让出，
+/// 它就可能在超出 timeout 后仍完成，并且不会返回超时错误。
 ///
-/// This function returns a future whose return type is [`Result`]`<T,`[`Elapsed`]`>`, where `T` is the
-/// return type of the provided future.
+/// 该函数返回的 future 输出类型为 [`Result`]`<T,`[`Elapsed`]`>`，其中 `T` 是传入
+/// future 的输出类型。
 ///
-/// If the provided future completes immediately, then the future returned from
-/// this function is guaranteed to complete immediately with an [`Ok`] variant
-/// no matter the provided duration.
+/// 如果传入的 future 立即完成，则无论设置的 duration 是多少，本函数返回的 future 都保证
+/// 立即以 [`Ok`] 变体完成。
 ///
 /// [`Ok`]: std::result::Result::Ok
 /// [`Result`]: std::result::Result
 /// [`Elapsed`]: crate::time::error::Elapsed
 ///
-/// # Cancellation
+/// # 取消
 ///
-/// Cancelling a timeout is done by dropping the future. No additional cleanup
-/// or other work is required.
+/// 取消 timeout 只需要丢弃该 future，不需要额外清理或其它工作。
 ///
-/// The original future may be obtained by calling [`Timeout::into_inner`]. This
-/// consumes the `Timeout`.
+/// 可以通过调用 [`Timeout::into_inner`] 取回原始 future。该操作会消耗 `Timeout`。
 ///
-/// # Examples
+/// # 示例
 ///
-/// Create a new `Timeout` set to expire in 10 milliseconds.
+/// 创建一个 `10ms` 后到期的 `Timeout`：
 ///
 /// ```rust
 /// use tokio::time::timeout;
@@ -58,27 +52,24 @@ use std::task::{self, Poll};
 /// let (tx, rx) = oneshot::channel();
 /// # tx.send(()).unwrap();
 ///
-/// // Wrap the future with a `Timeout` set to expire in 10 milliseconds.
+/// // 用 10ms 后到期的 `Timeout` 包装 future。
 /// if let Err(_) = timeout(Duration::from_millis(10), rx).await {
 ///     println!("did not receive value within 10 ms");
 /// }
 /// # }
 /// ```
 ///
-/// # Panics
+/// # Panic 条件
 ///
-/// This function panics if there is no current timer set.
+/// 如果当前没有可用 timer，该函数会 panic。
 ///
-/// It can be triggered when [`Builder::enable_time`] or
-/// [`Builder::enable_all`] are not included in the builder.
+/// 例如，使用 builder 创建 runtime 但没有调用 [`Builder::enable_time`] 或
+/// [`Builder::enable_all`] 时会触发该 panic。
 ///
-/// It can also panic whenever a timer is created outside of a
-/// Tokio runtime. That is why `rt.block_on(sleep(...))` will panic,
-/// since the function is executed outside of the runtime.
-/// Whereas `rt.block_on(async {sleep(...).await})` doesn't panic.
-/// And this is because wrapping the function on an async makes it lazy,
-/// and so gets executed inside the runtime successfully without
-/// panicking.
+/// 在 Tokio runtime 外部创建 timer 也会 panic。因此 `rt.block_on(sleep(...))` 会 panic，
+/// 因为 `sleep(...)` 在进入 runtime 前已经执行；而
+/// `rt.block_on(async { sleep(...).await })` 不会 panic，因为把调用包进 async block 后，
+/// `sleep(...)` 会惰性地在 runtime 内执行。
 ///
 /// [`Builder::enable_time`]: crate::runtime::Builder::enable_time
 /// [`Builder::enable_all`]: crate::runtime::Builder::enable_all
@@ -97,33 +88,29 @@ where
     Timeout::new_with_delay(future.into_future(), delay)
 }
 
-/// Requires a `Future` to complete before the specified instant in time.
+/// 要求一个 `Future` 在指定时间点到达前完成。
 ///
-/// If the future completes before the instant is reached, then the completed
-/// value is returned. Otherwise, an error is returned.
+/// 如果内部 future 先于该时间点完成，则返回其完成值；否则返回错误。
 ///
-/// This function returns a future whose return type is [`Result`]`<T,`[`Elapsed`]`>`, where `T` is the
-/// return type of the provided future.
+/// 该函数返回的 future 输出类型为 [`Result`]`<T,`[`Elapsed`]`>`，其中 `T` 是传入
+/// future 的输出类型。
 ///
-/// If the provided future completes immediately, then the future returned from
-/// this function is guaranteed to complete immediately with an [`Ok`] variant
-/// no matter the provided deadline.
+/// 如果传入的 future 立即完成，则无论设置的 deadline 是多少，本函数返回的 future 都保证
+/// 立即以 [`Ok`] 变体完成。
 ///
 /// [`Ok`]: std::result::Result::Ok
 /// [`Result`]: std::result::Result
 /// [`Elapsed`]: crate::time::error::Elapsed
 ///
-/// # Cancellation
+/// # 取消
 ///
-/// Cancelling a timeout is done by dropping the future. No additional cleanup
-/// or other work is required.
+/// 取消 timeout 只需要丢弃该 future，不需要额外清理或其它工作。
 ///
-/// The original future may be obtained by calling [`Timeout::into_inner`]. This
-/// consumes the `Timeout`.
+/// 可以通过调用 [`Timeout::into_inner`] 取回原始 future。该操作会消耗 `Timeout`。
 ///
-/// # Examples
+/// # 示例
 ///
-/// Create a new `Timeout` set to expire in 10 milliseconds.
+/// 创建一个 `10ms` 后到期的 `Timeout`：
 ///
 /// ```rust
 /// use tokio::time::{Instant, timeout_at};
@@ -135,28 +122,24 @@ where
 /// let (tx, rx) = oneshot::channel();
 /// # tx.send(()).unwrap();
 ///
-/// // Wrap the future with a `Timeout` set to expire 10 milliseconds into the
-/// // future.
+/// // 用未来 10ms 后到期的 `Timeout` 包装 future。
 /// if let Err(_) = timeout_at(Instant::now() + Duration::from_millis(10), rx).await {
 ///     println!("did not receive value within 10 ms");
 /// }
 /// # }
 /// ```
 ///
-/// # Panics
+/// # Panic 条件
 ///
-/// This function panics if there is no current timer set.
+/// 如果当前没有可用 timer，该函数会 panic。
 ///
-/// It can be triggered when [`Builder::enable_time`] or
-/// [`Builder::enable_all`] are not included in the builder.
+/// 例如，使用 builder 创建 runtime 但没有调用 [`Builder::enable_time`] 或
+/// [`Builder::enable_all`] 时会触发该 panic。
 ///
-/// It can also panic whenever a timer is created outside of a
-/// Tokio runtime. That is why `rt.block_on(sleep(...))` will panic,
-/// since the function is executed outside of the runtime.
-/// Whereas `rt.block_on(async {sleep(...).await})` doesn't panic.
-/// And this is because wrapping the function on an async makes it lazy,
-/// and so gets executed inside the runtime successfully without
-/// panicking.
+/// 在 Tokio runtime 外部创建 timer 也会 panic。因此 `rt.block_on(sleep(...))` 会 panic，
+/// 因为 `sleep(...)` 在进入 runtime 前已经执行；而
+/// `rt.block_on(async { sleep(...).await })` 不会 panic，因为把调用包进 async block 后，
+/// `sleep(...)` 会惰性地在 runtime 内执行。
 ///
 /// [`Builder::enable_time`]: crate::runtime::Builder::enable_time
 /// [`Builder::enable_all`]: crate::runtime::Builder::enable_all
@@ -170,7 +153,7 @@ where
 }
 
 pin_project! {
-    /// Future returned by [`timeout`](timeout) and [`timeout_at`](timeout_at).
+    /// [`timeout`](timeout) 和 [`timeout_at`](timeout_at) 返回的 future。
     #[must_use = "futures do nothing unless you `.await` or poll them"]
     #[derive(Debug)]
     pub struct Timeout<T> {
@@ -186,17 +169,17 @@ impl<T> Timeout<T> {
         Timeout { value, delay }
     }
 
-    /// Gets a reference to the underlying value in this timeout.
+    /// 返回 timeout 内部值的共享引用。
     pub fn get_ref(&self) -> &T {
         &self.value
     }
 
-    /// Gets a mutable reference to the underlying value in this timeout.
+    /// 返回 timeout 内部值的可变引用。
     pub fn get_mut(&mut self) -> &mut T {
         &mut self.value
     }
 
-    /// Consumes this timeout, returning the underlying value.
+    /// 消耗该 timeout，并返回内部值。
     pub fn into_inner(self) -> T {
         self.value
     }
@@ -213,7 +196,7 @@ where
 
         let had_budget_before = coop::has_budget_remaining();
 
-        // First, try polling the future
+        // 先尝试轮询内部 future。
         if let Poll::Ready(v) = me.value.poll(cx) {
             return Poll::Ready(Ok(v));
         }
@@ -222,8 +205,9 @@ where
     }
 }
 
-// The T-invariant portion of Timeout::<T>::poll. Pulling this out reduces the
-// amount of code that gets duplicated during monomorphization.
+// `Timeout::<T>::poll` 中与 `T` 无关的部分。
+//
+// 拆出这个函数可以减少单态化时重复生成的代码量。
 fn poll_delay(
     had_budget_before: bool,
     delay: Pin<&mut Sleep>,
@@ -237,11 +221,9 @@ fn poll_delay(
     let has_budget_now = coop::has_budget_remaining();
 
     if let (true, false) = (had_budget_before, has_budget_now) {
-        // if it is the underlying future that exhausted the budget, we poll
-        // the `delay` with an unconstrained one. This prevents pathological
-        // cases where the underlying future always exhausts the budget and
-        // we never get a chance to evaluate whether the timeout was hit or
-        // not.
+        // 如果是内部 future 耗尽了预算，就在不受预算限制的上下文中 poll `delay`。
+        // 这可以避免一种极端情况：内部 future 每次都耗尽预算，导致 timeout 分支永远
+        // 没机会检查 deadline 是否已到达。
         coop::with_unconstrained(delay_poll)
     } else {
         delay_poll()

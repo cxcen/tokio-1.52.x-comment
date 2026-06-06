@@ -7,10 +7,9 @@ cfg_rt! {
     }
 }
 
-/// A seed for random number generation.
+/// 随机数生成使用的种子。
 ///
-/// In order to make certain functions within a runtime deterministic, a seed
-/// can be specified at the time of creation.
+/// 为了让 runtime 内的某些函数具备确定性，可以在创建 runtime 时指定种子。
 #[allow(unreachable_pub)]
 #[derive(Clone, Debug)]
 pub struct RngSeed {
@@ -18,12 +17,13 @@ pub struct RngSeed {
     r: u32,
 }
 
-/// Fast random number generate.
+/// 快速随机数生成器。
 ///
-/// Implement `xorshift64+`: 2 32-bit `xorshift` sequences added together.
-/// Shift triplet `[17,7,16]` was calculated as indicated in Marsaglia's
-/// `Xorshift` paper: <https://www.jstatsoft.org/article/view/v008i14/xorshift.pdf>
-/// This generator passes the SmallCrush suite, part of TestU01 framework:
+/// 实现 `xorshift64+`：两个 32-bit `xorshift` 序列相加。shift 三元组
+/// `[17,7,16]` 按 Marsaglia 的 `Xorshift` 论文计算：
+/// <https://www.jstatsoft.org/article/view/v008i14/xorshift.pdf>
+///
+/// 该生成器通过了 TestU01 框架中的 SmallCrush suite：
 /// <http://simul.iro.umontreal.ca/testu01/tu01.html>
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FastRand {
@@ -32,7 +32,7 @@ pub(crate) struct FastRand {
 }
 
 impl RngSeed {
-    /// Creates a random seed using loom internally.
+    /// 使用 loom 内部随机源创建种子。
     pub(crate) fn new() -> Self {
         Self::from_u64(crate::loom::rand::seed())
     }
@@ -42,7 +42,7 @@ impl RngSeed {
         let mut two = seed as u32;
 
         if two == 0 {
-            // This value cannot be zero
+            // `xorshift` 的该状态不能为零。
             two = 1;
         }
 
@@ -55,12 +55,12 @@ impl RngSeed {
 }
 
 impl FastRand {
-    /// Initialize a new fast random number generator using the default source of entropy.
+    /// 使用默认熵源初始化新的快速随机数生成器。
     pub(crate) fn new() -> FastRand {
         FastRand::from_seed(RngSeed::new())
     }
 
-    /// Initializes a new, thread-local, fast random number generator.
+    /// 用指定种子初始化新的线程本地快速随机数生成器。
     pub(crate) fn from_seed(seed: RngSeed) -> FastRand {
         FastRand {
             one: seed.s,
@@ -74,8 +74,8 @@ impl FastRand {
         all(feature = "sync", feature = "rt")
     ))]
     pub(crate) fn fastrand_n(&mut self, n: u32) -> u32 {
-        // This is similar to fastrand() % n, but faster.
-        // See https://lemire.me/blog/2016/06/27/a-fast-alternative-to-the-modulo-reduction/
+        // 这类似于 `fastrand() % n`，但更快。
+        // 参见 https://lemire.me/blog/2016/06/27/a-fast-alternative-to-the-modulo-reduction/
         let mul = (self.fastrand() as u64).wrapping_mul(n as u64);
         (mul >> 32) as u32
     }

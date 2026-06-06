@@ -6,7 +6,14 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncBufRead, Lines};
 
 pin_project! {
-    /// A wrapper around [`tokio::io::Lines`] that implements [`Stream`].
+    /// 将 [`tokio::io::Lines`] 适配为 [`Stream`] 的包装器。
+    ///
+    /// `Lines` 来自 `AsyncBufReadExt::lines()`，按行切分异步读取流。`LinesStream` 把它的
+    /// `next_line().await` 封装成 `Stream`，逐行产出 `io::Result<String>`。
+    ///
+    /// 每个产出项是**已去除行尾换行符**（`\n` 或 `\r\n`）的一行文本；读到 EOF 返回
+    /// `None`。`Item` 是 `String`，因此输入必须是合法 UTF-8，否则产出 `Err`。
+    /// 与 `SplitStream`（产出裸 `Vec<u8>`）的区别正在于此。
     ///
     /// # Example
     ///
@@ -37,17 +44,17 @@ pin_project! {
 }
 
 impl<R> LinesStream<R> {
-    /// Create a new `LinesStream`.
+    /// 创建一个 `LinesStream`。
     pub fn new(lines: Lines<R>) -> Self {
         Self { inner: lines }
     }
 
-    /// Get back the inner `Lines`.
+    /// 取回内部的 `Lines`。
     pub fn into_inner(self) -> Lines<R> {
         self.inner
     }
 
-    /// Obtain a pinned reference to the inner `Lines<R>`.
+    /// 获取内部 `Lines<R>` 的固定（pinned）可变引用。
     pub fn as_pin_mut(self: Pin<&mut Self>) -> Pin<&mut Lines<R>> {
         self.project().inner
     }

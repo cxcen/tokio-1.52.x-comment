@@ -1,11 +1,12 @@
 #![allow(unused_macros)]
 
-/// Allows specifying arbitrary combinations of features and config flags,
-/// which are also propagated to `docsrs` config.
+/// 允许指定任意 feature 与 cfg 标志组合。
 ///
-/// Each contained item will have the annotations applied
+/// 这些条件也会传播到 `docsrs` 配置中。宏内的每个 item 都会应用相同注解，
+/// 因此适合把共享同一 cfg 条件的一组公开 API 包在一起。
 ///
-/// ## Example usage:
+/// ## 示例
+///
 /// ```no-compile
 /// feature! {
 /// #![any(
@@ -14,9 +15,9 @@
 ///     feature = "rt",
 ///     tokio_unstable
 /// )]
-///     /// docs
+///     /// 文档。
 ///     pub struct MyStruct {};
-///     /// docs
+///     /// 文档。
 ///     pub struct AnotherStruct {};
 /// }
 /// ```
@@ -34,8 +35,9 @@ macro_rules! feature {
     }
 }
 
-/// Enables Windows-specific code.
-/// Use this macro instead of `cfg(windows)` to generate docs properly.
+/// 启用 Windows 专用代码。
+///
+/// 使用该宏而不是直接写 `cfg(windows)`，可以正确生成 docs.rs 上的 `doc(cfg)` 信息。
 macro_rules! cfg_windows {
     ($($item:item)*) => {
         $(
@@ -46,8 +48,9 @@ macro_rules! cfg_windows {
     }
 }
 
-/// Enables Unix-specific code.
-/// Use this macro instead of `cfg(unix)` to generate docs properly.
+/// 启用 Unix 专用代码。
+///
+/// 使用该宏而不是直接写 `cfg(unix)`，可以正确生成 docs.rs 上的 `doc(cfg)` 信息。
 macro_rules! cfg_unix {
     ($($item:item)*) => {
         $(
@@ -58,8 +61,10 @@ macro_rules! cfg_unix {
     }
 }
 
-/// Enables Unix-specific code, including WASI.
-/// Use this macro instead of `cfg(any(unix, target_os = "wasi"))` to generate docs properly.
+/// 启用 Unix 专用代码，并包含 WASI。
+///
+/// 使用该宏而不是直接写 `cfg(any(unix, target_os = "wasi"))`，
+/// 可以正确生成 docs.rs 上的 `doc(cfg)` 信息。
 macro_rules! cfg_unix_or_wasi {
     ($($item:item)*) => {
         $(
@@ -70,8 +75,9 @@ macro_rules! cfg_unix_or_wasi {
     }
 }
 
-/// Enables unstable Windows-specific code.
-/// Use this macro instead of `cfg(windows)` to generate docs properly.
+/// 启用 unstable 的 Windows 专用代码。
+///
+/// 使用该宏而不是直接写 `cfg(windows)`，可以正确生成 docs.rs 上的 `doc(cfg)` 信息。
 macro_rules! cfg_unstable_windows {
     ($($item:item)*) => {
         $(
@@ -82,7 +88,7 @@ macro_rules! cfg_unstable_windows {
     }
 }
 
-/// Enables `enter::block_on`.
+/// 启用 `enter::block_on`。
 macro_rules! cfg_block_on {
     ($($item:item)*) => {
         $(
@@ -97,7 +103,7 @@ macro_rules! cfg_block_on {
     }
 }
 
-/// Enables internal `AtomicWaker` impl.
+/// 启用内部 `AtomicWaker` 实现。
 macro_rules! cfg_atomic_waker_impl {
     ($($item:item)*) => {
         $(
@@ -285,7 +291,7 @@ macro_rules! cfg_unstable_metrics {
     }
 }
 
-/// Some metrics require 64-bit atomics.
+/// 部分 metrics 需要 64-bit atomics。
 macro_rules! cfg_64bit_metrics {
     ($($item:item)*) => {
         $(
@@ -718,8 +724,10 @@ macro_rules! cfg_is_wasm_not_wasi {
     }
 }
 
-/// Use this macro to provide two different implementations of the same API — one for stable
-/// builds and one for unstable builds.
+/// 为同一 API 提供 stable 与 unstable 两套实现。
+///
+/// stable 构建使用 `stable` 分支，启用 `tokio_unstable` 的 metrics 构建使用
+/// `unstable` 分支。
 macro_rules! cfg_metrics_variant {
     (stable: {$($stable_code:tt)*}, unstable: {$($unstable_code:tt)*}) => {
         cfg_not_unstable_metrics! {

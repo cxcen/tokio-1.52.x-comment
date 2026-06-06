@@ -8,23 +8,27 @@ use std::task::{ready, Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 pin_project! {
-    /// Convert a [`Sink`] of byte chunks into an [`AsyncWrite`].
+    /// 把一个产出字节块的 [`Sink`] 转换成 [`AsyncWrite`]。
     ///
-    /// Whenever you write to this [`SinkWriter`], the supplied bytes are
-    /// forwarded to the inner [`Sink`]. When `shutdown` is called on this
-    /// [`SinkWriter`], the inner sink is closed.
+    /// 每当你向这个 [`SinkWriter`] 写入数据时，传入的字节都会被转发给内部的
+    /// [`Sink`]；当你对该 [`SinkWriter`] 调用 `shutdown` 时，内部 sink 被关闭
+    /// （`poll_close`）。
     ///
-    /// This adapter takes a `Sink<&[u8]>` and provides an [`AsyncWrite`] impl
-    /// for it. Because of the lifetime, this trait is relatively rarely
-    /// implemented. The main ways to get a `Sink<&[u8]>` that you can use with
-    /// this type are:
+    /// 该适配器接收一个 `Sink<&[u8]>` 并为其提供 [`AsyncWrite`] 实现。由于其中带有
+    /// 生命周期参数（写入的是借用的切片而非自有数据），`Sink<&[u8]>` 这个 trait
+    /// 相对少见、很少被直接实现。获得一个可用于此类型的 `Sink<&[u8]>` 主要有三种途径：
     ///
-    ///  * With the codec module by implementing the [`Encoder`]`<&[u8]>` trait.
-    ///  * By wrapping a `Sink<Bytes>` in a [`CopyToBytes`].
-    ///  * Manually implementing `Sink<&[u8]>` directly.
+    ///  * 借助 codec 模块，为你的类型实现 [`Encoder`]`<&[u8]>` trait。
+    ///  * 把一个 `Sink<Bytes>` 用 [`CopyToBytes`] 包裹起来（它会把切片复制成 `Bytes`）。
+    ///  * 手动直接实现 `Sink<&[u8]>`。
     ///
-    /// The opposite conversion of implementing `Sink<_>` for an [`AsyncWrite`]
-    /// is done using the [`codec`] module.
+    /// 相反方向的转换——为一个 [`AsyncWrite`] 实现 `Sink<_>`——则由 [`codec`] 模块完成。
+    ///
+    /// 关于写入语义：`poll_write` 先 `poll_ready` 等待内部 sink 就绪，再 `start_send`
+    /// 把整个 `buf` 交出去，并直接返回 `buf.len()`——也就是说一次写入要么整块被接收、
+    /// 要么因 sink 未就绪而挂起，不存在「部分写入」。`poll_flush` 转发到 sink 的
+    /// `poll_flush`，`poll_shutdown` 转发到 sink 的 `poll_close`。内部 sink 的错误类型
+    /// 通过 `Into<io::Error>` 转换为 I/O 错误向上传递。
     ///
     /// # Example
     ///
@@ -68,22 +72,22 @@ pin_project! {
 }
 
 impl<S> SinkWriter<S> {
-    /// Creates a new [`SinkWriter`].
+    /// 新建一个 [`SinkWriter`]。
     pub fn new(sink: S) -> Self {
         Self { inner: sink }
     }
 
-    /// Gets a reference to the underlying sink.
+    /// 获取底层 sink 的共享引用。
     pub fn get_ref(&self) -> &S {
         &self.inner
     }
 
-    /// Gets a mutable reference to the underlying sink.
+    /// 获取底层 sink 的可变引用。
     pub fn get_mut(&mut self) -> &mut S {
         &mut self.inner
     }
 
-    /// Consumes this [`SinkWriter`], returning the underlying sink.
+    /// 消费该 [`SinkWriter`]，取回底层 sink。
     pub fn into_inner(self) -> S {
         self.inner
     }

@@ -1,3 +1,8 @@
+// 一组 `cfg_*!` 宏：把一批条目统一加上对应 feature 的 `#[cfg]` 门控，同时附带
+// `#[cfg_attr(docsrs, doc(cfg(...)))]`，以便在 docs.rs 生成的文档里标注该条目
+// 需要哪个 feature。这样可避免在每个条目上重复书写两行属性。
+
+// 仅在启用 `fs` feature 时编译被包裹的条目。
 macro_rules! cfg_fs {
     ($($item:item)*) => {
         $(
@@ -8,6 +13,7 @@ macro_rules! cfg_fs {
     }
 }
 
+// 仅在启用 `io-util` feature 时编译被包裹的条目。
 macro_rules! cfg_io_util {
     ($($item:item)*) => {
         $(
@@ -18,6 +24,7 @@ macro_rules! cfg_io_util {
     }
 }
 
+// 仅在启用 `net` feature 时编译被包裹的条目。
 macro_rules! cfg_net {
     ($($item:item)*) => {
         $(
@@ -28,6 +35,7 @@ macro_rules! cfg_net {
     }
 }
 
+// 仅在启用 `time` feature 时编译被包裹的条目。
 macro_rules! cfg_time {
     ($($item:item)*) => {
         $(
@@ -38,6 +46,7 @@ macro_rules! cfg_time {
     }
 }
 
+// 仅在启用 `sync` feature 时编译被包裹的条目。
 macro_rules! cfg_sync {
     ($($item:item)*) => {
         $(
@@ -48,6 +57,7 @@ macro_rules! cfg_sync {
     }
 }
 
+// 仅在启用 `signal` feature 时编译被包裹的条目。
 macro_rules! cfg_signal {
     ($($item:item)*) => {
         $(

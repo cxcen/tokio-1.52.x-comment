@@ -6,12 +6,15 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncBufRead, AsyncRead, ReadBuf};
 
-/// Convert a [`Stream`] of byte chunks into an [`AsyncRead`].
+/// 把一个产出字节块的 [`Stream`] 转换成 [`AsyncRead`]。
 ///
-/// This type performs the inverse operation of [`ReaderStream`].
+/// 该类型执行 [`ReaderStream`] 的逆操作：`ReaderStream` 把 `AsyncRead` 拆成字节块
+/// `Stream`，而 `StreamReader` 把字节块 `Stream` 重新拼成 `AsyncRead`。它内部缓存
+/// 当前正在消费的「一块」数据（`chunk`），`poll_read` 时先尽量从这块里拷贝，拷空后
+/// 才向底层 stream 拉取下一块。
 ///
-/// This type also implements the [`AsyncBufRead`] trait, so you can use it
-/// to read a `Stream` of byte chunks line-by-line. See the examples below.
+/// 该类型同时实现了 [`AsyncBufRead`] trait，因此可以用它把字节块 `Stream` 逐行读取。
+/// 见下方示例。
 ///
 /// # Example
 ///
@@ -52,9 +55,8 @@ use tokio::io::{AsyncBufRead, AsyncRead, ReadBuf};
 /// # }
 /// ```
 ///
-/// If the stream produces errors which are not [`std::io::Error`],
-/// the errors can be converted using [`StreamExt`] to map each
-/// element.
+/// 如果 stream 产出的错误类型不是 [`std::io::Error`]，可以先用 [`StreamExt`]
+/// 对每个元素做 `map`，把错误转换过去：
 ///
 /// ```
 /// use bytes::Bytes;
@@ -100,10 +102,8 @@ use tokio::io::{AsyncBufRead, AsyncRead, ReadBuf};
 /// # }
 /// ```
 ///
-/// Using the [`AsyncBufRead`] impl, you can read a `Stream` of byte chunks
-/// line-by-line. Note that you will usually also need to convert the error
-/// type when doing this. See the second example for an explanation of how
-/// to do this.
+/// 借助 [`AsyncBufRead`] 实现，你可以把字节块 `Stream` 逐行读取。注意这种场景下通常
+/// 同样需要转换错误类型，做法见上面的第二个示例。
 ///
 /// ```
 /// use tokio::io::{Result, AsyncBufReadExt};
@@ -154,9 +154,9 @@ use tokio::io::{AsyncBufRead, AsyncRead, ReadBuf};
 /// [`StreamExt`]: https://docs.rs/tokio-stream/latest/tokio_stream/trait.StreamExt.html
 #[derive(Debug)]
 pub struct StreamReader<S, B> {
-    // This field is pinned.
+    // 这个字段是被 pin 的（底层 stream 需要按 pin 轮询）。
     inner: S,
-    // This field is not pinned.
+    // 这个字段不被 pin。它缓存「当前块」：尚未被读完的那块数据，None 表示当前无缓存块。
     chunk: Option<B>,
 }
 
@@ -166,11 +166,10 @@ where
     B: Buf,
     E: Into<std::io::Error>,
 {
-    /// Convert a stream of byte chunks into an [`AsyncRead`].
+    /// 把字节块 stream 转换成 [`AsyncRead`]。
     ///
-    /// The item should be a [`Result`] with the ok variant being something that
-    /// implements the [`Buf`] trait (e.g. `Cursor<Vec<u8>>` or `Bytes`). The error
-    /// should be convertible into an [io error].
+    /// stream 的 item 应是一个 [`Result`]，其 Ok 变体实现 [`Buf`] trait
+    /// （例如 `Cursor<Vec<u8>>` 或 `Bytes`），Err 变体应可转换为 [io error]。
     ///
     /// [`Result`]: std::result::Result
     /// [`Buf`]: bytes::Buf
@@ -182,7 +181,7 @@ where
         }
     }
 
-    /// Do we have a chunk and is it non-empty?
+    /// 当前是否持有一块且其非空？（即缓存块存在且还有剩余字节可读。）
     fn has_chunk(&self) -> bool {
         if let Some(ref chunk) = self.chunk {
             chunk.remaining() > 0
@@ -191,9 +190,8 @@ where
         }
     }
 
-    /// Consumes this `StreamReader`, returning a Tuple consisting
-    /// of the underlying stream and an Option of the internal buffer,
-    /// which is Some in case the buffer contains elements.
+    /// 消费该 `StreamReader`，返回一个二元组：底层 stream，以及内部缓冲块的 `Option`
+    /// ——当缓冲块尚有未读元素时为 `Some`，否则为 `None`。
     pub fn into_inner_with_chunk(self) -> (S, Option<B>) {
         if self.has_chunk() {
             (self.inner, self.chunk)
@@ -204,32 +202,31 @@ where
 }
 
 impl<S, B> StreamReader<S, B> {
-    /// Gets a reference to the underlying stream.
+    /// 获取底层 stream 的共享引用。
     ///
-    /// It is inadvisable to directly read from the underlying stream.
+    /// 不建议直接从底层 stream 读取。
     pub fn get_ref(&self) -> &S {
         &self.inner
     }
 
-    /// Gets a mutable reference to the underlying stream.
+    /// 获取底层 stream 的可变引用。
     ///
-    /// It is inadvisable to directly read from the underlying stream.
+    /// 不建议直接从底层 stream 读取。
     pub fn get_mut(&mut self) -> &mut S {
         &mut self.inner
     }
 
-    /// Gets a pinned mutable reference to the underlying stream.
+    /// 获取底层 stream 的 pinned 可变引用。
     ///
-    /// It is inadvisable to directly read from the underlying stream.
+    /// 不建议直接从底层 stream 读取。
     pub fn get_pin_mut(self: Pin<&mut Self>) -> Pin<&mut S> {
         self.project().inner
     }
 
-    /// Consumes this `BufWriter`, returning the underlying stream.
+    /// 消费该 `StreamReader`，返回底层 stream。
     ///
-    /// Note that any leftover data in the internal buffer is lost.
-    /// If you additionally want access to the internal buffer use
-    /// [`into_inner_with_chunk`].
+    /// 注意：内部缓冲区中任何残留的数据都会丢失。如果你还需要拿到内部缓冲区，
+    /// 请改用 [`into_inner_with_chunk`]。
     ///
     /// [`into_inner_with_chunk`]: crate::io::StreamReader::into_inner_with_chunk
     pub fn into_inner(self) -> S {
@@ -248,15 +245,18 @@ where
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        // 零长度目标缓冲区无需读取，直接成功返回（也避免无谓地向 stream 拉取数据）。
         if buf.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
 
+        // 借助 AsyncBufRead::poll_fill_buf 拿到当前块可读的切片（必要时会拉取新块）。
         let inner_buf = match self.as_mut().poll_fill_buf(cx) {
             Poll::Ready(Ok(buf)) => buf,
             Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
             Poll::Pending => return Poll::Pending,
         };
+        // 拷贝当前块与目标缓冲区两者剩余空间的较小值，并据此推进当前块的读游标。
         let len = std::cmp::min(inner_buf.len(), buf.remaining());
         buf.put_slice(&inner_buf[..len]);
 
@@ -274,16 +274,21 @@ where
     fn poll_fill_buf(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
         loop {
             if self.as_mut().has_chunk() {
-                // This unwrap is very sad, but it can't be avoided.
+                // 已有非空缓存块，直接返回它当前可读的切片。
+                // 这个 unwrap 很无奈，但无法避免：has_chunk 已确保 chunk 为 Some，
+                // 借用检查器却要求重新 project 后再取，故只能再 unwrap 一次。
                 let buf = self.project().chunk.as_ref().unwrap().chunk();
                 return Poll::Ready(Ok(buf));
             } else {
+                // 当前没有可读块，向底层 stream 拉取下一块。
                 match self.as_mut().project().inner.poll_next(cx) {
                     Poll::Ready(Some(Ok(chunk))) => {
-                        // Go around the loop in case the chunk is empty.
+                        // 存下新块后回到循环顶部重判；这样万一拉到的是空块，会自动继续拉下一块。
                         *self.as_mut().project().chunk = Some(chunk);
                     }
+                    // stream 产出错误：转换为 io::Error 返回。
                     Poll::Ready(Some(Err(err))) => return Poll::Ready(Err(err.into())),
+                    // stream 结束：返回空切片，对外即表现为 EOF。
                     Poll::Ready(None) => return Poll::Ready(Ok(&[])),
                     Poll::Pending => return Poll::Pending,
                 }
@@ -292,6 +297,8 @@ where
     }
     fn consume(self: Pin<&mut Self>, amt: usize) {
         if amt > 0 {
+            // amt > 0 时必然有缓存块（调用方应在 poll_fill_buf 之后才 consume），
+            // 否则 expect 触发 panic 以暴露误用。
             self.project()
                 .chunk
                 .as_mut()
@@ -301,10 +308,9 @@ where
     }
 }
 
-// The code below is a manual expansion of the code that pin-project-lite would
-// generate. This is done because pin-project-lite fails by hitting the recursion
-// limit on this struct. (Every line of documentation is handled recursively by
-// the macro.)
+// 下面这段代码是对 pin-project-lite 本应生成的代码的手工展开。之所以手写，是因为
+// pin-project-lite 在处理这个结构体时会触及递归深度上限而失败（该宏会逐行递归处理
+// 文档注释，而本类型的文档极长）。
 
 impl<S: Unpin, B> Unpin for StreamReader<S, B> {}
 
@@ -316,8 +322,10 @@ struct StreamReaderProject<'a, S, B> {
 impl<S, B> StreamReader<S, B> {
     #[inline]
     fn project(self: Pin<&mut Self>) -> StreamReaderProject<'_, S, B> {
-        // SAFETY: We define that only `inner` should be pinned when `Self` is
-        // and have an appropriate `impl Unpin` for this.
+        // 安全性：我们规定当 `Self` 被 pin 时，只有 `inner` 字段需要保持 pin，并为此
+        // 提供了对应的 `impl Unpin`（仅当 `S: Unpin` 时整体才 Unpin）。因此把 `inner`
+        // 重新包成 `Pin<&mut S>`、而让 `chunk` 以普通可变引用暴露，是结构化 pinning 的
+        // 合法投影：`chunk` 是 `Unpin` 字段，移动它不破坏任何 pin 不变量。
         let me = unsafe { Pin::into_inner_unchecked(self) };
         StreamReaderProject {
             inner: unsafe { Pin::new_unchecked(&mut me.inner) },

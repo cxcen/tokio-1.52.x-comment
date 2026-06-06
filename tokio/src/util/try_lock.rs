@@ -31,18 +31,18 @@ macro_rules! new {
 
 impl<T> TryLock<T> {
     #[cfg(not(loom))]
-    /// Create a new `TryLock`
+    /// 创建新的 `TryLock`。
     pub(crate) const fn new(data: T) -> TryLock<T> {
         new!(data)
     }
 
     #[cfg(loom)]
-    /// Create a new `TryLock`
+    /// 创建新的 `TryLock`。
     pub(crate) fn new(data: T) -> TryLock<T> {
         new!(data)
     }
 
-    /// Attempt to acquire lock
+    /// 尝试获取锁。
     pub(crate) fn try_lock(&self) -> Option<LockGuard<'_, T>> {
         if self
             .locked

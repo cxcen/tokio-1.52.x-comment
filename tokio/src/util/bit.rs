@@ -7,14 +7,14 @@ pub(crate) struct Pack {
 }
 
 impl Pack {
-    /// Value is packed in the `width` least-significant bits.
+    /// 值被打包到最低的 `width` 个 bit 中。
     pub(crate) const fn least_significant(width: u32) -> Pack {
         let mask = mask_for(width);
 
         Pack { mask, shift: 0 }
     }
 
-    /// Value is packed in the `width` more-significant bits.
+    /// 值被打包到前一个字段之后更高位的 `width` 个 bit 中。
     pub(crate) const fn then(&self, width: u32) -> Pack {
         let shift = usize::BITS - self.mask.leading_zeros();
         let mask = mask_for(width) << shift;
@@ -22,12 +22,12 @@ impl Pack {
         Pack { mask, shift }
     }
 
-    /// Width, in bits, dedicated to storing the value.
+    /// 用于存储该值的 bit 宽度。
     pub(crate) const fn width(&self) -> u32 {
         usize::BITS - (self.mask >> self.shift).leading_zeros()
     }
 
-    /// Max representable value.
+    /// 该字段可表示的最大值。
     pub(crate) const fn max_value(&self) -> usize {
         (1 << self.width()) - 1
     }
@@ -52,13 +52,13 @@ impl fmt::Debug for Pack {
     }
 }
 
-/// Returns a `usize` with the right-most `n` bits set.
+/// 返回一个最低 `n` 个 bit 置位的 `usize`。
 pub(crate) const fn mask_for(n: u32) -> usize {
     let shift = 1usize.wrapping_shl(n - 1);
     shift | (shift - 1)
 }
 
-/// Unpacks a value using a mask & shift.
+/// 使用 mask 和 shift 解包字段值。
 pub(crate) const fn unpack(src: usize, mask: usize, shift: u32) -> usize {
     (src & mask) >> shift
 }

@@ -14,20 +14,20 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 pin_project! {
-    /// A unified [`Stream`] and [`Sink`] interface to an underlying I/O object, using
-    /// the `Encoder` and `Decoder` traits to encode and decode frames.
+    /// 在底层 I/O 对象之上，使用 `Encoder` 与 `Decoder` 编解码帧，提供统一的
+    /// [`Stream`] + [`Sink`] 接口。
     ///
-    /// You can create a `Framed` instance by using the [`Decoder::framed`] adapter, or
-    /// by using the `new` function seen below.
+    /// 可以通过 [`Decoder::framed`] 适配器、或下方的 `new` 函数来创建 `Framed`。
+    /// 它内部持有读、写两套缓冲与状态（见 `RWFrames`），因此同一个对象既能当作帧的
+    /// 来源（Stream），又能当作帧的去处（Sink）。
     ///
-    /// # Cancellation safety
+    /// # 取消安全性（Cancellation safety）
     ///
-    /// * [`futures_util::sink::SinkExt::send`]: if send is used as the event in a
-    /// `tokio::select!` statement and some other branch completes first, then it is
-    /// guaranteed that the message was not sent, but the message itself is lost.
-    /// * [`tokio_stream::StreamExt::next`]: This method is cancel safe. The returned
-    /// future only holds onto a reference to the underlying stream, so dropping it will
-    /// never lose a value.
+    /// * [`futures_util::sink::SinkExt::send`]：若把 `send` 作为 `tokio::select!`
+    /// 的一个分支、而其它分支先完成，则可以保证消息**没有被发送**，但该消息本身会丢失
+    /// （已被 `start_send` 取走却未及刷出）。
+    /// * [`tokio_stream::StreamExt::next`]：取消安全。返回的 future 只持有对底层流的
+    /// 引用，因此丢弃它绝不会丢失任何值。
     ///
     /// [`Stream`]: futures_core::Stream
     /// [`Sink`]: futures_sink::Sink
@@ -42,28 +42,20 @@ pin_project! {
 }
 
 impl<T, U> Framed<T, U> {
-    /// Provides a [`Stream`] and [`Sink`] interface for reading and writing to this
-    /// I/O object, using [`Decoder`] and [`Encoder`] to read and write the raw data.
+    /// 在底层 I/O 对象之上叠加分帧，使用 [`Decoder`] / [`Encoder`] 编解码原始数据，
+    /// 返回同时实现 [`Stream`] 与 [`Sink`] 的对象。
     ///
-    /// Raw I/O objects work with byte sequences, but higher-level code usually
-    /// wants to batch these into meaningful chunks, called "frames". This
-    /// method layers framing on top of an I/O object, by using the codec
-    /// traits to handle encoding and decoding of messages frames. Note that
-    /// the incoming and outgoing frame types may be distinct.
+    /// 裸 I/O 以字节序列工作，而上层通常希望以「帧」为单位处理。本方法借助编解码 trait
+    /// 完成消息帧的编解码；入站帧类型与出站帧类型可以互不相同。
     ///
-    /// This function returns a *single* object that is both [`Stream`] and
-    /// [`Sink`]; grouping this into a single object is often useful for layering
-    /// things like gzip or TLS, which require both read and write access to the
-    /// underlying object.
+    /// 返回**单个**同时是 [`Stream`] 和 [`Sink`] 的对象；把读写合并到一个对象上，在叠加
+    /// gzip、TLS 这类「既读又写底层」的层时往往很方便。如需分开操作，可对返回值调用
+    /// [`split`] 拆成独立的两部分。
     ///
-    /// If you want to work more directly with the streams and sink, consider
-    /// calling [`split`] on the `Framed` returned by this method, which will
-    /// break them into separate objects, allowing them to interact more easily.
+    /// 注意：对某些字节源，即便流已返回 `None`（EOF），之后仍可能通过继续读取而恢复；
+    /// 但在没有新数据可读时，重复尝试只会持续返回 `None`，不会再产生（收尾）帧。
     ///
-    /// Note that, for some byte sources, the stream can be resumed after an EOF
-    /// by reading from it, even after it has returned `None`. Repeated attempts
-    /// to do so, without new data available, continue to return `None` without
-    /// creating more (closing) frames.
+    /// 读写缓冲区使用默认初始容量（8 KiB）。
     ///
     /// [`Stream`]: futures_core::Stream
     /// [`Sink`]: futures_sink::Sink
@@ -80,25 +72,13 @@ impl<T, U> Framed<T, U> {
         }
     }
 
-    /// Provides a [`Stream`] and [`Sink`] interface for reading and writing to this
-    /// I/O object, using [`Decoder`] and [`Encoder`] to read and write the raw data,
-    /// with a specific read buffer initial capacity.
+    /// 同 [`new`]，但额外指定读缓冲区的初始容量（写缓冲区与背压阈值也按 `capacity`
+    /// 设置）。当帧大小已知时，预设合适的容量可减少早期重分配。
     ///
-    /// Raw I/O objects work with byte sequences, but higher-level code usually
-    /// wants to batch these into meaningful chunks, called "frames". This
-    /// method layers framing on top of an I/O object, by using the codec
-    /// traits to handle encoding and decoding of messages frames. Note that
-    /// the incoming and outgoing frame types may be distinct.
+    /// 返回**单个**同时是 [`Stream`] 和 [`Sink`] 的对象，适合在其上叠加 gzip/TLS 等。
+    /// 如需分开操作，可对返回值调用 [`split`]。
     ///
-    /// This function returns a *single* object that is both [`Stream`] and
-    /// [`Sink`]; grouping this into a single object is often useful for layering
-    /// things like gzip or TLS, which require both read and write access to the
-    /// underlying object.
-    ///
-    /// If you want to work more directly with the streams and sink, consider
-    /// calling [`split`] on the `Framed` returned by this method, which will
-    /// break them into separate objects, allowing them to interact more easily.
-    ///
+    /// [`new`]: crate::codec::Framed::new
     /// [`Stream`]: futures_core::Stream
     /// [`Sink`]: futures_sink::Sink
     /// [`Decode`]: crate::codec::Decoder
@@ -125,26 +105,13 @@ impl<T, U> Framed<T, U> {
         }
     }
 
-    /// Provides a [`Stream`] and [`Sink`] interface for reading and writing to this
-    /// I/O object, using [`Decoder`] and [`Encoder`] to read and write the raw data.
+    /// 从一组 [`FramedParts`] 重建 `Framed`，提供 [`Stream`] + [`Sink`] 接口。
     ///
-    /// Raw I/O objects work with byte sequences, but higher-level code usually
-    /// wants to batch these into meaningful chunks, called "frames". This
-    /// method layers framing on top of an I/O object, by using the `Codec`
-    /// traits to handle encoding and decoding of messages frames. Note that
-    /// the incoming and outgoing frame types may be distinct.
+    /// 这是 [`into_parts`] 的逆操作：`FramedParts` 携带底层传输、编解码器，以及已有的
+    /// 读、写缓冲区。借此可以在保留缓冲内容的前提下，用一个不同的 codec 重新组装 `Framed`
+    /// （例如协议升级、切换编解码方式）。
     ///
-    /// This function returns a *single* object that is both [`Stream`] and
-    /// [`Sink`]; grouping this into a single object is often useful for layering
-    /// things like gzip or TLS, which require both read and write access to the
-    /// underlying object.
-    ///
-    /// This objects takes a stream and a `readbuffer` and a `writebuffer`. These field
-    /// can be obtained from an existing `Framed` with the [`into_parts`] method.
-    ///
-    /// If you want to work more directly with the streams and sink, consider
-    /// calling [`split`] on the `Framed` returned by this method, which will
-    /// break them into separate objects, allowing them to interact more easily.
+    /// 如需分开操作流与汇，可对返回值调用 [`split`]。
     ///
     /// [`Stream`]: futures_core::Stream
     /// [`Sink`]: futures_sink::Sink
@@ -165,64 +132,50 @@ impl<T, U> Framed<T, U> {
         }
     }
 
-    /// Returns a reference to the underlying I/O stream wrapped by
-    /// `Framed`.
+    /// 返回 `Framed` 所包裹的底层 I/O 流的共享引用。
     ///
-    /// Note that care should be taken to not tamper with the underlying stream
-    /// of data coming in as it may corrupt the stream of frames otherwise
-    /// being worked with.
+    /// 注意：应小心不要直接摆弄底层数据流，否则可能破坏正在处理的帧序列。
     pub fn get_ref(&self) -> &T {
         &self.inner.inner
     }
 
-    /// Returns a mutable reference to the underlying I/O stream wrapped by
-    /// `Framed`.
+    /// 返回 `Framed` 所包裹的底层 I/O 流的可变引用。
     ///
-    /// Note that care should be taken to not tamper with the underlying stream
-    /// of data coming in as it may corrupt the stream of frames otherwise
-    /// being worked with.
+    /// 注意：应小心不要直接摆弄底层数据流，否则可能破坏正在处理的帧序列。
     pub fn get_mut(&mut self) -> &mut T {
         &mut self.inner.inner
     }
 
-    /// Returns a pinned mutable reference to the underlying I/O stream wrapped by
-    /// `Framed`.
+    /// 返回 `Framed` 所包裹的底层 I/O 流的 pinned 可变引用。
     ///
-    /// Note that care should be taken to not tamper with the underlying stream
-    /// of data coming in as it may corrupt the stream of frames otherwise
-    /// being worked with.
+    /// 注意：应小心不要直接摆弄底层数据流，否则可能破坏正在处理的帧序列。
     pub fn get_pin_mut(self: Pin<&mut Self>) -> Pin<&mut T> {
         self.project().inner.project().inner
     }
 
-    /// Returns a reference to the underlying codec wrapped by
-    /// `Framed`.
+    /// 返回 `Framed` 所包裹的底层编解码器的共享引用。
     ///
-    /// Note that care should be taken to not tamper with the underlying codec
-    /// as it may corrupt the stream of frames otherwise being worked with.
+    /// 注意：应小心不要直接摆弄底层编解码器，否则可能破坏正在处理的帧序列。
     pub fn codec(&self) -> &U {
         &self.inner.codec
     }
 
-    /// Returns a mutable reference to the underlying codec wrapped by
-    /// `Framed`.
+    /// 返回 `Framed` 所包裹的底层编解码器的可变引用。
     ///
-    /// Note that care should be taken to not tamper with the underlying codec
-    /// as it may corrupt the stream of frames otherwise being worked with.
+    /// 注意：应小心不要直接摆弄底层编解码器，否则可能破坏正在处理的帧序列。
     pub fn codec_mut(&mut self) -> &mut U {
         &mut self.inner.codec
     }
 
-    /// Maps the codec `U` to `C`, preserving the read and write buffers
-    /// wrapped by `Framed`.
+    /// 把编解码器从类型 `U` 映射为 `C`，并保留 `Framed` 当前的读、写缓冲区。
     ///
-    /// Note that care should be taken to not tamper with the underlying codec
-    /// as it may corrupt the stream of frames otherwise being worked with.
+    /// 常用于在不丢弃已缓冲数据的情况下切换编解码器实现。注意：应小心不要直接摆弄
+    /// 底层编解码器，否则可能破坏正在处理的帧序列。
     pub fn map_codec<C, F>(self, map: F) -> Framed<T, C>
     where
         F: FnOnce(U) -> C,
     {
-        // This could be potentially simplified once rust-lang/rust#86555 hits stable
+        // 一旦 rust-lang/rust#86555 进入 stable，这里有望进一步简化。
         let parts = self.into_parts();
         Framed::from_parts(FramedParts {
             io: parts.io,
@@ -233,60 +186,57 @@ impl<T, U> Framed<T, U> {
         })
     }
 
-    /// Returns a mutable reference to the underlying codec wrapped by
-    /// `Framed`.
+    /// 返回 `Framed` 所包裹的底层编解码器的 pinned 可变引用。
     ///
-    /// Note that care should be taken to not tamper with the underlying codec
-    /// as it may corrupt the stream of frames otherwise being worked with.
+    /// 注意：应小心不要直接摆弄底层编解码器，否则可能破坏正在处理的帧序列。
     pub fn codec_pin_mut(self: Pin<&mut Self>) -> &mut U {
         self.project().inner.project().codec
     }
 
-    /// Returns a reference to the read buffer.
+    /// 返回读缓冲区的共享引用。
     pub fn read_buffer(&self) -> &BytesMut {
         &self.inner.state.read.buffer
     }
 
-    /// Returns a mutable reference to the read buffer.
+    /// 返回读缓冲区的可变引用。
     pub fn read_buffer_mut(&mut self) -> &mut BytesMut {
         &mut self.inner.state.read.buffer
     }
 
-    /// Returns a reference to the write buffer.
+    /// 返回写缓冲区的共享引用。
     pub fn write_buffer(&self) -> &BytesMut {
         &self.inner.state.write.buffer
     }
 
-    /// Returns a mutable reference to the write buffer.
+    /// 返回写缓冲区的可变引用。
     pub fn write_buffer_mut(&mut self) -> &mut BytesMut {
         &mut self.inner.state.write.buffer
     }
 
-    /// Returns backpressure boundary
+    /// 返回当前的背压阈值（写缓冲区达到该长度即触发刷出）。
     pub fn backpressure_boundary(&self) -> usize {
         self.inner.state.write.backpressure_boundary
     }
 
-    /// Updates backpressure boundary
+    /// 更新背压阈值。
     pub fn set_backpressure_boundary(&mut self, boundary: usize) {
         self.inner.state.write.backpressure_boundary = boundary;
     }
 
-    /// Consumes the `Framed`, returning its underlying I/O stream.
+    /// 消费 `Framed`，归还其底层 I/O 流。
     ///
-    /// Note that care should be taken to not tamper with the underlying stream
-    /// of data coming in as it may corrupt the stream of frames otherwise
-    /// being worked with.
+    /// 注意：底层数据流中可能残留尚未处理的字节（它们会随 `Framed` 一并丢弃）；
+    /// 应小心不要直接摆弄底层数据流，否则可能破坏正在处理的帧序列。
     pub fn into_inner(self) -> T {
         self.inner.inner
     }
 
-    /// Consumes the `Framed`, returning its underlying I/O stream, the buffer
-    /// with unprocessed data, and the codec.
+    /// 消费 `Framed`，归还其底层 I/O 流、含未处理数据的缓冲区，以及编解码器。
     ///
-    /// Note that care should be taken to not tamper with the underlying stream
-    /// of data coming in as it may corrupt the stream of frames otherwise
-    /// being worked with.
+    /// 返回的 [`FramedParts`] 可用于（配合不同 codec）通过 [`from_parts`] 重建 `Framed`。
+    /// 注意：应小心不要直接摆弄底层数据流，否则可能破坏正在处理的帧序列。
+    ///
+    /// [`from_parts`]: crate::codec::Framed::from_parts()
     pub fn into_parts(self) -> FramedParts<T, U> {
         FramedParts {
             io: self.inner.inner,
@@ -298,7 +248,7 @@ impl<T, U> Framed<T, U> {
     }
 }
 
-// This impl just defers to the underlying FramedImpl
+// 此 impl 仅把调用转发给底层的 FramedImpl
 impl<T, U> Stream for Framed<T, U>
 where
     T: AsyncRead,
@@ -311,7 +261,7 @@ where
     }
 }
 
-// This impl just defers to the underlying FramedImpl
+// 此 impl 仅把调用转发给底层的 FramedImpl
 impl<T, I, U> Sink<I> for Framed<T, U>
 where
     T: AsyncWrite,
@@ -350,33 +300,31 @@ where
     }
 }
 
-/// `FramedParts` contains an export of the data of a Framed transport.
-/// It can be used to construct a new [`Framed`] with a different codec.
-/// It contains all current buffers and the inner transport.
+/// `FramedParts` 是从一个 `Framed` 传输中导出的全部数据的载体。
+/// 它包含底层传输以及当前的所有缓冲区，可用于（配合不同 codec）构造一个新的 [`Framed`]。
 ///
 /// [`Framed`]: crate::codec::Framed
 #[derive(Debug)]
 #[allow(clippy::manual_non_exhaustive)]
 pub struct FramedParts<T, U> {
-    /// The inner transport used to read bytes to and write bytes to
+    /// 用于读入字节、写出字节的底层传输。
     pub io: T,
 
-    /// The codec
+    /// 编解码器。
     pub codec: U,
 
-    /// The buffer with read but unprocessed data.
+    /// 已读入但尚未处理的数据缓冲区。
     pub read_buf: BytesMut,
 
-    /// A buffer with unprocessed data which are not written yet.
+    /// 已编码但尚未写出的数据缓冲区。
     pub write_buf: BytesMut,
 
-    /// This private field allows us to add additional fields in the future in a
-    /// backwards compatible way.
+    /// 这个私有字段使我们日后能以向后兼容的方式新增字段。
     pub(crate) _priv: (),
 }
 
 impl<T, U> FramedParts<T, U> {
-    /// Create a new, default, `FramedParts`
+    /// 创建一个新的、默认的 `FramedParts`（读写缓冲区均为空）。
     pub fn new<I>(io: T, codec: U) -> FramedParts<T, U>
     where
         U: Encoder<I>,

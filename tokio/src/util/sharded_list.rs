@@ -6,12 +6,11 @@ use crate::util::metric_atomics::{MetricAtomicU64, MetricAtomicUsize};
 
 use super::linked_list::{Link, LinkedList};
 
-/// An intrusive linked list supporting highly concurrent updates.
+/// 支持高并发更新的侵入式链表。
 ///
-/// It currently relies on `LinkedList`, so it is the caller's
-/// responsibility to ensure the list is empty before dropping it.
+/// 它目前依赖 `LinkedList`，因此调用者负责保证在丢弃前链表为空。
 ///
-/// Note: Due to its inner sharded design, the order of nodes cannot be guaranteed.
+/// 注意：由于内部采用分片设计，节点顺序无法保证。
 pub(crate) struct ShardedList<L, T> {
     lists: Box<[Mutex<LinkedList<L, T>>]>,
     added: MetricAtomicU64,
@@ -19,21 +18,20 @@ pub(crate) struct ShardedList<L, T> {
     shard_mask: usize,
 }
 
-/// Determines which linked list an item should be stored in.
+/// 决定条目应存储在哪个链表中。
 ///
 /// # Safety
 ///
-/// Implementations must guarantee that the id of an item does not change from
-/// call to call.
+/// 实现必须保证条目的 id 在每次调用之间不会变化。
 pub(crate) unsafe trait ShardedListItem: Link {
     /// # Safety
     ///
-    /// The provided pointer must point at a valid list item.
+    /// 提供的指针必须指向有效的列表条目。
     unsafe fn get_shard_id(target: NonNull<Self::Target>) -> usize;
 }
 
 impl<L, T> ShardedList<L, T> {
-    /// Creates a new and empty sharded linked list with the specified size.
+    /// 创建具有指定大小的空分片链表。
     pub(crate) fn new(sharded_size: usize) -> Self {
         assert!(sharded_size.is_power_of_two());
 
@@ -51,7 +49,7 @@ impl<L, T> ShardedList<L, T> {
     }
 }
 
-/// Used to get the lock of shard.
+/// 用于获取分片锁。
 pub(crate) struct ShardGuard<'a, L, T> {
     lock: MutexGuard<'a, LinkedList<L, T>>,
     added: &'a MetricAtomicU64,
@@ -60,8 +58,9 @@ pub(crate) struct ShardGuard<'a, L, T> {
 }
 
 impl<L: ShardedListItem> ShardedList<L, L::Target> {
-    /// Removes the last element from a list specified by `shard_id` and returns it, or None if it is
-    /// empty.
+    /// 从 `shard_id` 指定的链表中移除最后一个元素并返回。
+    ///
+    /// 如果链表为空，则返回 `None`。
     pub(crate) fn pop_back(&self, shard_id: usize) -> Option<L::Handle> {
         let mut lock = self.shard_inner(shard_id);
         let node = lock.pop_back();
@@ -71,19 +70,19 @@ impl<L: ShardedListItem> ShardedList<L, L::Target> {
         node
     }
 
-    /// Removes the specified node from the list.
+    /// 从链表中移除指定节点。
     ///
     /// # Safety
     ///
-    /// The caller **must** ensure that exactly one of the following is true:
-    /// - `node` is currently contained by `self`,
-    /// - `node` is not contained by any list,
-    /// - `node` is currently contained by some other `GuardedLinkedList`.
+    /// 调用者 **必须** 确保下面恰好有一项成立：
+    ///
+    /// - `node` 当前包含在 `self` 中；
+    /// - `node` 不包含在任何链表中；
+    /// - `node` 当前包含在其他某个 `GuardedLinkedList` 中。
     pub(crate) unsafe fn remove(&self, node: NonNull<L::Target>) -> Option<L::Handle> {
         let id = unsafe { L::get_shard_id(node) };
         let mut lock = self.shard_inner(id);
-        // SAFETY: Since the shard id cannot change, it's not possible for this node
-        // to be in any other list of the same sharded list.
+        // SAFETY: 由于分片 id 不会变化，该节点不可能位于同一个分片链表的其他链表中。
         let node = unsafe { lock.remove(node) };
         if node.is_some() {
             self.count.decrement();
@@ -91,7 +90,7 @@ impl<L: ShardedListItem> ShardedList<L, L::Target> {
         node
     }
 
-    /// Gets the lock of `ShardedList`, makes us have the write permission.
+    /// 获取 `ShardedList` 的锁，从而取得写权限。
     pub(crate) fn lock_shard(&self, val: &L::Handle) -> ShardGuard<'_, L, L::Target> {
         let id = unsafe { L::get_shard_id(L::as_raw(val)) };
         ShardGuard {
@@ -102,41 +101,41 @@ impl<L: ShardedListItem> ShardedList<L, L::Target> {
         }
     }
 
-    /// Gets the count of elements in this list.
+    /// 获取该链表中的元素数量。
     pub(crate) fn len(&self) -> usize {
         self.count.load(Ordering::Relaxed)
     }
 
     cfg_unstable_metrics! {
         cfg_64bit_metrics! {
-            /// Gets the total number of elements added to this list.
+            /// 获取曾添加到该链表的元素总数。
             pub(crate) fn added(&self) -> u64 {
                 self.added.load(Ordering::Relaxed)
             }
         }
     }
 
-    /// Returns whether the linked list does not contain any node.
+    /// 返回链表是否不包含任何节点。
     pub(crate) fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Gets the shard size of this `SharedList`.
+    /// 获取该 `ShardedList` 的分片大小。
     ///
-    /// Used to help us to decide the parameter `shard_id` of the `pop_back` method.
+    /// 用于帮助决定 `pop_back` 方法的 `shard_id` 参数。
     pub(crate) fn shard_size(&self) -> usize {
         self.shard_mask + 1
     }
 
     #[inline]
     fn shard_inner(&self, id: usize) -> MutexGuard<'_, LinkedList<L, <L as Link>::Target>> {
-        // Safety: This modulo operation ensures that the index is not out of bounds.
+        // SAFETY: 该取模操作保证索引不会越界。
         unsafe { self.lists.get_unchecked(id & self.shard_mask).lock() }
     }
 }
 
 impl<'a, L: ShardedListItem> ShardGuard<'a, L, L::Target> {
-    /// Push a value to this shard.
+    /// 将值推入该分片。
     pub(crate) fn push(mut self, val: L::Handle) {
         let id = unsafe { L::get_shard_id(L::as_raw(&val)) };
         assert_eq!(id, self.id);

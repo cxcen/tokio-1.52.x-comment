@@ -31,6 +31,6 @@ cfg_macros! {
     mod try_join;
 }
 
-// Includes re-exports needed to implement macros
+// 包含实现公开宏所需的重导出。
 #[doc(hidden)]
 pub mod support;

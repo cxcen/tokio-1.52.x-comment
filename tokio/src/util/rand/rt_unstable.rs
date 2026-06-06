@@ -4,9 +4,9 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::Hasher;
 
 impl RngSeed {
-    /// Generates a seed from the provided byte slice.
+    /// 从给定字节切片生成种子。
     ///
-    /// # Example
+    /// # 示例
     ///
     /// ```
     /// # use tokio::runtime::RngSeed;
