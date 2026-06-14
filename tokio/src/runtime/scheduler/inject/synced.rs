@@ -7,7 +7,7 @@
 // 是为了让空队列检查可以避开锁，而实际链表修改仍保持简单的互斥协议。
 //
 // 链表结构：
-//   head → task1 → task2 → ... → taskN → None
+//   head（头） → task1 → task2 → ... → taskN → None（空）
 //                                  ↑
 //                                 tail
 

@@ -49,7 +49,7 @@ fn changing_rx_task() {
         .unwrap();
 
         if let Some(rx) = rx {
-            // Previous task parked, use a new task...
+            // 上一个 task 已经 park，使用一个新 task...
             let value = block_on(rx).unwrap();
             assert_eq!(1, value);
         }
@@ -85,7 +85,7 @@ fn recv_closed() {
     });
 }
 
-// TODO: Move this into `oneshot` proper.
+// TODO: 移到 `oneshot` 本体中。
 
 use std::future::Future;
 use std::task::{Context, Poll};
@@ -133,7 +133,7 @@ fn changing_tx_task() {
         .unwrap();
 
         if let Some(mut tx) = tx {
-            // Previous task parked, use a new task...
+            // 上一个 task 已经 park，使用一个新 task...
             block_on(OnClose::new(&mut tx));
         }
     });
@@ -153,10 +153,8 @@ fn checking_tx_send_ok_not_drop() {
     impl Drop for Msg {
         fn drop(&mut self) {
             IS_RX.with(|is_rx: &Cell<_>| {
-                // On `tx.send(msg)` returning `Err(msg)`,
-                // we call `std::mem::forget(msg)`, so that
-                // `drop` is not expected to be called in the
-                // tx thread.
+                // 当 `tx.send(msg)` 返回 `Err(msg)` 时，我们会调用
+                // `std::mem::forget(msg)`，因此不期望在 tx 线程中调用 `drop`。
                 assert!(is_rx.get());
             });
         }
@@ -168,9 +166,9 @@ fn checking_tx_send_ok_not_drop() {
     builder.check(|| {
         let (tx, rx) = oneshot::channel();
 
-        // tx thread
+        // tx 线程。
         let tx_thread_join_handle = thread::spawn(move || {
-            // Ensure that `Msg::drop` in this thread will see is_rx == false
+            // 确保该线程中的 `Msg::drop` 会看到 is_rx == false。
             IS_RX.with(|is_rx: &Cell<_>| {
                 is_rx.set(false);
             });
@@ -179,7 +177,7 @@ fn checking_tx_send_ok_not_drop() {
             }
         });
 
-        // main thread is the rx thread
+        // 主线程是 rx 线程。
         drop(rx);
 
         tx_thread_join_handle.join().unwrap();
@@ -188,20 +186,18 @@ fn checking_tx_send_ok_not_drop() {
 
 #[test]
 fn drop_rx_after_poll() {
-    // Test that rx_task is properly deallocated when the receiver is dropped
-    // after being polled (which sets rx_task), while the sender is concurrently
-    // trying to send.
+    // 测试 receiver 在被 poll 后（会设置 rx_task）被 drop，且 sender 同时尝试发送时，
+    // rx_task 是否会被正确释放。
     loom::model(|| {
         let (tx, mut rx) = oneshot::channel::<i32>();
 
-        // Poll once to set rx_task before entering the parallel part of the
-        // test.
+        // 进入测试的并发部分前先 poll 一次，以设置 rx_task。
         let _ = block_on(poll_fn(|cx| {
             let _ = Pin::new(&mut rx).poll(cx);
             Ready(())
         }));
 
-        // Drop the receiver concurrently with the sender trying to send.
+        // 在 sender 尝试发送的同时 drop receiver。
         let rx_thread = thread::spawn(move || {
             drop(rx);
         });

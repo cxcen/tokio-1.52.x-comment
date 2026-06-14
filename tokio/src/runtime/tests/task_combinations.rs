@@ -11,7 +11,7 @@ use crate::task::JoinHandle;
 
 use futures::future::FutureExt;
 
-// Enums for each option in the combinations being tested
+// 为待测试组合中的每个选项定义 enum。
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 enum CombiRuntime {
@@ -41,7 +41,7 @@ enum CombiJoinInterest {
     Polled,
     NotPolled,
 }
-#[allow(clippy::enum_variant_names)] // we aren't using glob imports
+#[allow(clippy::enum_variant_names)] // 这里没有使用 glob import。
 #[derive(Copy, Clone, Debug, PartialEq)]
 enum CombiJoinHandle {
     DropImmediately = 1,
@@ -114,8 +114,7 @@ fn test_combinations() {
                     for ji in ji.iter().copied() {
                         for jh in jh.iter().copied() {
                             for abort in abort.iter().copied() {
-                                // abort via join handle --- abort  handles
-                                // may be dropped at any point
+                                // 通过 join handle abort；abort handle 可以在任意时刻被 drop。
                                 for ah in ah.iter().copied() {
                                     test_combination(
                                         rt,
@@ -129,8 +128,7 @@ fn test_combinations() {
                                         CombiAbortSource::JoinHandle,
                                     );
                                 }
-                                // if aborting via AbortHandle, it will
-                                // never be dropped.
+                                // 如果通过 AbortHandle abort，它永远不会被 drop。
                                 test_combination(
                                     rt,
                                     ls,
@@ -167,12 +165,11 @@ fn test_combination(
 ) {
     match (abort_src, ah) {
         (CombiAbortSource::JoinHandle, _) if (jh as usize) < (abort as usize) => {
-            // join handle dropped prior to abort
+            // join handle 在 abort 前已被 drop。
             return;
         }
         (CombiAbortSource::AbortHandle, Some(_)) => {
-            // abort handle dropped, we can't abort through the
-            // abort handle
+            // abort handle 已被 drop，无法再通过 abort handle abort。
             return;
         }
 
@@ -180,11 +177,11 @@ fn test_combination(
     }
 
     if (task == CombiTask::PanicOnDrop) && (output == CombiOutput::PanicOnDrop) {
-        // this causes double panic
+        // 这会导致双重 panic。
         return;
     }
     if (task == CombiTask::PanicOnRunAndDrop) && (abort != CombiAbort::AbortedImmediately) {
-        // this causes double panic
+        // 这会导致双重 panic。
         return;
     }
 
@@ -198,7 +195,7 @@ fn test_combination(
     is_debug(&abort);
     is_debug(&abort_src);
 
-    // A runtime optionally with a LocalSet
+    // 可选带有 LocalSet 的 runtime。
     struct Rt {
         rt: crate::runtime::Runtime,
         ls: Option<crate::task::LocalSet>,
@@ -245,7 +242,7 @@ fn test_combination(
         }
     }
 
-    // The type used for the output of the future
+    // future 输出使用的类型。
     struct Output {
         panic_on_drop: bool,
         on_drop: Option<oneshot::Sender<()>>,
@@ -264,7 +261,7 @@ fn test_combination(
         }
     }
 
-    // A wrapper around the future that is spawned
+    // 对被 spawn 的 future 的包装。
     struct FutWrapper<F> {
         inner: F,
         on_drop: Option<oneshot::Sender<()>>,
@@ -289,23 +286,23 @@ fn test_combination(
         }
     }
 
-    // The channels passed to the task
+    // 传给 task 的 channel。
     struct Signals {
         on_first_poll: Option<oneshot::Sender<()>>,
         wait_complete: Option<oneshot::Receiver<()>>,
         on_output_drop: Option<oneshot::Sender<()>>,
     }
 
-    // The task we will spawn
+    // 将要 spawn 的 task。
     async fn my_task(mut signal: Signals, task: CombiTask, out: CombiOutput) -> Output {
-        // Signal that we have been polled once
+        // 通知外部：我们已经被 poll 过一次。
         let _ = signal.on_first_poll.take().unwrap().send(());
 
-        // Wait for a signal, then complete the future
+        // 等待信号，然后完成 future。
         let _ = signal.wait_complete.take().unwrap().await;
 
-        // If the task gets past wait_complete without yielding, then aborts
-        // may not be caught without this yield_now.
+        // 如果 task 越过 `wait_complete` 后没有 yield，那么没有这个 `yield_now`
+        // 时可能捕获不到 abort。
         crate::task::yield_now().await;
 
         if task == CombiTask::PanicOnRun || task == CombiTask::PanicOnRunAndDrop {
@@ -337,10 +334,10 @@ fn test_combination(
         panic_on_drop: task == CombiTask::PanicOnDrop || task == CombiTask::PanicOnRunAndDrop,
     }));
 
-    // Keep track of whether the task has been killed with an abort
+    // 记录 task 是否已被 abort 杀掉。
     let mut aborted = false;
 
-    // If we want to poll the JoinHandle, do it now
+    // 如果需要 poll JoinHandle，现在执行。
     if ji == CombiJoinInterest::Polled {
         assert!(
             handle.as_mut().unwrap().now_or_never().is_none(),
@@ -348,8 +345,7 @@ fn test_combination(
         );
     }
 
-    // If we are either aborting the task via an abort handle, or dropping via
-    // an abort handle, do that now.
+    // 如果要通过 abort handle abort task，或要 drop abort handle，现在执行。
     let mut abort_handle = if ah.is_some() || abort_src == CombiAbortSource::AbortHandle {
         handle.as_ref().map(JoinHandle::abort_handle)
     } else {
@@ -372,10 +368,10 @@ fn test_combination(
         drop(handle.take().unwrap());
     }
 
-    // === Wait for first poll ===
+    // === 等待首次 poll ===
     let got_polled = rt.block_on(wait_first_poll).is_ok();
     if !got_polled {
-        // it's possible that we are aborted but still got polled
+        // 有可能已经 abort，但仍然被 poll 过。
         assert!(
             aborted,
             "Task completed without ever being polled but was not aborted."
@@ -393,25 +389,25 @@ fn test_combination(
         drop(abort_handle.take().unwrap());
     }
 
-    // Signal the future that it can return now
+    // 通知 future 现在可以返回。
     let _ = on_complete.send(());
-    // === Wait for future to be dropped ===
+    // === 等待 future 被 drop ===
     assert!(
         rt.block_on(wait_future_drop).is_ok(),
         "The future should always be dropped."
     );
 
     if abort == CombiAbort::AbortedAfterFinish {
-        // Don't set aborted to true here as the task already finished
+        // 这里不要把 aborted 设为 true，因为 task 已经完成。
         do_abort(&mut abort_handle, handle.as_mut());
     }
     if jh == CombiJoinHandle::DropAfterNoConsume {
         if ah == Some(CombiJoinHandle::DropAfterNoConsume) {
             drop(handle.take().unwrap());
-            // The runtime will usually have dropped every ref-count at this point,
-            // in which case dropping the AbortHandle drops the output.
+            // 此时 runtime 通常已经 drop 了所有 ref-count；这种情况下 drop
+            // AbortHandle 会 drop output。
             //
-            // (But it might race and still hold a ref-count)
+            // （但它可能发生竞态，仍然持有一个 ref-count。）
             let panic = panic::catch_unwind(panic::AssertUnwindSafe(|| {
                 drop(abort_handle.take().unwrap());
             }));
@@ -424,10 +420,10 @@ fn test_combination(
                 );
             }
         } else {
-            // The runtime will usually have dropped every ref-count at this point,
-            // in which case dropping the JoinHandle drops the output.
+            // 此时 runtime 通常已经 drop 了所有 ref-count；这种情况下 drop
+            // JoinHandle 会 drop output。
             //
-            // (But it might race and still hold a ref-count)
+            // （但它可能发生竞态，仍然持有一个 ref-count。）
             let panic = panic::catch_unwind(panic::AssertUnwindSafe(|| {
                 drop(handle.take().unwrap());
             }));
@@ -442,14 +438,14 @@ fn test_combination(
         }
     }
 
-    // Check whether we drop after consuming the output
+    // 检查是否在消费 output 后 drop。
     if jh == CombiJoinHandle::DropAfterConsume {
-        // Using as_mut() to not immediately drop the handle
+        // 使用 as_mut()，避免立即 drop handle。
         let result = rt.block_on(handle.as_mut().unwrap());
 
         match result {
             Ok(mut output) => {
-                // Don't panic here.
+                // 这里不要 panic。
                 output.disarm();
                 assert!(!aborted, "Task was aborted but returned output");
             }
@@ -477,8 +473,7 @@ fn test_combination(
         }
     }
 
-    // The output should have been dropped now. Check whether the output
-    // object was created at all.
+    // 此时 output 应该已经被 drop。检查 output 对象是否曾被创建。
     let output_created = rt.block_on(wait_output_drop).is_ok();
     assert_eq!(
         output_created,

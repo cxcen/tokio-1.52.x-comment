@@ -251,12 +251,11 @@ impl RuntimeMetrics {
 
     cfg_unstable_metrics! {
 
-        /// Returns the number of additional threads spawned by the runtime.
+        /// 返回 runtime 生成的额外线程数量。
         ///
-        /// The number of workers is set by configuring `max_blocking_threads` on
-        /// `runtime::Builder`.
+        /// worker 数量通过在 `runtime::Builder` 上配置 `max_blocking_threads` 设置。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// # #[cfg(not(target_family = "wasm"))]
@@ -266,7 +265,7 @@ impl RuntimeMetrics {
         /// # #[tokio::main(flavor = "current_thread")]
         /// # async fn main() {
         /// let _ = tokio::task::spawn_blocking(move || {
-        ///     // Stand-in for compute-heavy work or using synchronous APIs
+        ///     // 代表计算密集型工作或同步 API 调用。
         ///     1 + 1
         /// }).await;
         /// let metrics = Handle::current().metrics();
@@ -281,15 +280,14 @@ impl RuntimeMetrics {
         }
 
         #[deprecated = "Renamed to num_alive_tasks"]
-        /// Renamed to [`RuntimeMetrics::num_alive_tasks`]
+        /// 已重命名为 [`RuntimeMetrics::num_alive_tasks`]。
         pub fn active_tasks_count(&self) -> usize {
             self.num_alive_tasks()
         }
 
-        /// Returns the number of idle threads, which have spawned by the runtime
-        /// for `spawn_blocking` calls.
+        /// 返回 runtime 为 `spawn_blocking` 调用生成的空闲线程数量。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// # #[cfg(not(target_family = "wasm"))]
@@ -299,7 +297,7 @@ impl RuntimeMetrics {
         /// #[tokio::main]
         /// async fn main() {
         ///     let _ = tokio::task::spawn_blocking(move || {
-        ///         // Stand-in for compute-heavy work or using synchronous APIs
+        ///         // 代表计算密集型工作或同步 API 调用。
         ///         1 + 1
         ///     }).await;
         ///     let metrics = Handle::current().metrics();
@@ -313,30 +311,25 @@ impl RuntimeMetrics {
             self.handle.inner.num_idle_blocking_threads()
         }
 
-        /// Returns the thread id of the given worker thread.
+        /// 返回给定 worker 线程的线程 ID。
         ///
-        /// The returned value is `None` if the worker thread has not yet finished
-        /// starting up.
+        /// 如果 worker 线程尚未完成启动，返回值为 `None`。
         ///
-        /// If additional information about the thread, such as its native id, are
-        /// required, those can be collected in [`on_thread_start`] and correlated
-        /// using the thread id.
+        /// 如果需要线程的其他信息，例如 native id，可以在 [`on_thread_start`] 中收集，
+        /// 并使用 thread id 进行关联。
         ///
         /// [`on_thread_start`]: crate::runtime::Builder::on_thread_start
         ///
-        /// # Arguments
+        /// # 参数
         ///
-        /// `worker` is the index of the worker being queried. The given value must
-        /// be between 0 and `num_workers()`. The index uniquely identifies a single
-        /// worker and will continue to identify the worker throughout the lifetime
-        /// of the runtime instance.
+        /// `worker` 是要查询的 worker 索引。给定值必须位于 0 到 `num_workers()` 之间。
+        /// 该索引唯一标识一个 worker，并会在 runtime 实例整个生命周期内持续标识该 worker。
         ///
         /// # Panics
         ///
-        /// The method panics when `worker` represents an invalid worker, i.e. is
-        /// greater than or equal to `num_workers()`.
+        /// 当 `worker` 表示非法 worker，也就是大于或等于 `num_workers()` 时，该方法会 panic。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime::Handle;
@@ -356,35 +349,29 @@ impl RuntimeMetrics {
                 .thread_id()
         }
 
-        /// Renamed to [`RuntimeMetrics::global_queue_depth`]
+        /// 已重命名为 [`RuntimeMetrics::global_queue_depth`]。
         #[deprecated = "Renamed to global_queue_depth"]
         #[doc(hidden)]
         pub fn injection_queue_depth(&self) -> usize {
             self.handle.inner.injection_queue_depth()
         }
 
-        /// Returns the number of tasks currently scheduled in the given worker's
-        /// local queue.
+        /// 返回当前调度在给定 worker 本地队列中的任务数量。
         ///
-        /// Tasks that are spawned or notified from within a runtime thread are
-        /// scheduled using that worker's local queue. This metric returns the
-        /// **current** number of tasks pending in the worker's local queue. As
-        /// such, the returned value may increase or decrease as new tasks are
-        /// scheduled and processed.
+        /// 从 runtime 线程内部 spawn 或 notify 的任务会使用该 worker 的本地队列调度。
+        /// 该指标返回 worker 本地队列中 pending 任务的**当前**数量。因此，随着新任务被调度和处理，
+        /// 返回值可能增加或减少。
         ///
-        /// # Arguments
+        /// # 参数
         ///
-        /// `worker` is the index of the worker being queried. The given value must
-        /// be between 0 and `num_workers()`. The index uniquely identifies a single
-        /// worker and will continue to identify the worker throughout the lifetime
-        /// of the runtime instance.
+        /// `worker` 是要查询的 worker 索引。给定值必须位于 0 到 `num_workers()` 之间。
+        /// 该索引唯一标识一个 worker，并会在 runtime 实例整个生命周期内持续标识该 worker。
         ///
         /// # Panics
         ///
-        /// The method panics when `worker` represents an invalid worker, i.e. is
-        /// greater than or equal to `num_workers()`.
+        /// 当 `worker` 表示非法 worker，也就是大于或等于 `num_workers()` 时，该方法会 panic。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime::Handle;
@@ -401,15 +388,13 @@ impl RuntimeMetrics {
             self.handle.inner.worker_local_queue_depth(worker)
         }
 
-        /// Returns `true` if the runtime is tracking the distribution of task poll
-        /// times.
+        /// 如果 runtime 正在跟踪任务 poll 时间分布，则返回 `true`。
         ///
-        /// Task poll times are not instrumented by default as doing so requires
-        /// calling [`Instant::now()`] twice per task poll. The feature is enabled
-        /// by calling [`enable_metrics_poll_time_histogram()`] when building the
-        /// runtime.
+        /// 默认不 instrument 任务 poll 时间，因为这样做需要每次任务 poll 调用两次
+        /// [`Instant::now()`]。构建 runtime 时调用 [`enable_metrics_poll_time_histogram()`]
+        /// 可启用该功能。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime::{self, Handle};
@@ -444,13 +429,11 @@ impl RuntimeMetrics {
             self.poll_time_histogram_enabled()
         }
 
-        /// Returns the number of histogram buckets tracking the distribution of
-        /// task poll times.
+        /// 返回用于跟踪任务 poll 时间分布的 histogram bucket 数量。
         ///
-        /// This value is configured by calling
-        /// [`metrics_poll_time_histogram_configuration()`] when building the runtime.
+        /// 构建 runtime 时调用 [`metrics_poll_time_histogram_configuration()`] 可配置该值。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime::{self, Handle};
@@ -481,7 +464,7 @@ impl RuntimeMetrics {
                 .unwrap_or_default()
         }
 
-        /// Deprecated. Use [`poll_time_histogram_num_buckets()`] instead.
+        /// 已弃用。请改用 [`poll_time_histogram_num_buckets()`]。
         ///
         /// [`poll_time_histogram_num_buckets()`]: Self::poll_time_histogram_num_buckets
         #[doc(hidden)]
@@ -490,17 +473,16 @@ impl RuntimeMetrics {
             self.poll_time_histogram_num_buckets()
         }
 
-        /// Returns the range of task poll times tracked by the given bucket.
+        /// 返回给定 bucket 跟踪的任务 poll 时间范围。
         ///
-        /// This value is configured by calling
-        /// [`metrics_poll_time_histogram_configuration()`] when building the runtime.
+        /// 构建 runtime 时调用 [`metrics_poll_time_histogram_configuration()`] 可配置该值。
         ///
         /// # Panics
         ///
-        /// The method panics if `bucket` represents an invalid bucket index, i.e.
-        /// is greater than or equal to `poll_time_histogram_num_buckets()`.
+        /// 如果 `bucket` 表示非法 bucket 索引，也就是大于或等于
+        /// `poll_time_histogram_num_buckets()`，该方法会 panic。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime::{self, Handle};
@@ -541,7 +523,7 @@ impl RuntimeMetrics {
                 .unwrap_or_default()
         }
 
-        /// Deprecated. Use [`poll_time_histogram_bucket_range()`] instead.
+        /// 已弃用。请改用 [`poll_time_histogram_bucket_range()`]。
         ///
         /// [`poll_time_histogram_bucket_range()`]: Self::poll_time_histogram_bucket_range
         #[track_caller]
@@ -551,14 +533,12 @@ impl RuntimeMetrics {
             self.poll_time_histogram_bucket_range(bucket)
         }
 
-        /// Returns the number of tasks currently scheduled in the blocking
-        /// thread pool, spawned using `spawn_blocking`.
+        /// 返回当前通过 `spawn_blocking` 生成并调度在 blocking 线程池中的任务数量。
         ///
-        /// This metric returns the **current** number of tasks pending in
-        /// blocking thread pool. As such, the returned value may increase
-        /// or decrease as new tasks are scheduled and processed.
+        /// 该指标返回 blocking 线程池中 pending 任务的**当前**数量。因此，随着新任务被调度和处理，
+        /// 返回值可能增加或减少。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime::Handle;
@@ -581,14 +561,13 @@ impl RuntimeMetrics {
             tokio_unstable,
             target_has_atomic = "64"
         )]
-        /// Returns the number of tasks spawned in this runtime since it was created.
+        /// 返回该 runtime 创建以来生成的任务数量。
         ///
-        /// This count starts at zero when the runtime is created and increases by one each time a task is spawned.
+        /// 该计数在 runtime 创建时从零开始，每次生成任务时加一。
         ///
-        /// The counter is monotonically increasing. It is never decremented or
-        /// reset to zero.
+        /// 该计数器单调递增，永不递减或重置为零。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime::Handle;
@@ -605,18 +584,15 @@ impl RuntimeMetrics {
             self.handle.inner.spawned_tasks_count()
         }
 
-        /// Returns the number of tasks scheduled from **outside** of the runtime.
+        /// 返回从 runtime **外部**调度的任务数量。
         ///
-        /// The remote schedule count starts at zero when the runtime is created and
-        /// increases by one each time a task is woken from **outside** of the
-        /// runtime. This usually means that a task is spawned or notified from a
-        /// non-runtime thread and must be queued using the Runtime's injection
-        /// queue, which tends to be slower.
+        /// remote schedule count 在 runtime 创建时从零开始，每当任务从 runtime **外部**
+        /// 被唤醒时加一。这通常意味着任务从非 runtime 线程生成或通知，并且必须使用 Runtime 的
+        /// injection queue 入队；这种路径通常较慢。
         ///
-        /// The counter is monotonically increasing. It is never decremented or
-        /// reset to zero.
+        /// 该计数器单调递增，永不递减或重置为零。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime::Handle;
@@ -637,13 +613,11 @@ impl RuntimeMetrics {
                 .load(Relaxed)
         }
 
-        /// Returns the number of times that tasks have been forced to yield back to the scheduler
-        /// after exhausting their task budgets.
+        /// 返回任务耗尽 task budget 后被迫让出回调度器的次数。
         ///
-        /// This count starts at zero when the runtime is created and increases by one each time a task yields due to exhausting its budget.
+        /// 该计数在 runtime 创建时从零开始，每当任务因耗尽 budget 而让出时加一。
         ///
-        /// The counter is monotonically increasing. It is never decremented or
-        /// reset to zero.
+        /// 该计数器单调递增，永不递减或重置为零。
         pub fn budget_forced_yield_count(&self) -> u64 {
             self.handle
                 .inner
@@ -652,29 +626,23 @@ impl RuntimeMetrics {
                 .load(Relaxed)
         }
 
-        /// Returns the number of times the given worker thread unparked but
-        /// performed no work before parking again.
+        /// 返回给定 worker 线程 unpark 后未执行任何工作就再次 park 的次数。
         ///
-        /// The worker no-op count starts at zero when the runtime is created and
-        /// increases by one each time the worker unparks the thread but finds no
-        /// new work and goes back to sleep. This indicates a false-positive wake up.
+        /// worker no-op count 在 runtime 创建时从零开始。每当 worker unpark 线程后发现没有新工作、
+        /// 随即重新休眠时，该计数加一。这表示一次 false-positive wake up。
         ///
-        /// The counter is monotonically increasing. It is never decremented or
-        /// reset to zero.
+        /// 该计数器单调递增，永不递减或重置为零。
         ///
-        /// # Arguments
+        /// # 参数
         ///
-        /// `worker` is the index of the worker being queried. The given value must
-        /// be between 0 and `num_workers()`. The index uniquely identifies a single
-        /// worker and will continue to identify the worker throughout the lifetime
-        /// of the runtime instance.
+        /// `worker` 是要查询的 worker 索引。给定值必须位于 0 到 `num_workers()` 之间。
+        /// 该索引唯一标识一个 worker，并会在 runtime 实例整个生命周期内持续标识该 worker。
         ///
         /// # Panics
         ///
-        /// The method panics when `worker` represents an invalid worker, i.e. is
-        /// greater than or equal to `num_workers()`.
+        /// 当 `worker` 表示非法 worker，也就是大于或等于 `num_workers()` 时，该方法会 panic。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime::Handle;
@@ -695,32 +663,25 @@ impl RuntimeMetrics {
                 .load(Relaxed)
         }
 
-        /// Returns the number of tasks the given worker thread stole from
-        /// another worker thread.
+        /// 返回给定 worker 线程从另一个 worker 线程窃取的任务数量。
         ///
-        /// This metric only applies to the **multi-threaded** runtime and will
-        /// always return `0` when using the current thread runtime.
+        /// 该指标只适用于**多线程** runtime；使用 current-thread runtime 时始终返回 `0`。
         ///
-        /// The worker steal count starts at zero when the runtime is created and
-        /// increases by `N` each time the worker has processed its scheduled queue
-        /// and successfully steals `N` more pending tasks from another worker.
+        /// worker steal count 在 runtime 创建时从零开始。每当 worker 处理完自身 scheduled queue，
+        /// 并成功从另一个 worker 窃取 `N` 个额外 pending 任务时，该计数增加 `N`。
         ///
-        /// The counter is monotonically increasing. It is never decremented or
-        /// reset to zero.
+        /// 该计数器单调递增，永不递减或重置为零。
         ///
-        /// # Arguments
+        /// # 参数
         ///
-        /// `worker` is the index of the worker being queried. The given value must
-        /// be between 0 and `num_workers()`. The index uniquely identifies a single
-        /// worker and will continue to identify the worker throughout the lifetime
-        /// of the runtime instance.
+        /// `worker` 是要查询的 worker 索引。给定值必须位于 0 到 `num_workers()` 之间。
+        /// 该索引唯一标识一个 worker，并会在 runtime 实例整个生命周期内持续标识该 worker。
         ///
         /// # Panics
         ///
-        /// The method panics when `worker` represents an invalid worker, i.e. is
-        /// greater than or equal to `num_workers()`.
+        /// 当 `worker` 表示非法 worker，也就是大于或等于 `num_workers()` 时，该方法会 panic。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime::Handle;
@@ -741,32 +702,25 @@ impl RuntimeMetrics {
                 .load(Relaxed)
         }
 
-        /// Returns the number of times the given worker thread stole tasks from
-        /// another worker thread.
+        /// 返回给定 worker 线程从另一个 worker 线程窃取任务的次数。
         ///
-        /// This metric only applies to the **multi-threaded** runtime and will
-        /// always return `0` when using the current thread runtime.
+        /// 该指标只适用于**多线程** runtime；使用 current-thread runtime 时始终返回 `0`。
         ///
-        /// The worker steal count starts at zero when the runtime is created and
-        /// increases by one each time the worker has processed its scheduled queue
-        /// and successfully steals more pending tasks from another worker.
+        /// worker steal count 在 runtime 创建时从零开始。每当 worker 处理完自身 scheduled queue，
+        /// 并成功从另一个 worker 窃取更多 pending 任务时，该计数加一。
         ///
-        /// The counter is monotonically increasing. It is never decremented or
-        /// reset to zero.
+        /// 该计数器单调递增，永不递减或重置为零。
         ///
-        /// # Arguments
+        /// # 参数
         ///
-        /// `worker` is the index of the worker being queried. The given value must
-        /// be between 0 and `num_workers()`. The index uniquely identifies a single
-        /// worker and will continue to identify the worker throughout the lifetime
-        /// of the runtime instance.
+        /// `worker` 是要查询的 worker 索引。给定值必须位于 0 到 `num_workers()` 之间。
+        /// 该索引唯一标识一个 worker，并会在 runtime 实例整个生命周期内持续标识该 worker。
         ///
         /// # Panics
         ///
-        /// The method panics when `worker` represents an invalid worker, i.e. is
-        /// greater than or equal to `num_workers()`.
+        /// 当 `worker` 表示非法 worker，也就是大于或等于 `num_workers()` 时，该方法会 panic。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime::Handle;
@@ -787,27 +741,22 @@ impl RuntimeMetrics {
                 .load(Relaxed)
         }
 
-        /// Returns the number of tasks the given worker thread has polled.
+        /// 返回给定 worker 线程已 poll 的任务数量。
         ///
-        /// The worker poll count starts at zero when the runtime is created and
-        /// increases by one each time the worker polls a scheduled task.
+        /// worker poll count 在 runtime 创建时从零开始。每当 worker poll 一个已调度任务时加一。
         ///
-        /// The counter is monotonically increasing. It is never decremented or
-        /// reset to zero.
+        /// 该计数器单调递增，永不递减或重置为零。
         ///
-        /// # Arguments
+        /// # 参数
         ///
-        /// `worker` is the index of the worker being queried. The given value must
-        /// be between 0 and `num_workers()`. The index uniquely identifies a single
-        /// worker and will continue to identify the worker throughout the lifetime
-        /// of the runtime instance.
+        /// `worker` 是要查询的 worker 索引。给定值必须位于 0 到 `num_workers()` 之间。
+        /// 该索引唯一标识一个 worker，并会在 runtime 实例整个生命周期内持续标识该 worker。
         ///
         /// # Panics
         ///
-        /// The method panics when `worker` represents an invalid worker, i.e. is
-        /// greater than or equal to `num_workers()`.
+        /// 当 `worker` 表示非法 worker，也就是大于或等于 `num_workers()` 时，该方法会 panic。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime::Handle;
@@ -828,31 +777,24 @@ impl RuntimeMetrics {
                 .load(Relaxed)
         }
 
-        /// Returns the number of tasks scheduled from **within** the runtime on the
-        /// given worker's local queue.
+        /// 返回从 runtime **内部**调度到给定 worker 本地队列上的任务数量。
         ///
-        /// The local schedule count starts at zero when the runtime is created and
-        /// increases by one each time a task is woken from **inside** of the
-        /// runtime on the given worker. This usually means that a task is spawned
-        /// or notified from within a runtime thread and will be queued on the
-        /// worker-local queue.
+        /// local schedule count 在 runtime 创建时从零开始。每当给定 worker 上的任务从 runtime
+        /// **内部**被唤醒时加一。这通常意味着任务从 runtime 线程内部生成或通知，并会进入
+        /// worker-local queue。
         ///
-        /// The counter is monotonically increasing. It is never decremented or
-        /// reset to zero.
+        /// 该计数器单调递增，永不递减或重置为零。
         ///
-        /// # Arguments
+        /// # 参数
         ///
-        /// `worker` is the index of the worker being queried. The given value must
-        /// be between 0 and `num_workers()`. The index uniquely identifies a single
-        /// worker and will continue to identify the worker throughout the lifetime
-        /// of the runtime instance.
+        /// `worker` 是要查询的 worker 索引。给定值必须位于 0 到 `num_workers()` 之间。
+        /// 该索引唯一标识一个 worker，并会在 runtime 实例整个生命周期内持续标识该 worker。
         ///
         /// # Panics
         ///
-        /// The method panics when `worker` represents an invalid worker, i.e. is
-        /// greater than or equal to `num_workers()`.
+        /// 当 `worker` 表示非法 worker，也就是大于或等于 `num_workers()` 时，该方法会 panic。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime::Handle;
@@ -873,32 +815,25 @@ impl RuntimeMetrics {
                 .load(Relaxed)
         }
 
-        /// Returns the number of times the given worker thread saturated its local
-        /// queue.
+        /// 返回给定 worker 线程填满其本地队列的次数。
         ///
-        /// This metric only applies to the **multi-threaded** scheduler.
+        /// 该指标只适用于**多线程**调度器。
         ///
-        /// The worker overflow count starts at zero when the runtime is created and
-        /// increases by one each time the worker attempts to schedule a task
-        /// locally, but its local queue is full. When this happens, half of the
-        /// local queue is moved to the injection queue.
+        /// worker overflow count 在 runtime 创建时从零开始。每当 worker 尝试在本地调度任务，
+        /// 但本地队列已满时，该计数加一。发生这种情况时，本地队列的一半会移动到 injection queue。
         ///
-        /// The counter is monotonically increasing. It is never decremented or
-        /// reset to zero.
+        /// 该计数器单调递增，永不递减或重置为零。
         ///
-        /// # Arguments
+        /// # 参数
         ///
-        /// `worker` is the index of the worker being queried. The given value must
-        /// be between 0 and `num_workers()`. The index uniquely identifies a single
-        /// worker and will continue to identify the worker throughout the lifetime
-        /// of the runtime instance.
+        /// `worker` 是要查询的 worker 索引。给定值必须位于 0 到 `num_workers()` 之间。
+        /// 该索引唯一标识一个 worker，并会在 runtime 实例整个生命周期内持续标识该 worker。
         ///
         /// # Panics
         ///
-        /// The method panics when `worker` represents an invalid worker, i.e. is
-        /// greater than or equal to `num_workers()`.
+        /// 当 `worker` 表示非法 worker，也就是大于或等于 `num_workers()` 时，该方法会 panic。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime::Handle;
@@ -919,36 +854,28 @@ impl RuntimeMetrics {
                 .load(Relaxed)
         }
 
-        /// Returns the number of times the given worker polled tasks with a poll
-        /// duration within the given bucket's range.
+        /// 返回给定 worker poll 任务且 poll duration 落在给定 bucket 范围内的次数。
         ///
-        /// Each worker maintains its own histogram and the counts for each bucket
-        /// starts at zero when the runtime is created. Each time the worker polls a
-        /// task, it tracks the duration the task poll time took and increments the
-        /// associated bucket by 1.
+        /// 每个 worker 都维护自己的 histogram，且每个 bucket 的计数在 runtime 创建时从零开始。
+        /// 每当 worker poll 一个任务时，它会记录该任务 poll 耗时，并将对应 bucket 加一。
         ///
-        /// Each bucket is a monotonically increasing counter. It is never
-        /// decremented or reset to zero.
+        /// 每个 bucket 都是单调递增计数器，永不递减或重置为零。
         ///
-        /// # Arguments
+        /// # 参数
         ///
-        /// `worker` is the index of the worker being queried. The given value must
-        /// be between 0 and `num_workers()`. The index uniquely identifies a single
-        /// worker and will continue to identify the worker throughout the lifetime
-        /// of the runtime instance.
+        /// `worker` 是要查询的 worker 索引。给定值必须位于 0 到 `num_workers()` 之间。
+        /// 该索引唯一标识一个 worker，并会在 runtime 实例整个生命周期内持续标识该 worker。
         ///
-        /// `bucket` is the index of the bucket being queried. The bucket is scoped
-        /// to the worker. The range represented by the bucket can be queried by
-        /// calling [`poll_time_histogram_bucket_range()`]. Each worker maintains
-        /// identical bucket ranges.
+        /// `bucket` 是要查询的 bucket 索引。bucket 作用域限定在 worker 内。调用
+        /// [`poll_time_histogram_bucket_range()`] 可查询该 bucket 表示的范围。
+        /// 每个 worker 都维护相同的 bucket 范围。
         ///
         /// # Panics
         ///
-        /// The method panics when `worker` represents an invalid worker, i.e. is
-        /// greater than or equal to `num_workers()` or if `bucket` represents an
-        /// invalid bucket.
+        /// 当 `worker` 表示非法 worker（即大于或等于 `num_workers()`），或 `bucket`
+        /// 表示非法 bucket 时，该方法会 panic。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime::{self, Handle};
@@ -990,24 +917,20 @@ impl RuntimeMetrics {
             self.poll_time_histogram_bucket_count(worker, bucket)
         }
 
-        /// Returns the mean duration of task polls, in nanoseconds.
+        /// 返回任务 poll 的平均耗时，单位为纳秒。
         ///
-        /// This is an exponentially weighted moving average. Currently, this metric
-        /// is only provided by the multi-threaded runtime.
+        /// 这是指数加权移动平均值。目前该指标只由多线程 runtime 提供。
         ///
-        /// # Arguments
+        /// # 参数
         ///
-        /// `worker` is the index of the worker being queried. The given value must
-        /// be between 0 and `num_workers()`. The index uniquely identifies a single
-        /// worker and will continue to identify the worker throughout the lifetime
-        /// of the runtime instance.
+        /// `worker` 是要查询的 worker 索引。给定值必须位于 0 到 `num_workers()` 之间。
+        /// 该索引唯一标识一个 worker，并会在 runtime 实例整个生命周期内持续标识该 worker。
         ///
         /// # Panics
         ///
-        /// The method panics when `worker` represents an invalid worker, i.e. is
-        /// greater than or equal to `num_workers()`.
+        /// 当 `worker` 表示非法 worker，也就是大于或等于 `num_workers()` 时，该方法会 panic。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime::Handle;
@@ -1038,10 +961,9 @@ impl RuntimeMetrics {
             target_has_atomic = "64",
             feature = "net"
         )]
-            /// Returns the number of file descriptors that have been registered with the
-            /// runtime's I/O driver.
+            /// 返回已经注册到 runtime I/O driver 的文件描述符数量。
             ///
-            /// # Examples
+            /// # 示例
             ///
             /// ```
             /// use tokio::runtime::Handle;
@@ -1065,10 +987,9 @@ impl RuntimeMetrics {
                 })
             }
 
-            /// Returns the number of file descriptors that have been deregistered by the
-            /// runtime's I/O driver.
+            /// 返回已经从 runtime I/O driver 注销的文件描述符数量。
             ///
-            /// # Examples
+            /// # 示例
             ///
             /// ```
             /// use tokio::runtime::Handle;
@@ -1087,10 +1008,9 @@ impl RuntimeMetrics {
                 })
             }
 
-            /// Returns the number of ready events processed by the runtime's
-            /// I/O driver.
+            /// 返回 runtime I/O driver 已处理的 ready event 数量。
             ///
-            /// # Examples
+            /// # 示例
             ///
             /// ```
             /// use tokio::runtime::Handle;
@@ -1111,8 +1031,8 @@ impl RuntimeMetrics {
             where
                 F: Fn(&super::IoDriverMetrics) -> u64,
             {
-                // TODO: Investigate if this should return 0, most of our metrics always increase
-                // thus this breaks that guarantee.
+                // TODO：确认这里是否应该返回 0；大多数 metrics 都始终递增，
+                // 因此这会破坏该保证。
                 self.handle
                     .inner
                     .driver()

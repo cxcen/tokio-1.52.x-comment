@@ -1,5 +1,4 @@
-//! This module abstracts over `loom` and `std::sync` depending on whether we
-//! are running tests or not.
+//! 该模块根据当前是否运行测试，在 `loom` 和 `std::sync` 之间提供抽象。
 
 #![allow(unused)]
 

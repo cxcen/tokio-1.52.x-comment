@@ -15,30 +15,27 @@
     no_crate_inject,
     attr(deny(warnings, rust_2018_idioms), allow(dead_code, unused_variables))
 ))]
-// loom is an internal implementation detail.
-// Do not show "Available on non-loom only" label
+// loom 是内部实现细节。
+// 不要显示“仅在非 loom 下可用”的标签。
 #![cfg_attr(docsrs, doc(auto_cfg(hide(loom))))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(docsrs, allow(unused_attributes))]
 #![cfg_attr(loom, allow(dead_code, unreachable_pub))]
 #![cfg_attr(windows, allow(rustdoc::broken_intra_doc_links))]
 
-//! A runtime for writing reliable network applications without compromising speed.
+//! 用于编写可靠网络应用、同时不牺牲速度的运行时。
 //!
-//! Tokio is an event-driven, non-blocking I/O platform for writing asynchronous
-//! applications with the Rust programming language. At a high level, it
-//! provides a few major components:
+//! Tokio 是一个事件驱动的非阻塞 I/O 平台，用于使用 Rust 编程语言编写异步应用。
+//! 从高层看，它提供几个主要组件：
 //!
-//! * Tools for [working with asynchronous tasks][tasks], including
-//!   [synchronization primitives and channels][sync] and [timeouts, sleeps, and
-//!   intervals][time].
-//! * APIs for [performing asynchronous I/O][io], including [TCP and UDP][net] sockets,
-//!   [filesystem][fs] operations, and [process] and [signal] management.
-//! * A [runtime] for executing asynchronous code, including a task scheduler,
-//!   an I/O driver backed by the operating system's event queue (`epoll`, `kqueue`,
-//!   `IOCP`, etc...), and a high performance timer.
+//! * 用于[处理异步任务][tasks]的工具，包括[同步原语和 channel][sync]，
+//!   以及[超时、休眠和间隔定时器][time]。
+//! * 用于[执行异步 I/O][io] 的 API，包括 [TCP 和 UDP][net] socket、
+//!   [文件系统][fs]操作，以及 [process] 和 [signal] 管理。
+//! * 用于执行异步代码的[运行时][runtime]，包括任务调度器、由操作系统事件队列
+//!   （`epoll`、`kqueue`、`IOCP` 等）支撑的 I/O driver，以及高性能定时器。
 //!
-//! Guide level documentation is found on the [website].
+//! 入门指南级别的文档可在 [website] 查看。
 //!
 //! [tasks]: #working-with-tasks
 //! [sync]: crate::sync
@@ -52,64 +49,53 @@
 //! [runtime]: crate::runtime
 //! [website]: https://tokio.rs/tokio/tutorial
 //!
-//! # A Tour of Tokio
+//! # Tokio 概览
 //!
-//! Tokio consists of a number of modules that provide a range of functionality
-//! essential for implementing asynchronous applications in Rust. In this
-//! section, we will take a brief tour of Tokio, summarizing the major APIs and
-//! their uses.
+//! Tokio 由多个模块组成，提供在 Rust 中实现异步应用所需的一系列核心功能。
+//! 本节会快速浏览 Tokio，并总结主要 API 及其用途。
 //!
-//! The easiest way to get started is to enable all features. Do this by
-//! enabling the `full` feature flag:
+//! 最简单的入门方式是启用所有功能。可以通过启用 `full` feature flag 实现：
 //!
 //! ```toml
 //! tokio = { version = "1", features = ["full"] }
 //! ```
 //!
-//! ### Authoring applications
+//! ### 编写应用
 //!
-//! Tokio is great for writing applications and most users in this case shouldn't
-//! worry too much about what features they should pick. If you're unsure, we suggest
-//! going with `full` to ensure that you don't run into any road blocks while you're
-//! building your application.
+//! Tokio 很适合编写应用；在这种场景下，大多数用户通常不需要太担心应该选择哪些
+//! feature。如果不确定，建议使用 `full`，避免构建应用时遇到缺少 API 的障碍。
 //!
-//! #### Example
+//! #### 示例
 //!
-//! This example shows the quickest way to get started with Tokio.
+//! 下面展示使用 Tokio 的最快入门配置。
 //!
 //! ```toml
 //! tokio = { version = "1", features = ["full"] }
 //! ```
 //!
-//! ### Authoring libraries
+//! ### 编写库
 //!
-//! As a library author your goal should be to provide the lightest weight crate
-//! that is based on Tokio. To achieve this you should ensure that you only enable
-//! the features you need. This allows users to pick up your crate without having
-//! to enable unnecessary features.
+//! 作为库作者，目标应是在 Tokio 基础上提供尽可能轻量的 crate。为此，应只启用确实
+//! 需要的 feature。这样用户引入你的 crate 时，无需同时启用不必要的 Tokio 功能。
 //!
-//! #### Example
+//! #### 示例
 //!
-//! This example shows how you may want to import features for a library that just
-//! needs to `tokio::spawn` and use a `TcpStream`.
+//! 下面展示一个库只需要 `tokio::spawn` 和 `TcpStream` 时，可以如何引入 feature。
 //!
 //! ```toml
 //! tokio = { version = "1", features = ["rt", "net"] }
 //! ```
 //!
-//! ## Working With Tasks
+//! ## 处理任务
 //!
-//! Asynchronous programs in Rust are based around lightweight, non-blocking
-//! units of execution called [_tasks_][tasks]. The [`tokio::task`] module provides
-//! important tools for working with tasks:
+//! Rust 中的异步程序围绕一种轻量、非阻塞的执行单元展开，这种单元称为
+//! [_任务_][tasks]。[`tokio::task`] 模块提供处理任务的重要工具：
 //!
-//! * The [`spawn`] function and [`JoinHandle`] type, for scheduling a new task
-//!   on the Tokio runtime and awaiting the output of a spawned task, respectively,
-//! * Functions for [running blocking operations][blocking] in an asynchronous
-//!   task context.
+//! * [`spawn`] 函数和 [`JoinHandle`] 类型，分别用于在 Tokio runtime 上调度新任务，
+//!   以及等待已生成任务的输出。
+//! * 在异步任务上下文中[运行阻塞操作][blocking]的函数。
 //!
-//! The [`tokio::task`] module is present only when the "rt" feature flag
-//! is enabled.
+//! 只有启用 `"rt"` feature flag 时，才会提供 [`tokio::task`] 模块。
 //!
 //! [tasks]: task/index.html#what-are-tasks
 //! [`tokio::task`]: crate::task
@@ -117,18 +103,13 @@
 //! [`JoinHandle`]: crate::task::JoinHandle
 //! [blocking]: task/index.html#blocking-and-yielding
 //!
-//! The [`tokio::sync`] module contains synchronization primitives to use when
-//! needing to communicate or share data. These include:
+//! [`tokio::sync`] 模块包含用于通信或共享数据的同步原语，包括：
 //!
-//! * channels ([`oneshot`], [`mpsc`], [`watch`], and [`broadcast`]), for sending values
-//!   between tasks,
-//! * a non-blocking [`Mutex`], for controlling access to a shared, mutable
-//!   value,
-//! * an asynchronous [`Barrier`] type, for multiple tasks to synchronize before
-//!   beginning a computation.
+//! * channel（[`oneshot`]、[`mpsc`]、[`watch`] 和 [`broadcast`]），用于在任务之间发送值。
+//! * 非阻塞 [`Mutex`]，用于控制对共享可变值的访问。
+//! * 异步 [`Barrier`] 类型，用于让多个任务在开始某段计算前完成同步。
 //!
-//! The `tokio::sync` module is present only when the "sync" feature flag is
-//! enabled.
+//! 只有启用 `"sync"` feature flag 时，才会提供 `tokio::sync` 模块。
 //!
 //! [`tokio::sync`]: crate::sync
 //! [`Mutex`]: crate::sync::Mutex
@@ -138,30 +119,26 @@
 //! [`watch`]: crate::sync::watch
 //! [`broadcast`]: crate::sync::broadcast
 //!
-//! The [`tokio::time`] module provides utilities for tracking time and
-//! scheduling work. This includes functions for setting [timeouts][timeout] for
-//! tasks, [sleeping][sleep] work to run in the future, or [repeating an operation at an
-//! interval][interval].
+//! [`tokio::time`] 模块提供跟踪时间和调度工作的工具，包括为任务设置
+//! [timeout][timeout]、让工作在未来某个时间[休眠后执行][sleep]，
+//! 或按[固定间隔][interval]重复执行操作的函数。
 //!
-//! In order to use `tokio::time`, the "time" feature flag must be enabled.
+//! 使用 `tokio::time` 需要启用 `"time"` feature flag。
 //!
 //! [`tokio::time`]: crate::time
 //! [sleep]: crate::time::sleep()
 //! [interval]: crate::time::interval()
 //! [timeout]: crate::time::timeout()
 //!
-//! Finally, Tokio provides a _runtime_ for executing asynchronous tasks. Most
-//! applications can use the [`#[tokio::main]`][main] macro to run their code on the
-//! Tokio runtime. However, this macro provides only basic configuration options. As
-//! an alternative, the [`tokio::runtime`] module provides more powerful APIs for configuring
-//! and managing runtimes. You should use that module if the `#[tokio::main]` macro doesn't
-//! provide the functionality you need.
+//! 最后，Tokio 提供用于执行异步任务的 _runtime_。大多数应用可以使用
+//! [`#[tokio::main]`][main] 宏在 Tokio runtime 上运行代码。不过该宏只提供基础配置项。
+//! 如果需要更强的配置和管理能力，可以使用 [`tokio::runtime`] 模块提供的 API。
+//! 当 `#[tokio::main]` 宏无法提供所需功能时，应使用该模块。
 //!
-//! Using the runtime requires the "rt" or "rt-multi-thread" feature flags, to
-//! enable the current-thread [single-threaded scheduler][rt] and the [multi-thread
-//! scheduler][rt-multi-thread], respectively. See the [`runtime` module
-//! documentation][rt-features] for details. In addition, the "macros" feature
-//! flag enables the `#[tokio::main]` and `#[tokio::test]` attributes.
+//! 使用 runtime 需要启用 `"rt"` 或 `"rt-multi-thread"` feature flag，分别用于启用
+//! current-thread [单线程调度器][rt]和[多线程调度器][rt-multi-thread]。
+//! 详情见 [`runtime` 模块文档][rt-features]。此外，`"macros"` feature flag 会启用
+//! `#[tokio::main]` 和 `#[tokio::test]` 属性。
 //!
 //! [main]: attr.main.html
 //! [`tokio::runtime`]: crate::runtime
@@ -171,26 +148,21 @@
 //! [rt-multi-thread]: runtime/index.html#multi-thread-scheduler
 //! [rt-features]: runtime/index.html#runtime-scheduler
 //!
-//! ## CPU-bound tasks and blocking code
+//! ## CPU 密集型任务与阻塞代码
 //!
-//! Tokio is able to concurrently run many tasks on a few threads by repeatedly
-//! swapping the currently running task on each thread. However, this kind of
-//! swapping can only happen at `.await` points, so code that spends a long time
-//! without reaching an `.await` will prevent other tasks from running. To
-//! combat this, Tokio provides two kinds of threads: Core threads and blocking threads.
+//! Tokio 可以通过反复切换每个线程上当前运行的任务，在少量线程上并发运行大量任务。
+//! 但这种切换只能发生在 `.await` 点，因此长时间不抵达 `.await` 的代码会阻止其他任务运行。
+//! 为处理这种情况，Tokio 提供两类线程：core thread 和 blocking thread。
 //!
-//! The core threads are where all asynchronous code runs, and Tokio will by default
-//! spawn one for each CPU core. You can use the environment variable `TOKIO_WORKER_THREADS`
-//! to override the default value.
+//! core thread 是所有异步代码运行的位置，Tokio 默认会为每个 CPU core 生成一个。
+//! 可以使用环境变量 `TOKIO_WORKER_THREADS` 覆盖默认值。
 //!
-//! The blocking threads are spawned on demand, can be used to run blocking code
-//! that would otherwise block other tasks from running and are kept alive when
-//! not used for a certain amount of time which can be configured with [`thread_keep_alive`].
-//! Since it is not possible for Tokio to swap out blocking tasks, like it
-//! can do with asynchronous code, the upper limit on the number of blocking
-//! threads is very large. These limits can be configured on the [`Builder`].
+//! blocking thread 会按需生成，可用于运行那些否则会阻止其他任务运行的阻塞代码。
+//! 未使用的 blocking thread 会保留一段时间，具体时长可通过 [`thread_keep_alive`] 配置。
+//! 由于 Tokio 无法像切换异步代码那样切换掉阻塞任务，blocking thread 数量上限很高。
+//! 这些限制可以在 [`Builder`] 上配置。
 //!
-//! To spawn a blocking task, you should use the [`spawn_blocking`] function.
+//! 要生成阻塞任务，应使用 [`spawn_blocking`] 函数。
 //!
 //! [`Builder`]: crate::runtime::Builder
 //! [`spawn_blocking`]: crate::task::spawn_blocking()
@@ -201,57 +173,49 @@
 //! # {
 //! #[tokio::main]
 //! async fn main() {
-//!     // This is running on a core thread.
+//!     // 这里运行在 core thread 上。
 //!
 //!     let blocking_task = tokio::task::spawn_blocking(|| {
-//!         // This is running on a blocking thread.
-//!         // Blocking here is ok.
+//!         // 这里运行在 blocking thread 上。
+//!         // 在这里阻塞是可以的。
 //!     });
 //!
-//!     // We can wait for the blocking task like this:
-//!     // If the blocking task panics, the unwrap below will propagate the
-//!     // panic.
+//!     // 可以像这样等待 blocking task：
+//!     // 如果 blocking task panic，下面的 unwrap 会继续传播该 panic。
 //!     blocking_task.await.unwrap();
 //! }
 //! # }
 //! ```
 //!
-//! If your code is CPU-bound and you wish to limit the number of threads used
-//! to run it, you should use a separate thread pool dedicated to CPU bound tasks.
-//! For example, you could consider using the [rayon] library for CPU-bound
-//! tasks. It is also possible to create an extra Tokio runtime dedicated to
-//! CPU-bound tasks, but if you do this, you should be careful that the extra
-//! runtime runs _only_ CPU-bound tasks, as IO-bound tasks on that runtime
-//! will behave poorly.
+//! 如果代码是 CPU 密集型，并且希望限制用于运行它的线程数量，应使用一个专门处理
+//! CPU 密集型任务的独立线程池。例如，可以考虑使用 [rayon] 库处理 CPU 密集型任务。
+//! 也可以创建一个额外的 Tokio runtime 专门处理 CPU 密集型任务；如果这样做，
+//! 需要确保这个额外 runtime _只_ 运行 CPU 密集型任务，因为 I/O 密集型任务在该
+//! runtime 上表现会很差。
 //!
-//! Hint: If using rayon, you can use a [`oneshot`] channel to send the result back
-//! to Tokio when the rayon task finishes.
+//! 提示：如果使用 rayon，可以在 rayon 任务完成后，通过 [`oneshot`] channel 把结果发回 Tokio。
 //!
 //! [rayon]: https://docs.rs/rayon
 //! [`oneshot`]: crate::sync::oneshot
 //!
-//! ## Asynchronous IO
+//! ## 异步 I/O
 //!
-//! As well as scheduling and running tasks, Tokio provides everything you need
-//! to perform input and output asynchronously.
+//! 除了调度和运行任务外，Tokio 还提供执行异步输入输出所需的一切。
 //!
-//! The [`tokio::io`] module provides Tokio's asynchronous core I/O primitives,
-//! the [`AsyncRead`], [`AsyncWrite`], and [`AsyncBufRead`] traits. In addition,
-//! when the "io-util" feature flag is enabled, it also provides combinators and
-//! functions for working with these traits, forming as an asynchronous
-//! counterpart to [`std::io`].
+//! [`tokio::io`] 模块提供 Tokio 的异步核心 I/O 原语：
+//! [`AsyncRead`]、[`AsyncWrite`] 和 [`AsyncBufRead`] trait。此外，启用
+//! `"io-util"` feature flag 时，该模块还会提供与这些 trait 配合使用的组合器和函数，
+//! 作为 [`std::io`] 的异步对应物。
 //!
-//! Tokio also includes APIs for performing various kinds of I/O and interacting
-//! with the operating system asynchronously. These include:
+//! Tokio 还包含执行各种 I/O 并异步与操作系统交互的 API，包括：
 //!
-//! * [`tokio::net`], which contains non-blocking versions of [TCP], [UDP], and
-//!   [Unix Domain Sockets][UDS] (enabled by the "net" feature flag),
-//! * [`tokio::fs`], similar to [`std::fs`] but for performing filesystem I/O
-//!   asynchronously (enabled by the "fs" feature flag),
-//! * [`tokio::signal`], for asynchronously handling Unix and Windows OS signals
-//!   (enabled by the "signal" feature flag),
-//! * [`tokio::process`], for spawning and managing child processes (enabled by
-//!   the "process" feature flag).
+//! * [`tokio::net`]，包含 [TCP]、[UDP] 和 [Unix Domain Sockets][UDS] 的非阻塞版本
+//!   （由 `"net"` feature flag 启用）。
+//! * [`tokio::fs`]，类似 [`std::fs`]，但用于异步执行文件系统 I/O
+//!   （由 `"fs"` feature flag 启用）。
+//! * [`tokio::signal`]，用于异步处理 Unix 和 Windows OS 信号
+//!   （由 `"signal"` feature flag 启用）。
+//! * [`tokio::process`]，用于生成和管理子进程（由 `"process"` feature flag 启用）。
 //!
 //! [`tokio::io`]: crate::io
 //! [`AsyncRead`]: crate::io::AsyncRead
@@ -267,9 +231,9 @@
 //! [`tokio::signal`]: crate::signal
 //! [`tokio::process`]: crate::process
 //!
-//! # Examples
+//! # 示例
 //!
-//! A simple TCP echo server:
+//! 一个简单的 TCP echo server：
 //!
 //! ```no_run
 //! # #[cfg(not(target_family = "wasm"))]
@@ -287,10 +251,10 @@
 //!         tokio::spawn(async move {
 //!             let mut buf = [0; 1024];
 //!
-//!             // In a loop, read data from the socket and write the data back.
+//!             // 在循环中从 socket 读取数据，并把数据写回。
 //!             loop {
 //!                 let n = match socket.read(&mut buf).await {
-//!                     // socket closed
+//!                     // socket 已关闭
 //!                     Ok(0) => return,
 //!                     Ok(n) => n,
 //!                     Err(e) => {
@@ -299,7 +263,7 @@
 //!                     }
 //!                 };
 //!
-//!                 // Write the data back
+//!                 // 把数据写回。
 //!                 if let Err(e) = socket.write_all(&buf[0..n]).await {
 //!                     eprintln!("failed to write to socket; err = {:?}", e);
 //!                     return;
@@ -313,59 +277,48 @@
 //!
 //! # Feature flags
 //!
-//! Tokio uses a set of [feature flags] to reduce the amount of compiled code. It
-//! is possible to just enable certain features over others. By default, Tokio
-//! does not enable any features but allows one to enable a subset for their use
-//! case. Below is a list of the available feature flags. You may also notice
-//! above each function, struct and trait there is listed one or more feature flags
-//! that are required for that item to be used. If you are new to Tokio it is
-//! recommended that you use the `full` feature flag which will enable all public APIs.
-//! Beware though that this will pull in many extra dependencies that you may not
-//! need.
+//! Tokio 使用一组 [feature flags] 减少需要编译的代码量。可以只启用特定功能。
+//! 默认情况下，Tokio 不启用任何 feature，但允许按使用场景启用子集。下面列出可用的
+//! feature flag。每个函数、结构体和 trait 上方也会列出使用该项所需的一个或多个
+//! feature flag。如果刚开始使用 Tokio，建议使用 `full` feature flag，它会启用所有公开 API。
+//! 但要注意，这也会引入许多你可能不需要的额外依赖。
 //!
-//! - `full`: Enables all features listed below except `test-util` and unstable features.
-//! - `rt`: Enables `tokio::spawn`, the current-thread scheduler,
-//!   and non-scheduler utilities.
-//! - `rt-multi-thread`: Enables the heavier, multi-threaded, work-stealing scheduler.
-//! - `io-util`: Enables the IO based `Ext` traits.
-//! - `io-std`: Enable `Stdout`, `Stdin` and `Stderr` types.
-//! - `net`: Enables `tokio::net` types such as `TcpStream`, `UnixStream` and
-//!   `UdpSocket`, as well as (on Unix-like systems) `AsyncFd` and (on
-//!   FreeBSD) `PollAio`.
-//! - `time`: Enables `tokio::time` types and allows the schedulers to enable
-//!   the built-in timer.
-//! - `process`: Enables `tokio::process` types.
-//! - `macros`: Enables `#[tokio::main]` and `#[tokio::test]` macros.
-//! - `sync`: Enables all `tokio::sync` types.
-//! - `signal`: Enables all `tokio::signal` types.
-//! - `fs`: Enables `tokio::fs` types.
-//! - `test-util`: Enables testing based infrastructure for the Tokio runtime.
-//! - `parking_lot`: As a potential optimization, use the [`parking_lot`] crate's
-//!   synchronization primitives internally. Also, this
-//!   dependency is necessary to construct some of our primitives
-//!   in a `const` context. `MSRV` may increase according to the
-//!   [`parking_lot`] release in use.
+//! - `full`：启用下面列出的所有 feature，但不包括 `test-util` 和 unstable feature。
+//! - `rt`：启用 `tokio::spawn`、current-thread 调度器，以及非调度器工具。
+//! - `rt-multi-thread`：启用更重的多线程 work-stealing 调度器。
+//! - `io-util`：启用基于 I/O 的 `Ext` trait。
+//! - `io-std`：启用 `Stdout`、`Stdin` 和 `Stderr` 类型。
+//! - `net`：启用 `tokio::net` 类型，例如 `TcpStream`、`UnixStream` 和 `UdpSocket`，
+//!   以及 Unix-like 系统上的 `AsyncFd` 和 FreeBSD 上的 `PollAio`。
+//! - `time`：启用 `tokio::time` 类型，并允许调度器启用内建定时器。
+//! - `process`：启用 `tokio::process` 类型。
+//! - `macros`：启用 `#[tokio::main]` 和 `#[tokio::test]` 宏。
+//! - `sync`：启用所有 `tokio::sync` 类型。
+//! - `signal`：启用所有 `tokio::signal` 类型。
+//! - `fs`：启用 `tokio::fs` 类型。
+//! - `test-util`：启用 Tokio runtime 基于测试的基础设施。
+//! - `parking_lot`：作为潜在优化，在内部使用 [`parking_lot`] crate 的同步原语。
+//!   此依赖也是在 `const` 上下文中构造某些原语所必需的。`MSRV` 可能会随使用的
+//!   [`parking_lot`] 版本提高。
 //!
-//! _Note: `AsyncRead` and `AsyncWrite` traits do not require any features and are
-//! always available._
+//! _注意：`AsyncRead` 和 `AsyncWrite` trait 不需要任何 feature，始终可用。_
 //!
 //! ## Unstable features
 //!
-//! Some feature flags are only available when specifying the `tokio_unstable` flag:
+//! 有些 feature flag 只有在指定 `tokio_unstable` 标志时才可用：
 //!
-//! - `tracing`: Enables tracing events.
-//! - `io-uring`: Enables `io-uring` (Linux only).
-//! - `taskdump`: Enables `taskdump` (Linux only).
+//! - `tracing`：启用 tracing event。
+//! - `io-uring`：启用 `io-uring`（仅 Linux）。
+//! - `taskdump`：启用 `taskdump`（仅 Linux）。
 //!
-//! Likewise, this flag enables access to unstable APIs.
+//! 同样，此标志也会启用对 unstable API 的访问。
 //!
-//! This flag enables **unstable** features. The public API of these features
-//! may break in 1.x releases. To enable these features, the `--cfg
-//! tokio_unstable` argument must be passed to `rustc` when compiling. This
-//! serves to explicitly opt-in to features which may break semver conventions,
-//! since Cargo [does not yet directly support such opt-ins][unstable features].
+//! 该标志会启用 **unstable** feature。这些 feature 的公开 API 可能在 1.x 版本中发生
+//! 破坏性变化。要启用这些 feature，编译时必须向 `rustc` 传递
+//! `--cfg tokio_unstable` 参数。由于 Cargo [尚未直接支持这类显式 opt-in][unstable features]，
+//! 该参数用于显式选择可能破坏 semver 约定的功能。
 //!
-//! You can specify it in your project's `.cargo/config.toml` file:
+//! 可以在项目的 `.cargo/config.toml` 文件中指定它：
 //!
 //! ```toml
 //! [build]
@@ -373,21 +326,20 @@
 //! ```
 //!
 //! <div class="warning">
-//! The <code>[build]</code> section does <strong>not</strong> go in a
-//! <code>Cargo.toml</code> file. Instead it must be placed in the Cargo config
-//! file <code>.cargo/config.toml</code>.
+//! <code>[build]</code> 小节<strong>不能</strong>放在 <code>Cargo.toml</code>
+//! 文件中，而必须放在 Cargo 配置文件 <code>.cargo/config.toml</code> 中。
 //! </div>
 //!
-//! Alternatively, you can specify it with an environment variable:
+//! 也可以通过环境变量指定它：
 //!
 //! ```sh
-//! ## Many *nix shells:
+//! ## 许多 *nix shell：
 //! export RUSTFLAGS="--cfg tokio_unstable"
 //! cargo build
 //! ```
 //!
 //! ```powershell
-//! ## Windows PowerShell:
+//! ## Windows PowerShell：
 //! $Env:RUSTFLAGS="--cfg tokio_unstable"
 //! cargo build
 //! ```
@@ -395,69 +347,57 @@
 //! [unstable features]: https://internals.rust-lang.org/t/feature-request-unstable-opt-in-non-transitive-crate-features/16193#why-not-a-crate-feature-2
 //! [feature flags]: https://doc.rust-lang.org/cargo/reference/manifest.html#the-features-section
 //!
-//! # Supported platforms
+//! # 支持的平台
 //!
-//! Tokio currently guarantees support for the following platforms:
+//! Tokio 当前保证支持以下平台：
 //!
-//!  * Linux
-//!  * Windows
-//!  * Android (API level 21)
-//!  * macOS
-//!  * iOS
-//!  * FreeBSD
+//!  * Linux 平台
+//!  * Windows 平台
+//!  * Android 平台（API level 21）
+//!  * macOS 平台
+//!  * iOS 平台
+//!  * FreeBSD 平台
 //!
-//! Tokio will continue to support these platforms in the future. However,
-//! future releases may change requirements such as the minimum required libc
-//! version on Linux, the API level on Android, or the supported FreeBSD
-//! release.
+//! Tokio 未来会继续支持这些平台。不过后续版本可能改变某些要求，例如 Linux 上所需的最低
+//! libc 版本、Android API level，或受支持的 FreeBSD 版本。
 //!
-//! Beyond the above platforms, Tokio is intended to work on all platforms
-//! supported by the mio crate. You can find a longer list [in mio's
-//! documentation][mio-supported]. However, these additional platforms may
-//! become unsupported in the future.
+//! 除上述平台外，Tokio 也期望能在 mio crate 支持的所有平台上工作。更完整的列表可在
+//! [mio 文档][mio-supported]中查看。不过这些额外平台未来可能不再受支持。
 //!
-//! Note that Wine is considered to be a different platform from Windows. See
-//! mio's documentation for more information on Wine support.
+//! 注意，Wine 被视为不同于 Windows 的平台。有关 Wine 支持的更多信息，请查看 mio 文档。
 //!
 //! [mio-supported]: https://crates.io/crates/mio#platforms
 //!
-//! ## `WASM` support
+//! ## `WASM` 支持
 //!
-//! Tokio has some limited support for the `WASM` platform. Without the
-//! `tokio_unstable` flag, the following features are supported:
+//! Tokio 对 `WASM` 平台有有限支持。未启用 `tokio_unstable` 标志时，支持以下 feature：
 //!
-//!  * `sync`
-//!  * `macros`
-//!  * `io-util`
-//!  * `rt`
-//!  * `time`
+//!  * `sync` 特性
+//!  * `macros` 特性
+//!  * `io-util` 特性
+//!  * `rt` 特性
+//!  * `time` 特性
 //!
-//! Enabling any other feature (including `full`) will cause a compilation
-//! failure.
+//! 启用任何其他 feature（包括 `full`）都会导致编译失败。
 //!
-//! The `time` module will only work on `WASM` platforms that have support for
-//! timers (e.g. wasm32-wasi). The timing functions will panic if used on a `WASM`
-//! platform that does not support timers.
+//! `time` 模块只在支持定时器的 `WASM` 平台上可用（例如 wasm32-wasi）。如果在不支持
+//! 定时器的 `WASM` 平台上使用定时函数，它们会 panic。
 //!
-//! Note also that if the runtime becomes indefinitely idle, it will panic
-//! immediately instead of blocking forever. On platforms that don't support
-//! time, this means that the runtime can never be idle in any way.
+//! 还要注意，如果 runtime 无限期空闲，它会立即 panic，而不是永远阻塞。
+//! 在不支持时间的平台上，这意味着 runtime 不能以任何方式进入空闲状态。
 //!
-//! ## Unstable `WASM` support
+//! ## Unstable `WASM` 支持
 //!
-//! Tokio also has unstable support for some additional `WASM` features. This
-//! requires the use of the `tokio_unstable` flag.
+//! Tokio 还对一些额外的 `WASM` 功能提供 unstable 支持。这需要使用 `tokio_unstable` 标志。
 //!
-//! Using this flag enables the use of `tokio::net` on the wasm32-wasi target.
-//! However, not all methods are available on the networking types as `WASI`
-//! currently does not support the creation of new sockets from within `WASM`.
-//! Because of this, sockets must currently be created via the `FromRawFd`
-//! trait.
+//! 使用该标志会在 wasm32-wasi 目标上启用 `tokio::net`。不过 networking 类型上的方法
+//! 并非全部可用，因为 `WASI` 当前不支持从 `WASM` 内部创建新 socket。因此目前必须通过
+//! `FromRawFd` trait 创建 socket。
 
-// Test that pointer width is compatible. This asserts that e.g. usize is at
-// least 32 bits, which a lot of components in Tokio currently assumes.
+// 测试 pointer width 是否兼容。这会断言例如 usize 至少为 32 bit，
+// 这是 Tokio 当前许多组件依赖的前置条件。
 //
-// TODO: improve once we have MSRV access to const eval to make more flexible.
+// TODO：等 MSRV 可使用 const eval 后改进，让它更灵活。
 #[cfg(not(any(target_pointer_width = "32", target_pointer_width = "64")))]
 compile_error! {
     "Tokio requires the platform pointer width to be at least 32 bits"
@@ -496,10 +436,10 @@ compile_error!(
 linux, on `aarch64`, `x86` and `x86_64`."
 );
 
-// Includes re-exports used by macros.
+// 包含宏使用的重新导出。
 //
-// This module is not intended to be part of the public API. In general, any
-// `doc(hidden)` code is not part of Tokio's public and stable API.
+// 该模块不应作为公开 API 的一部分。一般来说，任何 `doc(hidden)` 代码都不是
+// Tokio 公开且稳定的 API。
 #[macro_use]
 #[doc(hidden)]
 pub mod macros;
@@ -552,10 +492,8 @@ cfg_not_sync! {
     mod sync;
 }
 
-// Currently, task module does not expose any public API outside `rt`
-// feature, so we mark it in the docs. This happens only to docs to
-// avoid introducing breaking changes by restricting the visibility
-// of the task module.
+// 当前 task 模块在 `rt` feature 外不暴露任何公开 API，因此只在文档中标记它。
+// 这只影响文档，避免通过限制 task 模块可见性引入破坏性变更。
 #[cfg_attr(docsrs, doc(cfg(feature = "rt")))]
 pub mod task;
 cfg_rt! {
@@ -587,31 +525,26 @@ mod trace {
 
 mod util;
 
-/// Due to the `Stream` trait's inclusion in `std` landing later than Tokio's 1.0
-/// release, most of the Tokio stream utilities have been moved into the [`tokio-stream`]
-/// crate.
+/// 由于 `Stream` trait 纳入 `std` 的时间晚于 Tokio 1.0 发布，Tokio 的大多数 stream
+/// 工具已经移动到 [`tokio-stream`] crate。
 ///
-/// # Why was `Stream` not included in Tokio 1.0?
+/// # 为什么 Tokio 1.0 没有包含 `Stream`？
 ///
-/// Originally, we had planned to ship Tokio 1.0 with a stable `Stream` type
-/// but unfortunately the [RFC] had not been merged in time for `Stream` to
-/// reach `std` on a stable compiler in time for the 1.0 release of Tokio. For
-/// this reason, the team has decided to move all `Stream` based utilities to
-/// the [`tokio-stream`] crate. While this is not ideal, once `Stream` has made
-/// it into the standard library and the `MSRV` period has passed, we will implement
-/// stream for our different types.
+/// 最初我们计划在 Tokio 1.0 中提供稳定的 `Stream` 类型，但遗憾的是，[RFC] 未能及时合并，
+/// `Stream` 也没能在 Tokio 1.0 发布前进入稳定编译器的 `std`。因此，团队决定把所有基于
+/// `Stream` 的工具移动到 [`tokio-stream`] crate。虽然这并不理想，但一旦 `Stream` 进入标准库
+/// 且 `MSRV` 周期结束，我们会为不同类型实现 stream 支持。
 ///
-/// While this may seem unfortunate, not all is lost as you can get much of the
-/// `Stream` support with `async/await` and `while let` loops. It is also possible
-/// to create a `impl Stream` from `async fn` using the [`async-stream`] crate.
+/// 虽然这看起来不太理想，但仍可以通过 `async/await` 和 `while let` 循环获得许多
+/// `Stream` 支持。也可以使用 [`async-stream`] crate 从 `async fn` 创建 `impl Stream`。
 ///
 /// [`tokio-stream`]: https://docs.rs/tokio-stream
 /// [`async-stream`]: https://docs.rs/async-stream
 /// [RFC]: https://github.com/rust-lang/rfcs/pull/2996
 ///
-/// # Example
+/// # 示例
 ///
-/// Convert a [`sync::mpsc::Receiver`] to an `impl Stream`.
+/// 将 [`sync::mpsc::Receiver`] 转换为 `impl Stream`。
 ///
 /// ```rust,no_run
 /// use tokio::sync::mpsc;
@@ -626,8 +559,7 @@ mod util;
 /// ```
 pub mod stream {}
 
-// local re-exports of platform specific things, allowing for decent
-// documentation to be shimmed in on docs.rs
+// 本地重新导出平台专用内容，以便在 docs.rs 上补入合适的文档。
 
 #[cfg(all(docsrs, unix))]
 pub mod doc;
@@ -642,15 +574,11 @@ pub(crate) use self::doc::os;
 pub(crate) use std::os;
 
 cfg_macros! {
-    /// Implementation detail of the `select!` macro. This macro is **not**
-    /// intended to be used as part of the public API and is permitted to
-    /// change.
+    /// `select!` 宏的实现细节。该宏**不应**作为公开 API 使用，并且允许变化。
     #[doc(hidden)]
     pub use tokio_macros::select_priv_declare_output_enum;
 
-    /// Implementation detail of the `select!` macro. This macro is **not**
-    /// intended to be used as part of the public API and is permitted to
-    /// change.
+    /// `select!` 宏的实现细节。该宏**不应**作为公开 API 使用，并且允许变化。
     #[doc(hidden)]
     pub use tokio_macros::select_priv_clean_pattern;
 
@@ -674,7 +602,7 @@ cfg_macros! {
         }
     }
 
-    // Always fail if rt is not enabled.
+    // 如果未启用 rt，则始终失败。
     cfg_not_rt! {
         #[doc(inline)]
         pub use tokio_macros::main_fail as main;
@@ -689,6 +617,6 @@ cfg_macros! {
 #[cfg(test)]
 fn is_unpin<T: Unpin>() {}
 
-/// fuzz test (`fuzz_linked_list`)
+/// fuzz 测试（`fuzz_linked_list`）。
 #[cfg(fuzzing)]
 pub mod fuzz;

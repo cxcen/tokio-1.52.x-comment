@@ -118,9 +118,8 @@ fn concurrent_cancel() {
         let mut acquire1 = Some(semaphore.acquire(1));
         let mut acquire2 = Some(semaphore.acquire(1));
         poll_fn(|cx| {
-            // poll the acquire future once, and then immediately throw
-            // it away. this simulates a situation where a future is
-            // polled and then cancelled, such as by a timeout.
+            // poll acquire future 一次，然后立刻丢弃它。这模拟 future 被 poll 后又被取消的场景，
+            // 例如 timeout。
             if let Some(acquire) = acquire1.take() {
                 pin!(acquire);
                 let _ = acquire.poll(cx);

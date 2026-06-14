@@ -40,8 +40,8 @@ fn abort_all_during_completion() {
         Arc,
     };
 
-    // These booleans assert that at least one execution had the task complete first, and that at
-    // least one execution had the task be cancelled before it completed.
+    // 这些 boolean 用来断言：至少有一次执行中 task 先完成，且至少有一次执行中
+    // task 在完成前被取消。
     let complete_happened = Arc::new(AtomicBool::new(false));
     let cancel_happened = Arc::new(AtomicBool::new(false));
 

@@ -60,7 +60,7 @@ fn drop_should_not_leak_memory() {
         drop(queue);
 
         assert!(hdls.into_iter().all(|hdl| hdl.inner_strong_count() == 1));
-        // drop should not wake any entries
+        // drop 不应唤醒任何 entry。
         assert!(counts.into_iter().all(|count| count.get() == 0));
     });
 }

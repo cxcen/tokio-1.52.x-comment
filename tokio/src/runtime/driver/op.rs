@@ -15,8 +15,7 @@ use std::os::fd::OwnedFd;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
-// This field isn't accessed directly, but it holds cancellation data,
-// so `#[allow(dead_code)]` is needed.
+// 该字段不会被直接访问，但它持有取消所需的数据，因此需要 `#[allow(dead_code)]`。
 #[allow(dead_code)]
 #[derive(Debug)]
 pub(crate) enum CancelData {
@@ -28,21 +27,19 @@ pub(crate) enum CancelData {
 
 #[derive(Debug)]
 pub(crate) enum Lifecycle {
-    /// The operation has been submitted to uring and is currently in-flight
+    /// 操作已经提交到 uring，当前正在进行中。
     Submitted,
 
-    /// The submitter is waiting for the completion of the operation
+    /// 提交者正在等待操作完成。
     Waiting(Waker),
 
-    /// The submitter no longer has interest in the operation result. The state
-    /// must be passed to the driver and held until the operation completes.
+    /// 提交者不再关心操作结果。该状态必须传给 driver，并一直持有到操作完成。
     Cancelled(
-        // This field isn't accessed directly, but it holds cancellation data,
-        // so `#[allow(dead_code)]` is needed.
+        // 该字段不会被直接访问，但它持有取消所需的数据，因此需要 `#[allow(dead_code)]`。
         #[allow(dead_code)] CancelData,
     ),
 
-    /// The operation has completed with a single cqe result
+    /// 操作已经完成，并产生一个 cqe result。
     Completed(io_uring::cqueue::Entry),
 }
 
@@ -53,19 +50,19 @@ pub(crate) enum State {
 }
 
 pub(crate) struct Op<T: Cancellable> {
-    // Handle to the runtime
+    // runtime 的 handle。
     handle: Handle,
-    // State of this Op
+    // 此 Op 的状态。
     state: State,
-    // Per operation data.
+    // 每个操作自己的数据。
     data: Option<T>,
 }
 
 impl<T: Cancellable> Op<T> {
     /// # Safety
     ///
-    /// Callers must ensure that parameters of the entry (such as buffer) are valid and will
-    /// be valid for the entire duration of the operation, otherwise it may cause memory problems.
+    /// 调用者必须确保 entry 的参数（如 buffer）有效，并且在整个操作期间都保持有效，
+    /// 否则可能导致内存问题。
     pub(crate) unsafe fn new(entry: Entry, data: T) -> Self {
         let handle = Handle::current();
         Self {
@@ -82,22 +79,22 @@ impl<T: Cancellable> Op<T> {
 impl<T: Cancellable> Drop for Op<T> {
     fn drop(&mut self) {
         match self.state {
-            // We've already dropped this Op.
+            // 已经 drop 过这个 Op。
             State::Complete => (),
-            // We will cancel this Op.
+            // 将要取消这个 Op。
             State::Polled(index) => {
                 let data = self.take_data();
                 let handle = &mut self.handle;
                 handle.inner.driver().io().cancel_op(index, data);
             }
-            // This Op has not been polled yet.
-            // We don't need to do anything here.
+            // 这个 Op 尚未被 poll。
+            // 这里不需要做任何事。
             State::Initialize(_) => (),
         }
     }
 }
 
-/// A single CQE result
+/// 单个 CQE result。
 pub(crate) struct CqeResult {
     pub(crate) result: io::Result<u32>,
 }
@@ -114,19 +111,18 @@ impl From<cqueue::Entry> for CqeResult {
     }
 }
 
-/// A trait that converts a CQE result into a usable value for each operation.
+/// 将 CQE result 转换为各操作可用值的 trait。
 pub(crate) trait Completable {
     type Output;
     fn complete(self, cqe: CqeResult) -> Self::Output;
 
-    // This is used when you want to terminate an operation with an error.
+    // 用于以错误终止一个操作。
     //
-    // The `Op` type that implements this trait can return the passed error
-    // upstream by embedding it in the `Output`.
+    // 实现该 trait 的 `Op` 类型可以把传入错误嵌入 `Output`，并向上传回。
     fn complete_with_error(self, error: Error) -> Self::Output;
 }
 
-/// Extracts the `CancelData` needed to safely cancel an in-flight io_uring operation.
+/// 提取安全取消进行中的 io_uring 操作所需的 `CancelData`。
 pub(crate) trait Cancellable {
     fn cancel(self) -> CancelData;
 }
@@ -146,7 +142,7 @@ impl<T: Cancellable + Completable + Send> Future for Op<T> {
                 let entry = entry_opt.take().expect("Entry must be present");
                 let waker = cx.waker().clone();
 
-                // SAFETY: entry is valid for the entire duration of the operation
+                // SAFETY: entry 在整个操作期间都有效。
                 match unsafe { driver.register_op(entry, waker) } {
                     Ok(idx) => this.state = State::Polled(idx),
                     Err(err) => {
@@ -168,7 +164,7 @@ impl<T: Cancellable + Completable + Send> Future for Op<T> {
                 let lifecycle = ctx.ops.get_mut(*idx).expect("Lifecycle must be present");
 
                 match mem::replace(lifecycle, Lifecycle::Submitted) {
-                    // Only replace the stored waker if it wouldn't wake the new one
+                    // 只有当已存储 waker 不会唤醒新 waker 时，才替换它。
                     Lifecycle::Waiting(prev) if !prev.will_wake(cx.waker()) => {
                         let waker = cx.waker().clone();
                         *lifecycle = Lifecycle::Waiting(waker);
@@ -181,7 +177,7 @@ impl<T: Cancellable + Completable + Send> Future for Op<T> {
                     }
 
                     Lifecycle::Completed(cqe) => {
-                        // Clean up and complete the future
+                        // 清理并完成 future。
                         ctx.remove_op(*idx);
 
                         this.state = State::Complete;

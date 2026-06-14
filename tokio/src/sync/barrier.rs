@@ -3,7 +3,7 @@ use crate::sync::watch;
 #[cfg(all(tokio_unstable, feature = "tracing"))]
 use crate::util::trace;
 
-/// A barrier enables multiple tasks to synchronize the beginning of some computation.
+/// barrier 允许多个 task 同步某项计算的开始。
 ///
 /// ```
 /// # #[tokio::main(flavor = "current_thread")]
@@ -15,8 +15,8 @@ use crate::util::trace;
 /// let barrier = Arc::new(Barrier::new(10));
 /// for _ in 0..10 {
 ///     let c = barrier.clone();
-///     // The same messages will be printed together.
-///     // You will NOT see any interleaving.
+///     // 相同消息会一起打印。
+///     // 不会看到任何交错输出。
 ///     handles.push(tokio::spawn(async move {
 ///         println!("before wait");
 ///         let wait_result = c.wait().await;
@@ -25,7 +25,7 @@ use crate::util::trace;
 ///     }));
 /// }
 ///
-/// // Will not resolve until all "after wait" messages have been printed
+/// // 直到所有 "after wait" 消息都打印后才会 resolve。
 /// let mut num_leaders = 0;
 /// for handle in handles {
 ///     let wait_result = handle.await.unwrap();
@@ -34,7 +34,7 @@ use crate::util::trace;
 ///     }
 /// }
 ///
-/// // Exactly one barrier will resolve as the "leader"
+/// // 恰好有一个 barrier 会作为 "leader" resolve。
 /// assert_eq!(num_leaders, 1);
 /// # }
 /// ```
@@ -65,10 +65,10 @@ struct BarrierState {
 }
 
 impl Barrier {
-    /// Creates a new barrier that can block a given number of tasks.
+    /// 创建一个可以阻塞给定数量 task 的新 barrier。
     ///
-    /// A barrier will block `n`-1 tasks which call [`Barrier::wait`] and then wake up all
-    /// tasks at once when the `n`th task calls `wait`.
+    /// barrier 会阻塞调用 [`Barrier::wait`] 的 `n - 1` 个 task；当第 `n` 个 task
+    /// 调用 `wait` 时，会一次性唤醒所有 task。
     #[track_caller]
     pub fn new(mut n: usize) -> Barrier {
         let (waker, wait) = crate::sync::watch::channel(0);
@@ -121,18 +121,17 @@ impl Barrier {
         }
     }
 
-    /// Does not resolve until all tasks have rendezvoused here.
+    /// 直到所有 task 都在这里 rendezvous 后才会 resolve。
     ///
-    /// Barriers are re-usable after all tasks have rendezvoused once, and can
-    /// be used continuously.
+    /// 所有 task rendezvous 一次后，barrier 可以重复使用，并可持续使用。
     ///
-    /// A single (arbitrary) future will receive a [`BarrierWaitResult`] that returns `true` from
-    /// [`BarrierWaitResult::is_leader`] when returning from this function, and all other tasks
-    /// will receive a result that will return `false` from `is_leader`.
+    /// 某一个任意 future 从该函数返回时，会收到一个从 [`BarrierWaitResult::is_leader`]
+    /// 返回 `true` 的 [`BarrierWaitResult`]；其他所有 task 会收到一个从 `is_leader`
+    /// 返回 `false` 的结果。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is not cancel safe.
+    /// 此方法不是 cancel safe。
     pub async fn wait(&self) -> BarrierWaitResult {
         #[cfg(all(tokio_unstable, feature = "tracing"))]
         return trace::async_op(
@@ -175,7 +174,6 @@ impl Barrier {
                     target: "runtime::resource::async_op::state_update",
                     is_leader = true,
                 );
-                // we are the leader for this generation
                 // 本任务是这一代的最后到达者，也是 leader：
                 //
                 // - 先发送当前 generation，唤醒其他等待者。
@@ -209,15 +207,14 @@ impl Barrier {
     }
 }
 
-/// A `BarrierWaitResult` is returned by `wait` when all tasks in the `Barrier` have rendezvoused.
+/// 当 `Barrier` 中的所有 task 已经 rendezvous 时，`wait` 会返回 `BarrierWaitResult`。
 #[derive(Debug, Clone)]
 pub struct BarrierWaitResult(bool);
 
 impl BarrierWaitResult {
-    /// Returns `true` if this task from wait is the "leader task".
+    /// 如果此 task 是本次 wait 的 "leader task"，则返回 `true`。
     ///
-    /// Only one task will have `true` returned from their result, all other tasks will have
-    /// `false` returned.
+    /// 只有一个 task 会从其结果中得到 `true`，其他所有 task 都会得到 `false`。
     pub fn is_leader(&self) -> bool {
         self.0
     }

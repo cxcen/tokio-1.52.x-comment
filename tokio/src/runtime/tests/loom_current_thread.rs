@@ -36,20 +36,16 @@ fn assert_at_most_num_polls(rt: Arc<Runtime>, at_most_polls: usize) {
 #[test]
 fn block_on_num_polls() {
     loom::model(|| {
-        // we expect at most 4 number of polls because there are three points at
-        // which we poll the future and an opportunity for a false-positive.. At
-        // any of these points it can be ready:
+        // 预期最多 poll 4 次，因为有三个会 poll future 的点，以及一次误报机会。
+        // 在这些点中任意一个点，它都可能已经 ready：
         //
-        // - when we fail to steal the parker and we block on a notification
-        //   that it is available.
+        // - 窃取 parker 失败，并阻塞等待 parker 可用通知时。
         //
-        // - when we steal the parker and we schedule the future
+        // - 成功窃取 parker 并调度 future 时。
         //
-        // - when the future is woken up and we have ran the max number of tasks
-        //   for the current tick or there are no more tasks to run.
+        // - future 被唤醒，并且当前 tick 已运行最大数量的 task，或没有更多 task 可运行时。
         //
-        // - a thread is notified that the parker is available but a third
-        //   thread acquires it before the notified thread can.
+        // - 某个线程收到 parker 可用通知，但第三个线程在被通知线程之前取得了 parker。
         //
         let at_most = 4;
 
@@ -70,7 +66,7 @@ fn block_on_num_polls() {
 #[test]
 fn assert_no_unnecessary_polls() {
     loom::model(|| {
-        // // After we poll outer future, woken should reset to false
+        // // poll 外层 future 后，woken 应该重置为 false。
         let rt = Builder::new_current_thread().build().unwrap();
         let (tx, rx) = oneshot::channel();
         let pending_cnt = Arc::new(AtomicUsize::new(0));
@@ -84,15 +80,15 @@ fn assert_no_unnecessary_polls() {
 
         let pending_cnt_clone = pending_cnt.clone();
         rt.block_on(async move {
-            // use task::yield_now() to ensure woken set to true
-            // ResetFuture will be polled at most once
-            // Here comes two cases
-            // 1. recv no message from channel, ResetFuture will be polled
-            //    but get Pending and we record ResetFuture.pending_cnt ++.
-            //    Then when message arrive, ResetFuture returns Ready. So we
-            //    expect ResetFuture.pending_cnt = 1
-            // 2. recv message from channel, ResetFuture returns Ready immediately.
-            //    We expect ResetFuture.pending_cnt = 0
+            // 使用 task::yield_now() 确保 woken 设为 true。
+            // ResetFuture 最多只会被 poll 一次。
+            // 这里有两种情况：
+            // 1. 没有从 channel 收到消息，ResetFuture 会被 poll，
+            //    但得到 Pending，并记录 ResetFuture.pending_cnt += 1。
+            //    随后消息到达时，ResetFuture 返回 Ready。因此预期
+            //    ResetFuture.pending_cnt = 1。
+            // 2. 从 channel 收到消息，ResetFuture 立即返回 Ready。
+            //    预期 ResetFuture.pending_cnt = 0。
             task::yield_now().await;
             ResetFuture {
                 rx,
@@ -126,18 +122,16 @@ fn drop_jh_during_schedule() {
         let rt = Builder::new_current_thread().build().unwrap();
 
         let mut jh = rt.spawn(async {});
-        // Using AbortHandle to increment task refcount. This ensures that the waker is not
-        // destroyed due to the refcount hitting zero.
+        // 使用 AbortHandle 增加 task refcount，确保 waker 不会因为 refcount 变为 0 而被销毁。
         let task_refcnt = jh.abort_handle();
 
         let waker_refcnt = AtomicUsize::new(1);
         {
-            // Set up the join waker.
+            // 设置 join waker。
             use std::future::Future;
             use std::pin::Pin;
 
-            // SAFETY: Before `waker_refcnt` goes out of scope, this test asserts that the refcnt
-            // has dropped to zero.
+            // SAFETY: 在 `waker_refcnt` 离开作用域前，该测试会断言 refcnt 已降为 0。
             let join_waker = unsafe {
                 Waker::from_raw(RawWaker::new(
                     (&waker_refcnt) as *const AtomicUsize as *const (),

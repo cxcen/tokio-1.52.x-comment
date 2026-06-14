@@ -92,9 +92,8 @@ pub(crate) struct TaskHooks {
 /// `TaskMeta` 只在 hook 调用期间有效。它暴露 task id 和 spawn 位置，
 /// 不允许 hook 持有 task 本体或影响调度器所有权。
 ///
-/// **Note**: This is an [unstable API][unstable]. The public API of this type
-/// may break in 1.x releases. See [the documentation on unstable
-/// features][unstable] for details.
+/// **注意**：这是一个 [unstable API][unstable]。此类型的公开 API 可能在 1.x 版本中破坏兼容。
+/// 详情见 [unstable features 文档][unstable]。
 ///
 /// [unstable]: crate#unstable-features
 #[allow(missing_debug_implementations)]

@@ -8,31 +8,25 @@ use super::{AcquireError, TryAcquireError};
 use crate::util::trace;
 use std::sync::Arc;
 
-/// Counting semaphore performing asynchronous permit acquisition.
+/// 执行异步 permit 获取的计数信号量。
 ///
-/// A semaphore maintains a set of permits. Permits are used to synchronize
-/// access to a shared resource. A semaphore differs from a mutex in that it
-/// can allow more than one concurrent caller to access the shared resource at a
-/// time.
+/// semaphore 维护一组 permit。permit 用于同步对共享资源的访问。semaphore 与 mutex 的区别在于：
+/// 它可以允许多个并发调用方同时访问共享资源。
 ///
-/// When `acquire` is called and the semaphore has remaining permits, the
-/// function immediately returns a permit. However, if no remaining permits are
-/// available, `acquire` (asynchronously) waits until an outstanding permit is
-/// dropped. At this point, the freed permit is assigned to the caller.
+/// 调用 `acquire` 且 semaphore 仍有剩余 permit 时，该函数会立即返回一个 permit。
+/// 如果没有剩余 permit 可用，`acquire` 会异步等待，直到某个已发放 permit 被 drop。
+/// 此时释放出的 permit 会分配给调用方。
 ///
-/// This `Semaphore` is fair, which means that permits are given out in the order
-/// they were requested. This fairness is also applied when `acquire_many` gets
-/// involved, so if a call to `acquire_many` at the front of the queue requests
-/// more permits than currently available, this can prevent a call to `acquire`
-/// from completing, even if the semaphore has enough permits complete the call
-/// to `acquire`.
+/// 这个 `Semaphore` 是公平的，也就是说 permit 会按请求顺序发放。涉及 `acquire_many` 时同样适用
+/// 这个公平性：如果队首的 `acquire_many` 调用请求的 permit 数超过当前可用 permit 数，
+/// 它可能会阻止某个 `acquire` 调用完成，即使 semaphore 当前有足够 permit 完成该
+/// `acquire` 调用。
 ///
-/// To use the `Semaphore` in a poll function, you can use the [`PollSemaphore`]
-/// utility.
+/// 如果要在 poll 函数中使用 `Semaphore`，可以使用 [`PollSemaphore`] 工具。
 ///
-/// # Examples
+/// # 示例
 ///
-/// Basic usage:
+/// 基本用法：
 ///
 /// ```
 /// use tokio::sync::{Semaphore, TryAcquireError};
@@ -51,19 +45,14 @@ use std::sync::Arc;
 /// # }
 /// ```
 ///
-/// ## Limit the number of simultaneously opened files in your program
+/// ## 限制程序中同时打开的文件数量
 ///
-/// Most operating systems have limits on the number of open file
-/// handles. Even in systems without explicit limits, resource constraints
-/// implicitly set an upper bound on the number of open files. If your
-/// program attempts to open a large number of files and exceeds this
-/// limit, it will result in an error.
+/// 大多数操作系统都会限制打开文件句柄的数量。即使某些系统没有显式限制，资源约束也会隐式设置
+/// 打开文件数量的上限。如果程序尝试打开大量文件并超过该限制，就会产生错误。
 ///
-/// This example uses a Semaphore with 100 permits. By acquiring a permit from
-/// the Semaphore before accessing a file, you ensure that your program opens
-/// no more than 100 files at a time. When trying to open the 101st
-/// file, the program will wait until a permit becomes available before
-/// proceeding to open another file.
+/// 该示例使用一个有 100 个 permit 的 Semaphore。访问文件前先从 Semaphore 获取 permit，
+/// 就能确保程序同一时刻打开的文件不超过 100 个。尝试打开第 101 个文件时，程序会等待，
+/// 直到有 permit 可用后才继续打开另一个文件。
 /// ```
 /// # #[cfg(not(target_family = "wasm"))]
 /// # {
@@ -78,23 +67,20 @@ use std::sync::Arc;
 ///     let _permit = PERMITS.acquire().await.unwrap();
 ///     let mut buffer = File::create("example.txt").await?;
 ///     buffer.write_all(message).await?;
-///     Ok(()) // Permit goes out of scope here, and is available again for acquisition
+///     Ok(()) // Permit 在这里离开作用域，之后又可被获取。
 /// }
 /// # }
 /// ```
 ///
-/// ## Limit the number of outgoing requests being sent at the same time
+/// ## 限制同时发出的出站请求数量
 ///
-/// In some scenarios, it might be required to limit the number of outgoing
-/// requests being sent in parallel. This could be due to limits of a consumed
-/// API or the network resources of the system the application is running on.
+/// 某些场景可能需要限制并行发送的出站请求数量。这可能是因为被调用 API 有限制，
+/// 或者应用所在系统的网络资源有限。
 ///
-/// This example uses an `Arc<Semaphore>` with 10 permits. Each task spawned is
-/// given a reference to the semaphore by cloning the `Arc<Semaphore>`. Before
-/// a task sends a request, it must acquire a permit from the semaphore by
-/// calling [`Semaphore::acquire`]. This ensures that at most 10 requests are
-/// sent in parallel at any given time. After a task has sent a request, it
-/// drops the permit to allow other tasks to send requests.
+/// 该示例使用一个带 10 个 permit 的 `Arc<Semaphore>`。每个生成的任务都会通过 clone
+/// `Arc<Semaphore>` 得到 semaphore 引用。任务发送请求前，必须调用 [`Semaphore::acquire`]
+/// 从 semaphore 获取 permit。这确保任意时刻最多并行发送 10 个请求。任务发送请求后，
+/// 会 drop permit，使其他任务可以发送请求。
 ///
 /// ```
 /// use std::sync::Arc;
@@ -102,53 +88,50 @@ use std::sync::Arc;
 ///
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() {
-/// // Define maximum number of parallel requests.
+/// // 定义最大并行请求数。
 /// let semaphore = Arc::new(Semaphore::new(5));
-/// // Spawn many tasks that will send requests.
+/// // 生成许多会发送请求的任务。
 /// let mut jhs = Vec::new();
 /// for task_id in 0..50 {
 ///     let semaphore = semaphore.clone();
 ///     let jh = tokio::spawn(async move {
-///         // Acquire permit before sending request.
+///         // 发送请求前获取 permit。
 ///         let _permit = semaphore.acquire().await.unwrap();
-///         // Send the request.
+///         // 发送请求。
 ///         let response = send_request(task_id).await;
-///         // Drop the permit after the request has been sent.
+///         // 请求发送后 drop permit。
 ///         drop(_permit);
-///         // Handle response.
+///         // 处理响应。
 ///         // ...
 ///
 ///         response
 ///     });
 ///     jhs.push(jh);
 /// }
-/// // Collect responses from tasks.
+/// // 收集任务响应。
 /// let mut responses = Vec::new();
 /// for jh in jhs {
 ///     let response = jh.await.unwrap();
 ///     responses.push(response);
 /// }
-/// // Process responses.
+/// // 处理响应。
 /// // ...
 /// # }
 /// # async fn send_request(task_id: usize) {
-/// #     // Send request.
+/// #     // 发送请求。
 /// # }
 /// ```
 ///
-/// ## Limit the number of incoming requests being handled at the same time
+/// ## 限制同时处理的入站请求数量
 ///
-/// Similar to limiting the number of simultaneously opened files, network handles
-/// are a limited resource. Allowing an unbounded amount of requests to be processed
-/// could result in a denial-of-service, among many other issues.
+/// 与限制同时打开的文件数量类似，网络句柄也是有限资源。允许处理无界数量的请求可能导致
+/// denial-of-service 等问题。
 ///
-/// This example uses an `Arc<Semaphore>` instead of a global variable.
-/// To limit the number of requests that can be processed at the time,
-/// we acquire a permit for each task before spawning it. Once acquired,
-/// a new task is spawned; and once finished, the permit is dropped inside
-/// of the task to allow others to spawn. Permits must be acquired via
-/// [`Semaphore::acquire_owned`] to be movable across the task boundary.
-/// (Since our semaphore is not a global variable — if it was, then `acquire` would be enough.)
+/// 该示例使用 `Arc<Semaphore>`，而不是全局变量。为了限制同一时刻可处理的请求数量，
+/// 会在生成每个任务前先获取 permit。获取后生成新任务；任务完成后在任务内部 drop permit，
+/// 允许继续生成其他任务。permit 必须通过 [`Semaphore::acquire_owned`] 获取，
+/// 这样才能跨任务边界移动。（因为这里的 semaphore 不是全局变量；如果是全局变量，
+/// 使用 `acquire` 就足够了。）
 ///
 /// ```no_run
 /// # #[cfg(not(target_family = "wasm"))]
@@ -163,46 +146,40 @@ use std::sync::Arc;
 ///     let listener = TcpListener::bind("127.0.0.1:8080").await?;
 ///
 ///     loop {
-///         // Acquire permit before accepting the next socket.
+///         // 接受下一个 socket 前先获取 permit。
 ///         //
-///         // We use `acquire_owned` so that we can move `permit` into
-///         // other tasks.
+///         // 这里使用 `acquire_owned`，这样可以把 `permit` 移入其他任务。
 ///         let permit = semaphore.clone().acquire_owned().await.unwrap();
 ///         let (mut socket, _) = listener.accept().await?;
 ///
 ///         tokio::spawn(async move {
-///             // Do work using the socket.
+///             // 使用 socket 执行工作。
 ///             handle_connection(&mut socket).await;
-///             // Drop socket while the permit is still live.
+///             // 在 permit 仍存活时 drop socket。
 ///             drop(socket);
-///             // Drop the permit, so more tasks can be created.
+///             // Drop permit，从而可以创建更多任务。
 ///             drop(permit);
 ///         });
 ///     }
 /// }
 /// # async fn handle_connection(_socket: &mut tokio::net::TcpStream) {
-/// #   // Do work
+/// #   // 执行工作。
 /// # }
 /// # }
 /// ```
 ///
-/// ## Prevent tests from running in parallel
+/// ## 防止测试并行运行
 ///
-/// By default, Rust runs tests in the same file in parallel. However, in some
-/// cases, running two tests in parallel may lead to problems. For example, this
-/// can happen when tests use the same database.
+/// 默认情况下，Rust 会并行运行同一文件中的测试。不过在某些情况下，并行运行两个测试可能产生问题。
+/// 例如，当测试使用同一个数据库时就可能发生这种情况。
 ///
-/// Consider the following scenario:
-/// 1. `test_insert`: Inserts a key-value pair into the database, then retrieves
-///    the value using the same key to verify the insertion.
-/// 2. `test_update`: Inserts a key, then updates the key to a new value and
-///    verifies that the value has been accurately updated.
-/// 3. `test_others`: A third test that doesn't modify the database state. It
-///    can run in parallel with the other tests.
+/// 考虑以下场景：
+/// 1. `test_insert`：向数据库插入一对 key-value，然后用同一个 key 取回值以验证插入。
+/// 2. `test_update`：插入一个 key，然后把该 key 更新为新值，并验证值已准确更新。
+/// 3. `test_others`：第三个不修改数据库状态的测试。它可以与其他测试并行运行。
 ///
-/// In this example, `test_insert` and `test_update` need to run in sequence to
-/// work, but it doesn't matter which test runs first. We can leverage a
-/// semaphore with a single permit to address this challenge.
+/// 在该示例中，`test_insert` 和 `test_update` 必须顺序运行才能正常工作，但哪个测试先运行并不重要。
+/// 可以利用一个只有单个 permit 的 semaphore 解决这个问题。
 ///
 /// ```
 /// # use tokio::sync::Mutex;
@@ -233,66 +210,65 @@ use std::sync::Arc;
 /// # }
 /// use tokio::sync::Semaphore;
 ///
-/// // Initialize a static semaphore with only one permit, which is used to
-/// // prevent test_insert and test_update from running in parallel.
+/// // 初始化一个只有一个 permit 的静态 semaphore，用于防止 test_insert 和
+/// // test_update 并行运行。
 /// static PERMIT: Semaphore = Semaphore::const_new(1);
 ///
-/// // Initialize the database that will be used by the subsequent tests.
+/// // 初始化后续测试使用的数据库。
 /// static DB: Database = Database::setup();
 ///
 /// #[tokio::test]
 /// # async fn fake_test_insert() {}
 /// async fn test_insert() {
-///     // Acquire permit before proceeding. Since the semaphore has only one permit,
-///     // the test will wait if the permit is already acquired by other tests.
+///     // 继续前先获取 permit。由于该 semaphore 只有一个 permit，如果 permit 已被其他测试获取，
+///     // 当前测试会等待。
 ///     let permit = PERMIT.acquire().await.unwrap();
 ///
-///     // Do the actual test stuff with database
+///     // 使用数据库执行实际测试逻辑。
 ///
-///     // Insert a key-value pair to database
+///     // 向数据库插入 key-value 对。
 ///     let (key, value) = ("name", 0);
 ///     DB.insert(key, value).await;
 ///
-///     // Verify that the value has been inserted correctly.
+///     // 验证值已正确插入。
 ///     assert_eq!(DB.get(key).await, value);
 ///
-///     // Undo the insertion, so the database is empty at the end of the test.
+///     // 撤销插入，使数据库在测试结束时为空。
 ///     DB.delete(key).await;
 ///
-///     // Drop permit. This allows the other test to start running.
+///     // Drop permit，允许另一个测试开始运行。
 ///     drop(permit);
 /// }
 ///
 /// #[tokio::test]
 /// # async fn fake_test_update() {}
 /// async fn test_update() {
-///     // Acquire permit before proceeding. Since the semaphore has only one permit,
-///     // the test will wait if the permit is already acquired by other tests.
+///     // 继续前先获取 permit。由于该 semaphore 只有一个 permit，如果 permit 已被其他测试获取，
+///     // 当前测试会等待。
 ///     let permit = PERMIT.acquire().await.unwrap();
 ///
-///     // Do the same insert.
+///     // 执行相同的插入。
 ///     let (key, value) = ("name", 0);
 ///     DB.insert(key, value).await;
 ///
-///     // Update the existing value with a new one.
+///     // 用新值更新现有值。
 ///     let new_value = 1;
 ///     DB.update(key, new_value).await;
 ///
-///     // Verify that the value has been updated correctly.
+///     // 验证值已正确更新。
 ///     assert_eq!(DB.get(key).await, new_value);
 ///
-///     // Undo any modificattion.
+///     // 撤销所有修改。
 ///     DB.delete(key).await;
 ///
-///     // Drop permit. This allows the other test to start running.
+///     // Drop permit，允许另一个测试开始运行。
 ///     drop(permit);
 /// }
 ///
 /// #[tokio::test]
 /// # async fn fake_test_others() {}
 /// async fn test_others() {
-///     // This test can run in parallel with test_insert and test_update,
-///     // so it does not use PERMIT.
+///     // 该测试可以与 test_insert 和 test_update 并行运行，因此不使用 PERMIT。
 /// }
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() {
@@ -302,28 +278,23 @@ use std::sync::Arc;
 /// # }
 /// ```
 ///
-/// ## Rate limiting using a token bucket
+/// ## 使用 token bucket 进行速率限制
 ///
-/// This example showcases the [`add_permits`] and [`SemaphorePermit::forget`] methods.
+/// 该示例展示 [`add_permits`] 和 [`SemaphorePermit::forget`] 方法。
 ///
-/// Many applications and systems have constraints on the rate at which certain
-/// operations should occur. Exceeding this rate can result in suboptimal
-/// performance or even errors.
+/// 许多应用和系统会约束某些操作发生的速率。超过该速率可能导致性能不佳，甚至发生错误。
 ///
-/// This example implements rate limiting using a [token bucket]. A token bucket is a form of rate
-/// limiting that doesn't kick in immediately, to allow for short bursts of incoming requests that
-/// arrive at the same time.
+/// 该示例使用 [token bucket] 实现速率限制。token bucket 是一种不会立即生效的速率限制形式，
+/// 以允许同一时刻到达的短暂请求突发。
 ///
-/// With a token bucket, each incoming request consumes a token, and the tokens are refilled at a
-/// certain rate that defines the rate limit. When a burst of requests arrives, tokens are
-/// immediately given out until the bucket is empty. Once the bucket is empty, requests will have to
-/// wait for new tokens to be added.
+/// 使用 token bucket 时，每个入站请求会消费一个 token，token 会按定义速率限制的固定速率补充。
+/// 当请求突发到达时，会立即发放 token，直到 bucket 为空。一旦 bucket 为空，请求必须等待新 token
+/// 被加入。
 ///
-/// Unlike the example that limits how many requests can be handled at the same time, we do not add
-/// tokens back when we finish handling a request. Instead, tokens are added only by a timer task.
+/// 不同于限制同时可处理请求数量的示例，这里不会在请求处理完成后把 token 加回去；
+/// token 只会由定时器任务添加。
 ///
-/// Note that this implementation is suboptimal when the duration is small, because it consumes a
-/// lot of cpu constantly looping and sleeping.
+/// 注意，当 duration 很小时，该实现并不理想，因为它会持续循环和休眠，消耗大量 CPU。
 ///
 /// [token bucket]: https://en.wikipedia.org/wiki/Token_bucket
 /// [`add_permits`]: crate::sync::Semaphore::add_permits
@@ -342,7 +313,7 @@ use std::sync::Arc;
 ///     fn new(duration: Duration, capacity: usize) -> Self {
 ///         let sem = Arc::new(Semaphore::new(capacity));
 ///
-///         // refills the tokens at the end of each interval
+///         // 在每个 interval 结束时补充 token。
 ///         let jh = tokio::spawn({
 ///             let sem = sem.clone();
 ///             let mut interval = interval(duration);
@@ -363,19 +334,16 @@ use std::sync::Arc;
 ///     }
 ///
 ///     async fn acquire(&self) {
-///         // This can return an error if the semaphore is closed, but we
-///         // never close it, so this error can never happen.
+///         // 如果 semaphore 已关闭，这里可能返回错误。但我们从不关闭它，因此该错误不会发生。
 ///         let permit = self.sem.acquire().await.unwrap();
-///         // To avoid releasing the permit back to the semaphore, we use
-///         // the `SemaphorePermit::forget` method.
+///         // 为避免把 permit 释放回 semaphore，使用 `SemaphorePermit::forget` 方法。
 ///         permit.forget();
 ///     }
 /// }
 ///
 /// impl Drop for TokenBucket {
 ///     fn drop(&mut self) {
-///         // Kill the background task so it stops taking up resources when we
-///         // don't need it anymore.
+///         // 终止后台任务，避免不再需要时继续占用资源。
 ///         self.jh.abort();
 ///     }
 /// }
@@ -391,7 +359,7 @@ use std::sync::Arc;
 /// for _ in 0..5 {
 ///     bucket.acquire().await;
 ///
-///     // do the operation
+///     // 执行操作。
 /// }
 /// # }
 /// ```
@@ -400,7 +368,7 @@ use std::sync::Arc;
 /// [`Semaphore::acquire_owned`]: crate::sync::Semaphore::acquire_owned
 #[derive(Debug)]
 pub struct Semaphore {
-    /// The low level semaphore.
+    /// 底层 semaphore。
     ///
     /// 内部负责 permit 原子记账、FIFO waiter 队列、公平发放和取消回灌。
     ll_sem: ll::Semaphore,
@@ -408,9 +376,9 @@ pub struct Semaphore {
     resource_span: tracing::Span,
 }
 
-/// A permit from the semaphore.
+/// 从 semaphore 获取的 permit。
 ///
-/// This type is created by the [`acquire`] method.
+/// 该类型由 [`acquire`] 方法创建。
 ///
 /// [`acquire`]: crate::sync::Semaphore::acquire()
 #[must_use]
@@ -425,9 +393,9 @@ pub struct SemaphorePermit<'a> {
     permits: u32,
 }
 
-/// An owned permit from the semaphore.
+/// 从 semaphore 获取的 owned permit。
 ///
-/// This type is created by the [`acquire_owned`] method.
+/// 该类型由 [`acquire_owned`] 方法创建。
 ///
 /// [`acquire_owned`]: crate::sync::Semaphore::acquire_owned()
 #[must_use]
@@ -444,7 +412,7 @@ pub struct OwnedSemaphorePermit {
 #[cfg(not(loom))]
 fn bounds() {
     fn check_unpin<T: Unpin>() {}
-    // This has to take a value, since the async fn's return type is unnameable.
+    // 这里必须接受一个值，因为 async fn 的返回类型无法命名。
     fn check_send_sync_val<T: Send + Sync>(_t: T) {}
     fn check_send_sync<T: Send + Sync>() {}
     check_unpin::<Semaphore>();
@@ -456,14 +424,14 @@ fn bounds() {
 }
 
 impl Semaphore {
-    /// The maximum number of permits which a semaphore can hold. It is `usize::MAX >> 3`.
+    /// semaphore 可持有的最大 permit 数。该值为 `usize::MAX >> 3`。
     ///
-    /// Exceeding this limit typically results in a panic.
+    /// 超过该限制通常会导致 panic。
     pub const MAX_PERMITS: usize = super::batch_semaphore::Semaphore::MAX_PERMITS;
 
-    /// Creates a new semaphore with the initial number of permits.
+    /// 创建一个带初始 permit 数的新 semaphore。
     ///
-    /// Panics if `permits` exceeds [`Semaphore::MAX_PERMITS`].
+    /// 如果 `permits` 超过 [`Semaphore::MAX_PERMITS`]，则会 panic。
     #[track_caller]
     pub fn new(permits: usize) -> Self {
         #[cfg(all(tokio_unstable, feature = "tracing"))]
@@ -495,14 +463,13 @@ impl Semaphore {
         }
     }
 
-    /// Creates a new semaphore with the initial number of permits.
+    /// 创建一个带初始 permit 数的新 semaphore。
     ///
-    /// When using the `tracing` [unstable feature], a `Semaphore` created with
-    /// `const_new` will not be instrumented. As such, it will not be visible
-    /// in [`tokio-console`]. Instead, [`Semaphore::new`] should be used to
-    /// create an instrumented object if that is needed.
+    /// 使用 `tracing` [unstable feature] 时，通过 `const_new` 创建的 `Semaphore`
+    /// 不会被 instrument，因此不会显示在 [`tokio-console`] 中。如果需要创建被
+    /// instrument 的对象，应改用 [`Semaphore::new`]。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::Semaphore;
@@ -521,7 +488,7 @@ impl Semaphore {
         }
     }
 
-    /// Creates a new closed semaphore with 0 permits.
+    /// 创建一个带 0 个 permit 的新 closed semaphore。
     pub(crate) fn new_closed() -> Self {
         Self {
             ll_sem: ll::Semaphore::new_closed(),
@@ -530,7 +497,7 @@ impl Semaphore {
         }
     }
 
-    /// Creates a new closed semaphore with 0 permits.
+    /// 创建一个带 0 个 permit 的新 closed semaphore。
     #[cfg(not(all(loom, test)))]
     pub(crate) const fn const_new_closed() -> Self {
         Self {
@@ -540,41 +507,37 @@ impl Semaphore {
         }
     }
 
-    /// Returns the current number of available permits.
+    /// 返回当前可用 permit 数。
     pub fn available_permits(&self) -> usize {
         self.ll_sem.available_permits()
     }
 
-    /// Adds `n` new permits to the semaphore.
+    /// 向 semaphore 添加 `n` 个新 permit。
     ///
-    /// The maximum number of permits is [`Semaphore::MAX_PERMITS`], and this function will panic if the limit is exceeded.
+    /// permit 最大数量为 [`Semaphore::MAX_PERMITS`]；如果超过该限制，该函数会 panic。
     pub fn add_permits(&self, n: usize) {
         // 底层会优先按 FIFO 顺序满足等待者；只有等待队列被清空后，剩余许可才回到计数器。
         self.ll_sem.release(n);
     }
 
-    /// Decrease a semaphore's permits by a maximum of `n`.
+    /// 最多减少 semaphore 的 `n` 个 permit。
     ///
-    /// If there are insufficient permits and it's not possible to reduce by `n`,
-    /// return the number of permits that were actually reduced.
+    /// 如果 permit 不足，无法减少 `n` 个，则返回实际减少的 permit 数。
     pub fn forget_permits(&self, n: usize) -> usize {
         // 只减少当前可用计数，不会从已经排队的 waiter 或已发放的 permit 中回收许可。
         self.ll_sem.forget_permits(n)
     }
 
-    /// Acquires a permit from the semaphore.
+    /// 从 semaphore 获取一个 permit。
     ///
-    /// If the semaphore has been closed, this returns an [`AcquireError`].
-    /// Otherwise, this returns a [`SemaphorePermit`] representing the
-    /// acquired permit.
+    /// 如果 semaphore 已关闭，则返回 [`AcquireError`]。否则返回表示已获取 permit 的
+    /// [`SemaphorePermit`]。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method uses a queue to fairly distribute permits in the order they
-    /// were requested. Cancelling a call to `acquire` makes you lose your place
-    /// in the queue.
+    /// 该方法使用队列按请求顺序公平分发 permit。取消一次 `acquire` 调用会丢失其在队列中的位置。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::Semaphore;
@@ -615,19 +578,16 @@ impl Semaphore {
         })
     }
 
-    /// Acquires `n` permits from the semaphore.
+    /// 从 semaphore 获取 `n` 个 permit。
     ///
-    /// If the semaphore has been closed, this returns an [`AcquireError`].
-    /// Otherwise, this returns a [`SemaphorePermit`] representing the
-    /// acquired permits.
+    /// 如果 semaphore 已关闭，则返回 [`AcquireError`]。否则返回表示已获取 permit 的
+    /// [`SemaphorePermit`]。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method uses a queue to fairly distribute permits in the order they
-    /// were requested. Cancelling a call to `acquire_many` makes you lose your
-    /// place in the queue.
+    /// 该方法使用队列按请求顺序公平分发 permit。取消一次 `acquire_many` 调用会丢失其在队列中的位置。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::Semaphore;
@@ -663,13 +623,12 @@ impl Semaphore {
         })
     }
 
-    /// Tries to acquire a permit from the semaphore.
+    /// 尝试从 semaphore 获取一个 permit。
     ///
-    /// If the semaphore has been closed, this returns a [`TryAcquireError::Closed`]
-    /// and a [`TryAcquireError::NoPermits`] if there are no permits left. Otherwise,
-    /// this returns a [`SemaphorePermit`] representing the acquired permits.
+    /// 如果 semaphore 已关闭，则返回 [`TryAcquireError::Closed`]；如果没有剩余 permit，
+    /// 则返回 [`TryAcquireError::NoPermits`]。否则返回表示已获取 permit 的 [`SemaphorePermit`]。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::{Semaphore, TryAcquireError};
@@ -701,13 +660,12 @@ impl Semaphore {
         }
     }
 
-    /// Tries to acquire `n` permits from the semaphore.
+    /// 尝试从 semaphore 获取 `n` 个 permit。
     ///
-    /// If the semaphore has been closed, this returns a [`TryAcquireError::Closed`]
-    /// and a [`TryAcquireError::NoPermits`] if there are not enough permits left.
-    /// Otherwise, this returns a [`SemaphorePermit`] representing the acquired permits.
+    /// 如果 semaphore 已关闭，则返回 [`TryAcquireError::Closed`]；如果剩余 permit 不足，
+    /// 则返回 [`TryAcquireError::NoPermits`]。否则返回表示已获取 permit 的 [`SemaphorePermit`]。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::{Semaphore, TryAcquireError};
@@ -736,20 +694,17 @@ impl Semaphore {
         }
     }
 
-    /// Acquires a permit from the semaphore.
+    /// 从 semaphore 获取一个 permit。
     ///
-    /// The semaphore must be wrapped in an [`Arc`] to call this method.
-    /// If the semaphore has been closed, this returns an [`AcquireError`].
-    /// Otherwise, this returns a [`OwnedSemaphorePermit`] representing the
-    /// acquired permit.
+    /// 调用该方法时，semaphore 必须包在 [`Arc`] 中。如果 semaphore 已关闭，则返回
+    /// [`AcquireError`]。否则返回表示已获取 permit 的 [`OwnedSemaphorePermit`]。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method uses a queue to fairly distribute permits in the order they
-    /// were requested. Cancelling a call to `acquire_owned` makes you lose your
-    /// place in the queue.
+    /// 该方法使用队列按请求顺序公平分发 permit。取消一次 `acquire_owned`
+    /// 调用会丢失其在队列中的位置。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -763,8 +718,8 @@ impl Semaphore {
     /// for _ in 0..5 {
     ///     let permit = semaphore.clone().acquire_owned().await.unwrap();
     ///     join_handles.push(tokio::spawn(async move {
-    ///         // perform task...
-    ///         // explicitly own `permit` in the task
+    ///         // 执行任务。
+    ///         // 在任务中显式拥有 `permit`。
     ///         drop(permit);
     ///     }));
     /// }
@@ -797,20 +752,17 @@ impl Semaphore {
         })
     }
 
-    /// Acquires `n` permits from the semaphore.
+    /// 从 semaphore 获取 `n` 个 permit。
     ///
-    /// The semaphore must be wrapped in an [`Arc`] to call this method.
-    /// If the semaphore has been closed, this returns an [`AcquireError`].
-    /// Otherwise, this returns a [`OwnedSemaphorePermit`] representing the
-    /// acquired permit.
+    /// 调用该方法时，semaphore 必须包在 [`Arc`] 中。如果 semaphore 已关闭，则返回
+    /// [`AcquireError`]。否则返回表示已获取 permit 的 [`OwnedSemaphorePermit`]。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method uses a queue to fairly distribute permits in the order they
-    /// were requested. Cancelling a call to `acquire_many_owned` makes you lose
-    /// your place in the queue.
+    /// 该方法使用队列按请求顺序公平分发 permit。取消一次 `acquire_many_owned`
+    /// 调用会丢失其在队列中的位置。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -824,8 +776,8 @@ impl Semaphore {
     /// for _ in 0..5 {
     ///     let permit = semaphore.clone().acquire_many_owned(2).await.unwrap();
     ///     join_handles.push(tokio::spawn(async move {
-    ///         // perform task...
-    ///         // explicitly own `permit` in the task
+    ///         // 执行任务。
+    ///         // 在任务中显式拥有 `permit`。
     ///         drop(permit);
     ///     }));
     /// }
@@ -861,15 +813,13 @@ impl Semaphore {
         })
     }
 
-    /// Tries to acquire a permit from the semaphore.
+    /// 尝试从 semaphore 获取一个 permit。
     ///
-    /// The semaphore must be wrapped in an [`Arc`] to call this method. If
-    /// the semaphore has been closed, this returns a [`TryAcquireError::Closed`]
-    /// and a [`TryAcquireError::NoPermits`] if there are no permits left.
-    /// Otherwise, this returns a [`OwnedSemaphorePermit`] representing the
-    /// acquired permit.
+    /// 调用该方法时，semaphore 必须包在 [`Arc`] 中。如果 semaphore 已关闭，则返回
+    /// [`TryAcquireError::Closed`]；如果没有剩余 permit，则返回 [`TryAcquireError::NoPermits`]。
+    /// 否则返回表示已获取 permit 的 [`OwnedSemaphorePermit`]。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -903,15 +853,13 @@ impl Semaphore {
         }
     }
 
-    /// Tries to acquire `n` permits from the semaphore.
+    /// 尝试从 semaphore 获取 `n` 个 permit。
     ///
-    /// The semaphore must be wrapped in an [`Arc`] to call this method. If
-    /// the semaphore has been closed, this returns a [`TryAcquireError::Closed`]
-    /// and a [`TryAcquireError::NoPermits`] if there are no permits left.
-    /// Otherwise, this returns a [`OwnedSemaphorePermit`] representing the
-    /// acquired permit.
+    /// 调用该方法时，semaphore 必须包在 [`Arc`] 中。如果 semaphore 已关闭，则返回
+    /// [`TryAcquireError::Closed`]；如果没有剩余 permit，则返回 [`TryAcquireError::NoPermits`]。
+    /// 否则返回表示已获取 permit 的 [`OwnedSemaphorePermit`]。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -945,11 +893,11 @@ impl Semaphore {
         }
     }
 
-    /// Closes the semaphore.
+    /// 关闭 semaphore。
     ///
-    /// This prevents the semaphore from issuing new permits and notifies all pending waiters.
+    /// 这会阻止 semaphore 发放新 permit，并通知所有 pending waiter。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::Semaphore;
@@ -970,7 +918,7 @@ impl Semaphore {
     /// println!("closing semaphore");
     /// semaphore2.close();
     ///
-    /// // Cannot obtain more permits
+    /// // 无法再获取更多 permit。
     /// assert_eq!(semaphore2.try_acquire().err(), Some(TryAcquireError::Closed))
     /// # }
     /// ```
@@ -978,18 +926,17 @@ impl Semaphore {
         self.ll_sem.close();
     }
 
-    /// Returns true if the semaphore is closed
+    /// 如果 semaphore 已关闭，则返回 true。
     pub fn is_closed(&self) -> bool {
         self.ll_sem.is_closed()
     }
 }
 
 impl<'a> SemaphorePermit<'a> {
-    /// Forgets the permit **without** releasing it back to the semaphore.
-    /// This can be used to reduce the amount of permits available from a
-    /// semaphore.
+    /// 忘记该 permit，**不会**把它释放回 semaphore。
+    /// 这可用于减少 semaphore 中可用 permit 的数量。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -1002,25 +949,22 @@ impl<'a> SemaphorePermit<'a> {
     ///     permit.forget();
     /// }
     ///
-    /// // Since we forgot the permit, available permits won't go back to its initial value
-    /// // even after the permit is dropped.
+    /// // 由于忘记了 permit，即使 permit 被 drop，可用 permit 也不会恢复到初始值。
     /// assert_eq!(sem.available_permits(), 5);
     /// ```
     pub fn forget(mut self) {
         self.permits = 0;
     }
 
-    /// Merge two [`SemaphorePermit`] instances together, consuming `other`
-    /// without releasing the permits it holds.
+    /// 合并两个 [`SemaphorePermit`] 实例，消费 `other`，但不释放它持有的 permit。
     ///
-    /// Permits held by both `self` and `other` are released when `self` drops.
+    /// `self` 和 `other` 持有的 permit 会在 `self` drop 时释放。
     ///
     /// # Panics
     ///
-    /// This function panics if permits from different [`Semaphore`] instances
-    /// are merged.
+    /// 如果合并来自不同 [`Semaphore`] 实例的 permit，该函数会 panic。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -1031,13 +975,13 @@ impl<'a> SemaphorePermit<'a> {
     ///
     /// for _ in 0..9 {
     ///     let _permit = sem.try_acquire().unwrap();
-    ///     // Merge individual permits into a single one.
+    ///     // 把单独的 permit 合并成一个。
     ///     permit.merge(_permit)
     /// }
     ///
     /// assert_eq!(sem.available_permits(), 0);
     ///
-    /// // Release all permits in a single batch.
+    /// // 一次性释放所有 permit。
     /// drop(permit);
     ///
     /// assert_eq!(sem.available_permits(), 10);
@@ -1052,11 +996,11 @@ impl<'a> SemaphorePermit<'a> {
         other.permits = 0;
     }
 
-    /// Splits `n` permits from `self` and returns a new [`SemaphorePermit`] instance that holds `n` permits.
+    /// 从 `self` 中拆出 `n` 个 permit，并返回一个持有这 `n` 个 permit 的新 [`SemaphorePermit`] 实例。
     ///
-    /// If there are insufficient permits and it's not possible to reduce by `n`, returns `None`.
+    /// 如果 permit 不足，无法减少 `n` 个，则返回 `None`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -1085,18 +1029,17 @@ impl<'a> SemaphorePermit<'a> {
         })
     }
 
-    /// Returns the number of permits held by `self`.
+    /// 返回 `self` 持有的 permit 数。
     pub fn num_permits(&self) -> usize {
         self.permits as usize
     }
 }
 
 impl OwnedSemaphorePermit {
-    /// Forgets the permit **without** releasing it back to the semaphore.
-    /// This can be used to reduce the amount of permits available from a
-    /// semaphore.
+    /// 忘记该 permit，**不会**把它释放回 semaphore。
+    /// 这可用于减少 semaphore 中可用 permit 的数量。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -1109,25 +1052,22 @@ impl OwnedSemaphorePermit {
     ///     permit.forget();
     /// }
     ///
-    /// // Since we forgot the permit, available permits won't go back to its initial value
-    /// // even after the permit is dropped.
+    /// // 由于忘记了 permit，即使 permit 被 drop，可用 permit 也不会恢复到初始值。
     /// assert_eq!(sem.available_permits(), 5);
     /// ```
     pub fn forget(mut self) {
         self.permits = 0;
     }
 
-    /// Merge two [`OwnedSemaphorePermit`] instances together, consuming `other`
-    /// without releasing the permits it holds.
+    /// 合并两个 [`OwnedSemaphorePermit`] 实例，消费 `other`，但不释放它持有的 permit。
     ///
-    /// Permits held by both `self` and `other` are released when `self` drops.
+    /// `self` 和 `other` 持有的 permit 会在 `self` drop 时释放。
     ///
     /// # Panics
     ///
-    /// This function panics if permits from different [`Semaphore`] instances
-    /// are merged.
+    /// 如果合并来自不同 [`Semaphore`] 实例的 permit，该函数会 panic。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -1138,13 +1078,13 @@ impl OwnedSemaphorePermit {
     ///
     /// for _ in 0..9 {
     ///     let _permit = sem.clone().try_acquire_owned().unwrap();
-    ///     // Merge individual permits into a single one.
+    ///     // 把单独的 permit 合并成一个。
     ///     permit.merge(_permit)
     /// }
     ///
     /// assert_eq!(sem.available_permits(), 0);
     ///
-    /// // Release all permits in a single batch.
+    /// // 一次性释放所有 permit。
     /// drop(permit);
     ///
     /// assert_eq!(sem.available_permits(), 10);
@@ -1159,15 +1099,16 @@ impl OwnedSemaphorePermit {
         other.permits = 0;
     }
 
-    /// Splits `n` permits from `self` and returns a new [`OwnedSemaphorePermit`] instance that holds `n` permits.
+    /// 从 `self` 中拆出 `n` 个 permit，并返回一个持有这 `n` 个 permit 的新
+    /// [`OwnedSemaphorePermit`] 实例。
     ///
-    /// If there are insufficient permits and it's not possible to reduce by `n`, returns `None`.
+    /// 如果 permit 不足，无法减少 `n` 个，则返回 `None`。
     ///
-    /// # Note
+    /// # 注意
     ///
-    /// It will clone the owned `Arc<Semaphore>` to construct the new instance.
+    /// 它会 clone owned `Arc<Semaphore>` 来构造新实例。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -1196,12 +1137,12 @@ impl OwnedSemaphorePermit {
         })
     }
 
-    /// Returns the [`Semaphore`] from which this permit was acquired.
+    /// 返回获取该 permit 时使用的 [`Semaphore`]。
     pub fn semaphore(&self) -> &Arc<Semaphore> {
         &self.sem
     }
 
-    /// Returns the number of permits held by `self`.
+    /// 返回 `self` 持有的 permit 数。
     pub fn num_permits(&self) -> usize {
         self.permits as usize
     }

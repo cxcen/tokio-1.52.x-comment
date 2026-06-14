@@ -1,4 +1,4 @@
-//! Thread-safe task notification primitives.
+//! 线程安全的 task notification 原语。
 //!
 //! # 实现说明
 //!

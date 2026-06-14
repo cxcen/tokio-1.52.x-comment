@@ -1,8 +1,6 @@
-// Allow `unreachable_pub` warnings when sync is not enabled
-// due to the usage of `Notify` within the `rt` feature set.
-// When this module is compiled with `sync` enabled we will warn on
-// this lint. When `rt` is enabled we use `pub(crate)` which
-// triggers this warning but it is safe to ignore in this case.
+// 当 sync 未启用时允许 `unreachable_pub` warning，因为 `rt` feature set 内部会使用
+// `Notify`。当该模块在启用 `sync` 时编译时，我们仍会对这个 lint 发出 warning。
+// 启用 `rt` 时会使用 `pub(crate)`，这会触发该 warning，但在这种场景下可以安全忽略。
 #![cfg_attr(not(feature = "sync"), allow(unreachable_pub, dead_code))]
 
 use crate::loom::cell::UnsafeCell;
@@ -23,34 +21,30 @@ use std::task::{Context, Poll, Waker};
 type WaitList = LinkedList<Waiter, <Waiter as linked_list::Link>::Target>;
 type GuardedWaitList = GuardedLinkedList<Waiter, <Waiter as linked_list::Link>::Target>;
 
-/// Notifies a single task to wake up.
+/// 通知单个任务唤醒。
 ///
-/// `Notify` provides a basic mechanism to notify a single task of an event.
-/// `Notify` itself does not carry any data. Instead, it is to be used to signal
-/// another task to perform an operation.
+/// `Notify` 提供一种基础机制，用于把某个事件通知给单个任务。`Notify` 本身不携带任何数据，
+/// 而是用于向另一个任务发信号，让它执行某个操作。
 ///
-/// A `Notify` can be thought of as a [`Semaphore`] starting with 0 permits. The
-/// [`notified().await`] method waits for a permit to become available, and
-/// [`notify_one()`] sets a permit **if there currently are no available
-/// permits**.
+/// 可以把 `Notify` 理解为一个初始 permit 数为 0 的 [`Semaphore`]。
+/// [`notified().await`] 方法会等待 permit 可用；[`notify_one()`] 会在**当前没有可用
+/// permit** 时设置一个 permit。
 ///
-/// The synchronization details of `Notify` are similar to
-/// [`thread::park`][park] and [`Thread::unpark`][unpark] from std. A [`Notify`]
-/// value contains a single permit. [`notified().await`] waits for the permit to
-/// be made available, consumes the permit, and resumes.  [`notify_one()`] sets
-/// the permit, waking a pending task if there is one.
+/// `Notify` 的同步细节类似标准库中的 [`thread::park`][park] 和
+/// [`Thread::unpark`][unpark]。一个 [`Notify`] 值包含单个 permit。
+/// [`notified().await`] 会等待该 permit 变为可用，消费 permit 后继续执行。
+/// [`notify_one()`] 会设置 permit，并在存在 pending 任务时唤醒它。
 ///
-/// If `notify_one()` is called **before** `notified().await`, then the next
-/// call to `notified().await` will complete immediately, consuming the permit.
-/// Any subsequent calls to `notified().await` will wait for a new permit.
+/// 如果在 `notified().await` **之前**调用 `notify_one()`，下一次
+/// `notified().await` 会立即完成并消费该 permit。之后再次调用 `notified().await`
+/// 会等待新的 permit。
 ///
-/// If `notify_one()` is called **multiple** times before `notified().await`,
-/// only a **single** permit is stored. The next call to `notified().await` will
-/// complete immediately, but the one after will wait for a new permit.
+/// 如果在 `notified().await` 之前**多次**调用 `notify_one()`，也只会存储**一个** permit。
+/// 下一次 `notified().await` 会立即完成，但再下一次会等待新的 permit。
 ///
-/// # Examples
+/// # 示例
 ///
-/// Basic usage.
+/// 基本用法。
 ///
 /// ```
 /// use tokio::sync::Notify;
@@ -69,16 +63,15 @@ type GuardedWaitList = GuardedLinkedList<Waiter, <Waiter as linked_list::Link>::
 /// println!("sending notification");
 /// notify.notify_one();
 ///
-/// // Wait for task to receive notification.
+/// // 等待任务接收通知。
 /// handle.await.unwrap();
 /// # }
 /// ```
 ///
-/// Unbound multi-producer single-consumer (mpsc) channel.
+/// 无界 multi-producer single-consumer（mpsc）channel。
 ///
-/// No wakeups can be lost when using this channel because the call to
-/// `notify_one()` will store a permit in the `Notify`, which the following call
-/// to `notified()` will consume.
+/// 使用该 channel 时不会丢失 wakeup，因为 `notify_one()` 调用会在 `Notify` 中存储一个 permit，
+/// 随后的 `notified()` 调用会消费这个 permit。
 ///
 /// ```
 /// use tokio::sync::Notify;
@@ -96,47 +89,41 @@ type GuardedWaitList = GuardedLinkedList<Waiter, <Waiter as linked_list::Link>::
 ///         self.values.lock().unwrap()
 ///             .push_back(value);
 ///
-///         // Notify the consumer a value is available
+///         // 通知 consumer 有值可用。
 ///         self.notify.notify_one();
 ///     }
 ///
-///     // This is a single-consumer channel, so several concurrent calls to
-///     // `recv` are not allowed.
+///     // 这是 single-consumer channel，因此不允许多个并发 `recv` 调用。
 ///     pub async fn recv(&self) -> T {
 ///         loop {
-///             // Drain values
+///             // 取出值。
 ///             if let Some(value) = self.values.lock().unwrap().pop_front() {
 ///                 return value;
 ///             }
 ///
-///             // Wait for values to be available
+///             // 等待值可用。
 ///             self.notify.notified().await;
 ///         }
 ///     }
 /// }
 /// ```
 ///
-/// Unbound multi-producer multi-consumer (mpmc) channel.
+/// 无界 multi-producer multi-consumer（mpmc）channel。
 ///
-/// The call to [`enable`] is important because otherwise if you have two
-/// calls to `recv` and two calls to `send` in parallel, the following could
-/// happen:
+/// [`enable`] 调用很重要。否则，如果两个 `recv` 调用和两个 `send` 调用并行执行，
+/// 可能发生以下情况：
 ///
-///  1. Both calls to `try_recv` return `None`.
-///  2. Both new elements are added to the vector.
-///  3. The `notify_one` method is called twice, adding only a single
-///     permit to the `Notify`.
-///  4. Both calls to `recv` reach the `Notified` future. One of them
-///     consumes the permit, and the other sleeps forever.
+///  1. 两次 `try_recv` 调用都返回 `None`。
+///  2. 两个新元素都被加入 vector。
+///  3. `notify_one` 方法被调用两次，但只向 `Notify` 添加一个 permit。
+///  4. 两次 `recv` 调用都抵达 `Notified` future。其中一个消费 permit，另一个永久休眠。
 ///
-/// By adding the `Notified` futures to the list by calling `enable` before
-/// `try_recv`, the `notify_one` calls in step three would remove the
-/// futures from the list and mark them notified instead of adding a permit
-/// to the `Notify`. This ensures that both futures are woken.
+/// 在 `try_recv` 前调用 `enable`，把 `Notified` future 加入列表后，第三步中的
+/// `notify_one` 调用会从列表中移除 future 并将其标记为 notified，而不是向 `Notify`
+/// 添加 permit。这样可以确保两个 future 都被唤醒。
 ///
-/// Notice that this failure can only happen if there are two concurrent calls
-/// to `recv`. This is why the mpsc example above does not require a call to
-/// `enable`.
+/// 注意，只有存在两个并发 `recv` 调用时才会发生这种失败。因此上面的 mpsc 示例不需要调用
+/// `enable`。
 ///
 /// ```
 /// use tokio::sync::Notify;
@@ -155,8 +142,7 @@ type GuardedWaitList = GuardedLinkedList<Waiter, <Waiter as linked_list::Link>::
 ///         locked_queue.push_back(msg);
 ///         drop(locked_queue);
 ///
-///         // Send a notification to one of the calls currently
-///         // waiting in a call to `recv`.
+///         // 向当前正在 `recv` 调用中等待的某个调用发送通知。
 ///         self.notify_on_sent.notify_one();
 ///     }
 ///
@@ -170,22 +156,19 @@ type GuardedWaitList = GuardedLinkedList<Waiter, <Waiter as linked_list::Link>::
 ///         tokio::pin!(future);
 ///
 ///         loop {
-///             // Make sure that no wakeup is lost if we get
-///             // `None` from `try_recv`.
+///             // 确保从 `try_recv` 得到 `None` 时不会丢失 wakeup。
 ///             future.as_mut().enable();
 ///
 ///             if let Some(msg) = self.try_recv() {
 ///                 return msg;
 ///             }
 ///
-///             // Wait for a call to `notify_one`.
+///             // 等待一次 `notify_one` 调用。
 ///             //
-///             // This uses `.as_mut()` to avoid consuming the future,
-///             // which lets us call `Pin::set` below.
+///             // 这里使用 `.as_mut()` 避免消费 future，从而可以在下面调用 `Pin::set`。
 ///             future.as_mut().await;
 ///
-///             // Reset the future in case another call to
-///             // `try_recv` got the message before us.
+///             // 重置 future，以防另一次 `try_recv` 调用先于当前调用取得了消息。
 ///             future.set(self.notify_on_sent.notified());
 ///         }
 ///     }
@@ -219,29 +202,26 @@ pub struct Notify {
 
 #[derive(Debug)]
 struct Waiter {
-    /// Intrusive linked-list pointers.
+    /// Intrusive linked-list 指针。
     pointers: linked_list::Pointers<Waiter>,
 
-    /// Waiting task's waker. Depending on the value of `notification`,
-    /// this field is either protected by the `waiters` lock in
-    /// `Notify`, or it is exclusively owned by the enclosing `Waiter`.
+    /// 等待任务的 waker。根据 `notification` 的值，该字段要么受 `Notify` 中的
+    /// `waiters` 锁保护，要么由外围 `Waiter` 独占拥有。
     waker: UnsafeCell<Option<Waker>>,
 
-    /// Notification for this waiter. Uses 2 bits to store if and how was
-    /// notified, 1 bit for storing if it was woken up using FIFO or LIFO, and
-    /// the rest of it is unused.
+    /// 该 waiter 的通知。使用 2 个 bit 存储是否以及如何被通知，1 个 bit 存储它是通过
+    /// FIFO 还是 LIFO 唤醒，其余 bit 未使用。
     ///
     /// 中文说明：
     ///
     /// - `None`：节点仍在某个受锁保护的队列里，`waker` 也受 `waiters` 锁保护。
     /// - `Some`：节点已脱链，`waker` 回到所属 future 独占访问。
     ///
-    /// * if it's `None`, then `waker` is protected by the `waiters` lock.
-    /// * if it's `Some`, then `waker` is exclusively owned by the
-    ///   enclosing `Waiter` and can be accessed without locking.
+    /// * 如果是 `None`，则 `waker` 受 `waiters` 锁保护。
+    /// * 如果是 `Some`，则 `waker` 由外围 `Waiter` 独占拥有，可以不加锁访问。
     notification: AtomicNotification,
 
-    /// Should not be `Unpin`.
+    /// 不应为 `Unpin`。
     _p: PhantomPinned,
 }
 
@@ -264,21 +244,20 @@ generate_addr_of_methods! {
     }
 }
 
-// No notification.
+// 无通知。
 const NOTIFICATION_NONE: usize = 0b000;
 
-// Notification type used by `notify_one`.
+// `notify_one` 使用的通知类型。
 const NOTIFICATION_ONE: usize = 0b001;
 
-// Notification type used by `notify_last`.
+// `notify_last` 使用的通知类型。
 const NOTIFICATION_LAST: usize = 0b101;
 
-// Notification type used by `notify_waiters`.
+// `notify_waiters` 使用的通知类型。
 const NOTIFICATION_ALL: usize = 0b010;
 
-/// Notification for a `Waiter`.
-/// This struct is equivalent to `Option<Notification>`, but uses
-/// `AtomicUsize` inside for atomic operations.
+/// `Waiter` 的通知。
+/// 该结构体等价于 `Option<Notification>`，但内部使用 `AtomicUsize` 执行原子操作。
 #[derive(Debug)]
 struct AtomicNotification(AtomicUsize);
 
@@ -287,8 +266,8 @@ impl AtomicNotification {
         AtomicNotification(AtomicUsize::new(NOTIFICATION_NONE))
     }
 
-    /// Store-release a notification.
-    /// This method should be called exactly once.
+    /// 以 store-release 写入一个通知。
+    /// 该方法应且只应调用一次。
     fn store_release(&self, notification: Notification) {
         // Release 与 `NotifiedProject::poll_notified` 中的 Acquire load 配对，
         // 确保等待者观察到通知后，也能观察到它已经从队列脱链这一事实。
@@ -311,10 +290,9 @@ impl AtomicNotification {
         }
     }
 
-    /// Clears the notification.
-    /// This method is used by a `Notified` future to consume the
-    /// notification. It uses relaxed ordering and should be only
-    /// used once the atomic notification is no longer shared.
+    /// 清除通知。
+    /// `Notified` future 使用该方法消费通知。它使用 relaxed ordering，并且只应在
+    /// atomic notification 不再共享后使用。
     fn clear(&self) {
         self.0.store(NOTIFICATION_NONE, Relaxed);
     }
@@ -334,9 +312,9 @@ enum Notification {
     All,
 }
 
-/// List used in `Notify::notify_waiters`. It wraps a guarded linked list
-/// and gates the access to it on `notify.waiters` mutex. It also empties
-/// the list on drop.
+/// `Notify::notify_waiters` 使用的列表。
+/// 它包装一个 guarded linked list，并通过 `notify.waiters` mutex 门控对它的访问。
+/// drop 时也会清空该列表。
 ///
 /// # 中文说明
 ///
@@ -366,13 +344,12 @@ impl<'a> NotifyWaitersList<'a> {
         }
     }
 
-    /// Removes the last element from the guarded list. Modifying this list
-    /// requires an exclusive access to the main list in `Notify`.
+    /// 从 guarded list 中移除最后一个元素。
+    /// 修改该列表需要独占访问 `Notify` 中的主列表。
     fn pop_back_locked(&mut self, _waiters: &mut WaitList) -> Option<NonNull<Waiter>> {
         let result = self.list.pop_back();
         if result.is_none() {
-            // Save information about emptiness to avoid waiting for lock
-            // in the destructor.
+            // 保存空列表信息，避免在析构函数中等待锁。
             self.is_empty = true;
         }
         result
@@ -386,7 +363,7 @@ impl Drop for NotifyWaitersList<'_> {
         if !self.is_empty {
             let _lock_guard = self.notify.waiters.lock();
             while let Some(waiter) = self.list.pop_back() {
-                // Safety: we never make mutable references to waiters.
+                // Safety: 我们从不创建指向 waiter 的可变引用。
                 let waiter = unsafe { waiter.as_ref() };
                 waiter.notification.store_release(Notification::All);
             }
@@ -394,58 +371,55 @@ impl Drop for NotifyWaitersList<'_> {
     }
 }
 
-/// Future returned from [`Notify::notified()`].
+/// [`Notify::notified()`] 返回的 future。
 ///
-/// This future is fused, so once it has completed, any future calls to poll
-/// will immediately return `Poll::Ready`.
+/// 该 future 是 fused 的，因此一旦完成，后续任何 poll 调用都会立即返回 `Poll::Ready`。
 #[derive(Debug)]
 #[must_use = "futures do nothing unless you `.await` or poll them"]
 pub struct Notified<'a> {
-    /// The `Notify` being received on.
+    /// 正在接收的 `Notify`。
     notify: &'a Notify,
 
-    /// The current state of the receiving process.
+    /// 接收过程的当前状态。
     state: State,
 
-    /// Number of calls to `notify_waiters` at the time of creation.
+    /// 创建时 `notify_waiters` 的调用次数。
     ///
     /// 用于区分“创建 future 之后发生过广播”和普通 `notify_one` permit。
     notify_waiters_calls: usize,
 
-    /// Entry in the waiter `LinkedList`.
+    /// waiter `LinkedList` 中的条目。
     waiter: Waiter,
 }
 
 unsafe impl<'a> Send for Notified<'a> {}
 unsafe impl<'a> Sync for Notified<'a> {}
 
-/// Future returned from [`Notify::notified_owned()`].
+/// [`Notify::notified_owned()`] 返回的 future。
 ///
-/// This future is fused, so once it has completed, any future calls to poll
-/// will immediately return `Poll::Ready`.
+/// 该 future 是 fused 的，因此一旦完成，后续任何 poll 调用都会立即返回 `Poll::Ready`。
 #[derive(Debug)]
 #[must_use = "futures do nothing unless you `.await` or poll them"]
 pub struct OwnedNotified {
-    /// The `Notify` being received on.
+    /// 正在接收的 `Notify`。
     notify: Arc<Notify>,
 
-    /// The current state of the receiving process.
+    /// 接收过程的当前状态。
     state: State,
 
-    /// Number of calls to `notify_waiters` at the time of creation.
+    /// 创建时 `notify_waiters` 的调用次数。
     ///
     /// 与 `Notified` 相同，用于让 owned future 在首次 poll 前也不丢失广播。
     notify_waiters_calls: usize,
 
-    /// Entry in the waiter `LinkedList`.
+    /// waiter `LinkedList` 中的条目。
     waiter: Waiter,
 }
 
 unsafe impl Sync for OwnedNotified {}
 
-/// A custom `project` implementation is used in place of `pin-project-lite`
-/// as a custom drop for [`Notified`] and [`OwnedNotified`] implementation
-/// is needed.
+/// 这里使用自定义 `project` 实现代替 `pin-project-lite`，因为需要为 [`Notified`] 和
+/// [`OwnedNotified`] 实现自定义 drop。
 struct NotifiedProject<'a> {
     notify: &'a Notify,
     state: &'a mut State,
@@ -464,13 +438,13 @@ const NOTIFY_WAITERS_SHIFT: usize = 2;
 const STATE_MASK: usize = (1 << NOTIFY_WAITERS_SHIFT) - 1;
 const NOTIFY_WAITERS_CALLS_MASK: usize = !STATE_MASK;
 
-/// Initial "idle" state.
+/// 初始“空闲”状态。
 const EMPTY: usize = 0;
 
-/// One or more threads are currently waiting to be notified.
+/// 一个或多个线程当前正在等待通知。
 const WAITING: usize = 1;
 
-/// Pending notification.
+/// 待处理通知。
 const NOTIFIED: usize = 2;
 
 fn set_state(data: usize, state: usize) -> usize {
@@ -494,9 +468,9 @@ fn atomic_inc_num_notify_waiters_calls(data: &AtomicUsize) {
 }
 
 impl Notify {
-    /// Create a new `Notify`, initialized without a permit.
+    /// 创建一个新的 `Notify`，初始时没有 permit。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::Notify;
@@ -510,14 +484,13 @@ impl Notify {
         }
     }
 
-    /// Create a new `Notify`, initialized without a permit.
+    /// 创建一个新的 `Notify`，初始时没有 permit。
     ///
-    /// When using the `tracing` [unstable feature], a `Notify` created with
-    /// `const_new` will not be instrumented. As such, it will not be visible
-    /// in [`tokio-console`]. Instead, [`Notify::new`] should be used to create
-    /// an instrumented object if that is needed.
+    /// 使用 `tracing` [unstable feature] 时，通过 `const_new` 创建的 `Notify`
+    /// 不会被 instrument，因此不会显示在 [`tokio-console`] 中。如果需要创建被
+    /// instrument 的对象，应改用 [`Notify::new`]。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::Notify;
@@ -535,37 +508,32 @@ impl Notify {
         }
     }
 
-    /// Wait for a notification.
+    /// 等待通知。
     ///
-    /// Equivalent to:
+    /// 等价于：
     ///
     /// ```ignore
     /// async fn notified(&self);
     /// ```
     ///
-    /// Each `Notify` value holds a single permit. If a permit is available from
-    /// an earlier call to [`notify_one()`], then `notified().await` will complete
-    /// immediately, consuming that permit. Otherwise, `notified().await` waits
-    /// for a permit to be made available by the next call to `notify_one()`.
+    /// 每个 `Notify` 值持有单个 permit。如果更早的 [`notify_one()`] 调用留下了可用 permit，
+    /// `notified().await` 会立即完成并消费该 permit。否则，`notified().await` 会等待下一次
+    /// `notify_one()` 调用使 permit 可用。
     ///
-    /// The `Notified` future is not guaranteed to receive wakeups from calls to
-    /// `notify_one()` if it has not yet been polled. See the documentation for
-    /// [`Notified::enable()`] for more details.
+    /// 如果 `Notified` future 尚未被 poll，不保证它能收到 `notify_one()` 调用产生的 wakeup。
+    /// 更多细节见 [`Notified::enable()`] 文档。
     ///
-    /// The `Notified` future is guaranteed to receive wakeups from
-    /// `notify_waiters()` as soon as it has been created, even if it has not
-    /// yet been polled.
+    /// `Notified` future 一旦创建，就保证能收到 `notify_waiters()` 的 wakeup，
+    /// 即使它尚未被 poll。
     ///
     /// [`notify_one()`]: Notify::notify_one
     /// [`Notified::enable()`]: Notified::enable
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method uses a queue to fairly distribute notifications in the order
-    /// they were requested. Cancelling a call to `notified` makes you lose your
-    /// place in the queue.
+    /// 该方法使用队列按请求顺序公平分发通知。取消一次 `notified` 调用会丢失其在队列中的位置。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::Notify;
@@ -596,21 +564,18 @@ impl Notify {
         }
     }
 
-    /// Wait for a notification with an owned `Future`.
+    /// 使用 owned `Future` 等待通知。
     ///
-    /// Unlike [`Self::notified`] which returns a future tied to the `Notify`'s
-    /// lifetime, `notified_owned` creates a self-contained future that owns its
-    /// notification state, making it safe to move between threads.
+    /// [`Self::notified`] 返回的 future 绑定到 `Notify` 的生命周期；与之不同，
+    /// `notified_owned` 会创建一个自包含 future，由它拥有自己的通知状态，因此可安全地在线程间移动。
     ///
-    /// See [`Self::notified`] for more details.
+    /// 更多细节见 [`Self::notified`]。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method uses a queue to fairly distribute notifications in the order
-    /// they were requested. Cancelling a call to `notified_owned` makes you lose your
-    /// place in the queue.
+    /// 该方法使用队列按请求顺序公平分发通知。取消一次 `notified_owned` 调用会丢失其在队列中的位置。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Arc;
@@ -642,21 +607,17 @@ impl Notify {
             waiter: Waiter::new(),
         }
     }
-    /// Notifies the first waiting task.
+    /// 通知第一个等待任务。
     ///
-    /// If a task is currently waiting, that task is notified. Otherwise, a
-    /// permit is stored in this `Notify` value and the **next** call to
-    /// [`notified().await`] will complete immediately consuming the permit made
-    /// available by this call to `notify_one()`.
+    /// 如果当前有任务正在等待，则通知该任务。否则，会在这个 `Notify` 值中存储一个 permit，
+    /// 而**下一次** [`notified().await`] 调用会立即完成，并消费本次 `notify_one()` 调用提供的 permit。
     ///
-    /// At most one permit may be stored by `Notify`. Many sequential calls to
-    /// `notify_one` will result in a single permit being stored. The next call to
-    /// `notified().await` will complete immediately, but the one after that
-    /// will wait.
+    /// `Notify` 最多只能存储一个 permit。连续多次调用 `notify_one` 只会存储一个 permit。
+    /// 下一次 `notified().await` 会立即完成，但再下一次会继续等待。
     ///
     /// [`notified().await`]: Notify::notified()
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::Notify;
@@ -676,19 +637,18 @@ impl Notify {
     /// notify.notify_one();
     /// # }
     /// ```
-    // Alias for old name in 0.x
+    // 0.x 旧名称的别名。
     #[cfg_attr(docsrs, doc(alias = "notify"))]
     pub fn notify_one(&self) {
         self.notify_with_strategy(NotifyOneStrategy::Fifo);
     }
 
-    /// Notifies the last waiting task.
+    /// 通知最后一个等待任务。
     ///
-    /// This function behaves similar to `notify_one`. The only difference is that it wakes
-    /// the most recently added waiter instead of the oldest waiter.
+    /// 该函数的行为类似 `notify_one`。唯一差异是它会唤醒最近加入的 waiter，
+    /// 而不是最早加入的 waiter。
     ///
-    /// Check the [`notify_one()`] documentation for more info and
-    /// examples.
+    /// 更多信息和示例见 [`notify_one()`] 文档。
     ///
     /// [`notify_one()`]: Notify::notify_one
     pub fn notify_last(&self) {
@@ -699,16 +659,15 @@ impl Notify {
         // 快路径：如果没有等待队列，则把单个 permit 存在 `state` 中。
         let mut curr = self.state.load(SeqCst);
 
-        // If the state is `EMPTY`, transition to `NOTIFIED` and return.
+        // 如果状态是 `EMPTY`，转换到 `NOTIFIED` 并返回。
         while let EMPTY | NOTIFIED = get_state(curr) {
-            // The compare-exchange from `NOTIFIED` -> `NOTIFIED` is intended. A
-            // happens-before synchronization must happen between this atomic
-            // operation and a task calling `notified().await`.
+            // 从 `NOTIFIED` 到 `NOTIFIED` 的 compare-exchange 是有意为之。
+            // 该原子操作必须与调用 `notified().await` 的任务建立 happens-before 同步。
             let new = set_state(curr, NOTIFIED);
             let res = self.state.compare_exchange(curr, new, SeqCst, SeqCst);
 
             match res {
-                // No waiters, no further work to do
+                // 没有 waiter，无需继续处理。
                 Ok(_) => return,
                 Err(actual) => {
                     curr = actual;
@@ -719,8 +678,7 @@ impl Notify {
         // 慢路径：存在等待者。进入 `WAITING` 后必须持有 `waiters` 锁才能出队和改状态。
         let mut waiters = self.waiters.lock();
 
-        // The state must be reloaded while the lock is held. The state may only
-        // transition out of WAITING while the lock is held.
+        // 必须在持锁时重新加载状态。只有持有锁时，状态才可以从 WAITING 转出。
         curr = self.state.load(SeqCst);
 
         if let Some(waker) = notify_locked(&mut waiters, &self.state, curr, strategy) {
@@ -729,15 +687,13 @@ impl Notify {
         }
     }
 
-    /// Notifies all waiting tasks.
+    /// 通知所有等待任务。
     ///
-    /// If a task is currently waiting, that task is notified. Unlike with
-    /// `notify_one()`, no permit is stored to be used by the next call to
-    /// `notified().await`. The purpose of this method is to notify all
-    /// already registered waiters. Registering for notification is done by
-    /// acquiring an instance of the `Notified` future via calling `notified()`.
+    /// 如果当前有任务正在等待，则通知该任务。与 `notify_one()` 不同，它不会存储 permit
+    /// 供下一次 `notified().await` 调用使用。该方法的目的是通知所有已经注册的 waiter。
+    /// 通过调用 `notified()` 获得一个 `Notified` future 实例，即可注册通知。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::Notify;
@@ -771,8 +727,7 @@ impl Notify {
         mut waiters: crate::loom::sync::MutexGuard<'a, LinkedList<Waiter, Waiter>>,
     ) {
         if matches!(get_state(curr), EMPTY | NOTIFIED) {
-            // There are no waiting tasks. All we need to do is increment the
-            // number of times this method was called.
+            // 没有等待任务。这里只需要递增该方法的调用次数。
             atomic_inc_num_notify_waiters_calls(&self.state);
             return;
         }
@@ -784,19 +739,17 @@ impl Notify {
         let new_state = set_state(inc_num_notify_waiters_calls(curr), EMPTY);
         self.state.store(new_state, SeqCst);
 
-        // It is critical for `GuardedLinkedList` safety that the guard node is
-        // pinned in memory and is not dropped until the guarded list is dropped.
+        // 对 `GuardedLinkedList` 的安全性来说，guard 节点必须 pin 在内存中，
+        // 并且在 guarded list drop 之前不能被 drop。
         let guard = Waiter::new();
         pin!(guard);
 
         // 把全部 waiter 移到临时 guarded list。等待者取消时仍可能尝试从列表里移除自己，
         // 因此这里不能使用普通 `LinkedList`。
         //
-        // * This list will be still guarded by the `waiters` lock.
-        //   `NotifyWaitersList` wrapper makes sure we hold the lock to modify it.
-        // * This wrapper will empty the list on drop. It is critical for safety
-        //   that we will not leave any list entry with a pointer to the local
-        //   guard node after this function returns / panics.
+        // * 该列表仍由 `waiters` 锁保护。`NotifyWaitersList` 包装器确保修改它时持有锁。
+        // * 该包装器会在 drop 时清空列表。安全性的关键是：该函数返回或 panic 后，
+        //   不会留下任何指向本地 guard 节点的列表条目。
         let mut list = NotifyWaitersList::new(std::mem::take(&mut *waiters), guard.as_ref(), self);
 
         let mut wakers = WakeList::new();
@@ -804,17 +757,17 @@ impl Notify {
             while wakers.can_push() {
                 match list.pop_back_locked(&mut waiters) {
                     Some(waiter) => {
-                        // Safety: we never make mutable references to waiters.
+                        // Safety: 我们从不创建指向 waiter 的可变引用。
                         let waiter = unsafe { waiter.as_ref() };
 
-                        // Safety: we hold the lock, so we can access the waker.
+                        // Safety: 我们持有锁，因此可以访问 waker。
                         if let Some(waker) =
                             unsafe { waiter.waker.with_mut(|waker| (*waker).take()) }
                         {
                             wakers.push(waker);
                         }
 
-                        // This waiter is unlinked and will not be shared ever again, release it.
+                        // 该 waiter 已脱链，且不会再共享；发布通知。
                         waiter.notification.store_release(Notification::All);
                     }
                     None => {
@@ -826,15 +779,15 @@ impl Notify {
             // 先释放锁再唤醒；`WakeList` 满时分批唤醒，剩余节点仍由 `NotifyWaitersList` 兜底清理。
             drop(waiters);
 
-            // One of the wakers may panic, but the remaining waiters will still
-            // be unlinked from the list in `NotifyWaitersList` destructor.
+            // 某个 waker 可能 panic，但剩余 waiter 仍会在 `NotifyWaitersList` 析构函数中
+            // 从列表脱链。
             wakers.wake_all();
 
-            // Acquire the lock again.
+            // 重新获取锁。
             waiters = self.waiters.lock();
         }
 
-        // Release the lock before notifying
+        // 通知前先释放锁。
         drop(waiters);
 
         wakers.wake_all();
@@ -843,8 +796,7 @@ impl Notify {
     pub(crate) fn lock_waiter_list(&self) -> NotifyGuard<'_> {
         let guarded_waiters = self.waiters.lock();
 
-        // The state must be loaded while the lock is held. The state may only
-        // transition out of WAITING while the lock is held.
+        // 必须在持锁时加载状态。只有持有锁时，状态才可以从 WAITING 转出。
         let current_state = self.state.load(SeqCst);
 
         NotifyGuard {
@@ -885,11 +837,9 @@ fn notify_locked(
             }
         }
         WAITING => {
-            // At this point, it is guaranteed that the state will not
-            // concurrently change as holding the lock is required to
-            // transition **out** of `WAITING`.
+            // 此时可以保证状态不会并发变化，因为从 `WAITING` **转出**需要持有锁。
             //
-            // Get a pending waiter using one of the available dequeue strategies.
+            // 使用可用的出队策略取得一个 pending waiter。
             //
             // `Fifo` 唤醒最早入队的 waiter；`Lifo` 只用于 `notify_last`，显式选择最近入队者。
             let waiter = match strategy {
@@ -897,22 +847,20 @@ fn notify_locked(
                 NotifyOneStrategy::Lifo => waiters.pop_front().unwrap(),
             };
 
-            // Safety: we never make mutable references to waiters.
+            // Safety: 我们从不创建指向 waiter 的可变引用。
             let waiter = unsafe { waiter.as_ref() };
 
-            // Safety: we hold the lock, so we can access the waker.
+            // Safety: 我们持有锁，因此可以访问 waker。
             let waker = unsafe { waiter.waker.with_mut(|waker| (*waker).take()) };
 
-            // This waiter is unlinked and will not be shared ever again, release it.
+            // 该 waiter 已脱链，且不会再共享；发布通知。
             waiter
                 .notification
                 .store_release(Notification::One(strategy));
 
             if waiters.is_empty() {
-                // As this the **final** waiter in the list, the state
-                // must be transitioned to `EMPTY`. As transitioning
-                // **from** `WAITING` requires the lock to be held, a
-                // `store` is sufficient.
+                // 由于这是列表中的**最后一个** waiter，状态必须转为 `EMPTY`。
+                // 从 `WAITING` **转出**需要持有锁，因此一次 `store` 已足够。
                 state.store(set_state(curr, EMPTY), SeqCst);
             }
             waker
@@ -924,53 +872,40 @@ fn notify_locked(
 // ===== impl Notified =====
 
 impl Notified<'_> {
-    /// Adds this future to the list of futures that are ready to receive
-    /// wakeups from calls to [`notify_one`].
+    /// 将该 future 添加到可接收 [`notify_one`] 调用 wakeup 的 future 列表中。
     ///
-    /// Polling the future also adds it to the list, so this method should only
-    /// be used if you want to add the future to the list before the first call
-    /// to `poll`. (In fact, this method is equivalent to calling `poll` except
-    /// that no `Waker` is registered.)
+    /// poll 该 future 也会把它添加到列表中，因此只有希望在首次 `poll` 前把 future
+    /// 加入列表时才应使用该方法。（事实上，该方法等价于调用 `poll`，只是不会注册 `Waker`。）
     ///
-    /// This has no effect on notifications sent using [`notify_waiters`], which
-    /// are received as long as they happen after the creation of the `Notified`
-    /// regardless of whether `enable` or `poll` has been called.
+    /// 这不影响通过 [`notify_waiters`] 发送的通知；只要通知发生在 `Notified` 创建之后，
+    /// 无论是否调用过 `enable` 或 `poll`，都能收到它。
     ///
-    /// This method returns true if the `Notified` is ready. This happens in the
-    /// following situations:
+    /// 如果 `Notified` 已 ready，该方法返回 true。以下情况会发生这种结果：
     ///
-    ///  1. The `notify_waiters` method was called between the creation of the
-    ///     `Notified` and the call to this method.
-    ///  2. This is the first call to `enable` or `poll` on this future, and the
-    ///     `Notify` was holding a permit from a previous call to `notify_one`.
-    ///     The call consumes the permit in that case.
-    ///  3. The future has previously been enabled or polled, and it has since
-    ///     then been marked ready by either consuming a permit from the
-    ///     `Notify`, or by a call to `notify_one` or `notify_waiters` that
-    ///     removed it from the list of futures ready to receive wakeups.
+    ///  1. `Notified` 创建之后、调用该方法之前，`notify_waiters` 方法被调用过。
+    ///  2. 这是该 future 上首次调用 `enable` 或 `poll`，并且 `Notify` 持有先前
+    ///     `notify_one` 调用留下的 permit。此时该调用会消费该 permit。
+    ///  3. 该 future 此前已被 enable 或 poll，并且从那以后已被标记为 ready；
+    ///     原因可能是从 `Notify` 消费了 permit，也可能是一次 `notify_one` 或
+    ///     `notify_waiters` 调用把它从可接收 wakeup 的 future 列表中移除。
     ///
-    /// If this method returns true, any future calls to poll on the same future
-    /// will immediately return `Poll::Ready`.
+    /// 如果该方法返回 true，之后对同一个 future 的任何 poll 调用都会立即返回 `Poll::Ready`。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Unbound multi-producer multi-consumer (mpmc) channel.
+    /// 无界 multi-producer multi-consumer（mpmc）channel。
     ///
-    /// The call to `enable` is important because otherwise if you have two
-    /// calls to `recv` and two calls to `send` in parallel, the following could
-    /// happen:
+    /// `enable` 调用很重要。否则，如果两个 `recv` 调用和两个 `send` 调用并行执行，
+    /// 可能发生以下情况：
     ///
-    ///  1. Both calls to `try_recv` return `None`.
-    ///  2. Both new elements are added to the vector.
-    ///  3. The `notify_one` method is called twice, adding only a single
-    ///     permit to the `Notify`.
-    ///  4. Both calls to `recv` reach the `Notified` future. One of them
-    ///     consumes the permit, and the other sleeps forever.
+    ///  1. 两次 `try_recv` 调用都返回 `None`。
+    ///  2. 两个新元素都被加入 vector。
+    ///  3. `notify_one` 方法被调用两次，但只向 `Notify` 添加一个 permit。
+    ///  4. 两次 `recv` 调用都抵达 `Notified` future。其中一个消费 permit，另一个永久休眠。
     ///
-    /// By adding the `Notified` futures to the list by calling `enable` before
-    /// `try_recv`, the `notify_one` calls in step three would remove the
-    /// futures from the list and mark them notified instead of adding a permit
-    /// to the `Notify`. This ensures that both futures are woken.
+    /// 在 `try_recv` 前调用 `enable`，把 `Notified` future 加入列表后，第三步中的
+    /// `notify_one` 调用会从列表中移除 future 并将其标记为 notified，而不是向 `Notify`
+    /// 添加 permit。这样可以确保两个 future 都被唤醒。
     ///
     /// ```
     /// use tokio::sync::Notify;
@@ -989,8 +924,7 @@ impl Notified<'_> {
     ///         locked_queue.push_back(msg);
     ///         drop(locked_queue);
     ///
-    ///         // Send a notification to one of the calls currently
-    ///         // waiting in a call to `recv`.
+    ///         // 向当前正在 `recv` 调用中等待的某个调用发送通知。
     ///         self.notify_on_sent.notify_one();
     ///     }
     ///
@@ -1004,22 +938,19 @@ impl Notified<'_> {
     ///         tokio::pin!(future);
     ///
     ///         loop {
-    ///             // Make sure that no wakeup is lost if we get
-    ///             // `None` from `try_recv`.
+    ///             // 确保从 `try_recv` 得到 `None` 时不会丢失 wakeup。
     ///             future.as_mut().enable();
     ///
     ///             if let Some(msg) = self.try_recv() {
     ///                 return msg;
     ///             }
     ///
-    ///             // Wait for a call to `notify_one`.
+    ///             // 等待一次 `notify_one` 调用。
     ///             //
-    ///             // This uses `.as_mut()` to avoid consuming the future,
-    ///             // which lets us call `Pin::set` below.
+    ///             // 这里使用 `.as_mut()` 避免消费 future，从而可以在下面调用 `Pin::set`。
     ///             future.as_mut().await;
     ///
-    ///             // Reset the future in case another call to
-    ///             // `try_recv` got the message before us.
+    ///             // 重置 future，以防另一次 `try_recv` 调用先于当前调用取得了消息。
     ///             future.set(self.notify_on_sent.notified());
     ///         }
     ///     }
@@ -1034,7 +965,7 @@ impl Notified<'_> {
 
     fn project(self: Pin<&mut Self>) -> NotifiedProject<'_> {
         unsafe {
-            // Safety: `notify`, `state` and `notify_waiters_calls` are `Unpin`.
+            // Safety: `notify`、`state` 和 `notify_waiters_calls` 都是 `Unpin`。
 
             is_unpin::<&Notify>();
             is_unpin::<State>();
@@ -1065,7 +996,7 @@ impl Future for Notified<'_> {
 
 impl Drop for Notified<'_> {
     fn drop(&mut self) {
-        // Safety: The type only transitions to a "Waiting" state when pinned.
+        // Safety: 该类型只有在 pinned 后才会转换到 "Waiting" 状态。
         unsafe { Pin::new_unchecked(self) }
             .project()
             .drop_notified();
@@ -1075,21 +1006,19 @@ impl Drop for Notified<'_> {
 // ===== impl OwnedNotified =====
 
 impl OwnedNotified {
-    /// Adds this future to the list of futures that are ready to receive
-    /// wakeups from calls to [`notify_one`].
+    /// 将该 future 添加到可接收 [`notify_one`] 调用 wakeup 的 future 列表中。
     ///
-    /// See [`Notified::enable`] for more details.
+    /// 更多细节见 [`Notified::enable`]。
     ///
     /// [`notify_one`]: Notify::notify_one()
     pub fn enable(self: Pin<&mut Self>) -> bool {
         self.poll_notified(None).is_ready()
     }
 
-    /// A custom `project` implementation is used in place of `pin-project-lite`
-    /// as a custom drop implementation is needed.
+    /// 这里使用自定义 `project` 实现代替 `pin-project-lite`，因为需要自定义 drop 实现。
     fn project(self: Pin<&mut Self>) -> NotifiedProject<'_> {
         unsafe {
-            // Safety: `notify`, `state` and `notify_waiters_calls` are `Unpin`.
+            // Safety: `notify`、`state` 和 `notify_waiters_calls` 都是 `Unpin`。
 
             is_unpin::<&Notify>();
             is_unpin::<State>();
@@ -1120,7 +1049,7 @@ impl Future for OwnedNotified {
 
 impl Drop for OwnedNotified {
     fn drop(&mut self) {
-        // Safety: The type only transitions to a "Waiting" state when pinned.
+        // Safety: 该类型只有在 pinned 后才会转换到 "Waiting" 状态。
         unsafe { Pin::new_unchecked(self) }
             .project()
             .drop_notified();
@@ -1143,15 +1072,15 @@ impl NotifiedProject<'_> {
                 State::Init => {
                     let curr = notify.state.load(SeqCst);
 
-                    // Check if `notify_waiters` was called before attempting to acquire
-                    // the `NOTIFIED` state. If a broadcast occurred, we will be woken by it,
-                    // leaving the `notify_one` permit for other waiters.
+                    // 尝试取得 `NOTIFIED` 状态前，先检查 `notify_waiters` 是否已被调用。
+                    // 如果发生过广播，则由广播唤醒当前 future，把 `notify_one` permit
+                    // 留给其他 waiter。
                     if get_num_notify_waiters_calls(curr) != *notify_waiters_calls {
                         *state = State::Done;
                         continue 'outer_loop;
                     }
 
-                    // Optimistically try acquiring a pending notification
+                    // 乐观尝试取得一个 pending notification。
                     let res = notify.state.compare_exchange(
                         set_state(curr, NOTIFIED),
                         set_state(curr, EMPTY),
@@ -1160,20 +1089,18 @@ impl NotifiedProject<'_> {
                     );
 
                     if res.is_ok() {
-                        // Acquired the notification
+                        // 已取得通知。
                         *state = State::Done;
                         continue 'outer_loop;
                     }
 
-                    // Clone the waker before locking, a waker clone can be
-                    // triggering arbitrary code.
+                    // 加锁前 clone waker，因为 clone waker 可能触发任意代码。
                     let waker = waker.cloned();
 
-                    // Acquire the lock and attempt to transition to the waiting
-                    // state.
+                    // 获取锁，并尝试转换到 waiting 状态。
                     let mut waiters = notify.waiters.lock();
 
-                    // Reload the state with the lock held
+                    // 在持锁状态下重新加载状态。
                     let mut curr = notify.state.load(SeqCst);
 
                     // 持锁后再次检查广播计数，覆盖“读取快照之后、入队之前”发生的
@@ -1183,11 +1110,11 @@ impl NotifiedProject<'_> {
                         continue 'outer_loop;
                     }
 
-                    // Transition the state to WAITING.
+                    // 将状态转换到 WAITING。
                     loop {
                         match get_state(curr) {
                             EMPTY => {
-                                // Transition to WAITING
+                                // 转换到 WAITING。
                                 let res = notify.state.compare_exchange(
                                     set_state(curr, EMPTY),
                                     set_state(curr, WAITING),
@@ -1204,7 +1131,7 @@ impl NotifiedProject<'_> {
                             }
                             WAITING => break,
                             NOTIFIED => {
-                                // Try consuming the notification
+                                // 尝试消费通知。
                                 let res = notify.state.compare_exchange(
                                     set_state(curr, NOTIFIED),
                                     set_state(curr, EMPTY),
@@ -1214,7 +1141,7 @@ impl NotifiedProject<'_> {
 
                                 match res {
                                     Ok(_) => {
-                                        // Acquired the notification
+                                        // 已取得通知。
                                         *state = State::Done;
                                         continue 'outer_loop;
                                     }
@@ -1230,10 +1157,9 @@ impl NotifiedProject<'_> {
 
                     let mut old_waker = None;
                     if waker.is_some() {
-                        // Safety: called while locked.
+                        // Safety: 在持锁状态下调用。
                         //
-                        // The use of `old_waiter` here is not necessary, as the field is always
-                        // None when we reach this line.
+                        // 这里使用 `old_waiter` 并非必要，因为抵达这一行时该字段总是 None。
                         unsafe {
                             old_waker =
                                 waiter.waker.with_mut(|v| std::mem::replace(&mut *v, waker));
@@ -1258,8 +1184,7 @@ impl NotifiedProject<'_> {
                     }
 
                     if waiter.notification.load(Acquire).is_some() {
-                        // Safety: waiter is already unlinked and will not be shared again,
-                        // so we have an exclusive access to `waker`.
+                        // Safety: waiter 已经脱链，且不会再共享，因此我们对 `waker` 有独占访问权。
                         drop(unsafe { waiter.waker.with_mut(|waker| (*waker).take()) });
 
                         waiter.notification.clear();
@@ -1267,24 +1192,21 @@ impl NotifiedProject<'_> {
                         return Poll::Ready(());
                     }
 
-                    // Our waiter was not notified, implying it is still stored in a waiter
-                    // list (guarded by `notify.waiters`). In order to access the waker
-                    // fields, we must acquire the lock.
+                    // 当前 waiter 尚未被通知，说明它仍存储在某个 waiter list 中
+                    //（由 `notify.waiters` 保护）。要访问 waker 字段，必须先获取锁。
 
                     let mut old_waker = None;
                     let mut waiters = notify.waiters.lock();
 
-                    // We hold the lock and notifications are set only with the lock held,
-                    // so this can be relaxed, because the happens-before relationship is
-                    // established through the mutex.
+                    // 当前持有锁，且通知也只会在持锁时设置，因此这里可以使用 relaxed；
+                    // happens-before 关系通过 mutex 建立。
                     if waiter.notification.load(Relaxed).is_some() {
-                        // Safety: waiter is already unlinked and will not be shared again,
-                        // so we have an exclusive access to `waker`.
+                        // Safety: waiter 已经脱链，且不会再共享，因此我们对 `waker` 有独占访问权。
                         old_waker = unsafe { waiter.waker.with_mut(|waker| (*waker).take()) };
 
                         waiter.notification.clear();
 
-                        // Drop the old waker after releasing the lock.
+                        // 释放锁后再 drop 旧 waker。
                         drop(waiters);
                         drop(old_waker);
 
@@ -1292,27 +1214,25 @@ impl NotifiedProject<'_> {
                         return Poll::Ready(());
                     }
 
-                    // Load the state with the lock held.
+                    // 在持锁状态下加载状态。
                     let curr = notify.state.load(SeqCst);
 
                     if get_num_notify_waiters_calls(curr) != *notify_waiters_calls {
-                        // Before we add a waiter to the list we check if these numbers are
-                        // different while holding the lock. If these numbers are different now,
-                        // it means that there is a call to `notify_waiters` in progress and this
-                        // waiter must be contained by a guarded list used in `notify_waiters`.
-                        // We can treat the waiter as notified and remove it from the list, as
-                        // it would have been notified in the `notify_waiters` call anyways.
+                        // 把 waiter 加入列表前，我们会在持锁状态下检查这些数字是否不同。
+                        // 如果现在不同，说明有一次 `notify_waiters` 调用正在进行，并且该 waiter
+                        // 必然包含在 `notify_waiters` 使用的 guarded list 中。可以把该 waiter
+                        // 视为已通知并从列表移除，因为它无论如何都会在 `notify_waiters` 调用中被通知。
 
-                        // Safety: we hold the lock, so we can modify the waker.
+                        // Safety: 我们持有锁，因此可以修改 waker。
                         old_waker = unsafe { waiter.waker.with_mut(|waker| (*waker).take()) };
 
-                        // Safety: we hold the lock, so we have an exclusive access to the list.
-                        // The list is used in `notify_waiters`, so it must be guarded.
+                        // Safety: 我们持有锁，因此对列表有独占访问权。
+                        // 该列表由 `notify_waiters` 使用，所以它一定是 guarded。
                         unsafe { waiters.remove(NonNull::from(waiter)) };
 
                         *state = State::Done;
                     } else {
-                        // Safety: we hold the lock, so we can modify the waker.
+                        // Safety: 我们持有锁，因此可以修改 waker。
                         unsafe {
                             waiter.waker.with_mut(|v| {
                                 if let Some(waker) = waker {
@@ -1327,21 +1247,18 @@ impl NotifiedProject<'_> {
                             });
                         }
 
-                        // Drop the old waker after releasing the lock.
+                        // 释放锁后再 drop 旧 waker。
                         drop(waiters);
                         drop(old_waker);
 
                         return Poll::Pending;
                     }
 
-                    // Explicit drop of the lock to indicate the scope that the
-                    // lock is held. Because holding the lock is required to
-                    // ensure safe access to fields not held within the lock, it
-                    // is helpful to visualize the scope of the critical
-                    // section.
+                    // 显式 drop 锁，以标示锁的持有作用域。由于必须持有锁才能安全访问
+                    // 未包含在锁内的字段，明确 critical section 的作用域有助于理解。
                     drop(waiters);
 
-                    // Drop the old waker after releasing the lock.
+                    // 释放锁后再 drop 旧 waker。
                     drop(old_waker);
                 }
                 State::Done => {
@@ -1364,22 +1281,19 @@ impl NotifiedProject<'_> {
             ..
         } = self;
 
-        // This is where we ensure safety. The `Notified` value is being
-        // dropped, which means we must ensure that the waiter entry is no
-        // longer stored in the linked list.
+        // 这里负责保证安全性。`Notified` 值正在被 drop，因此必须确保 waiter 条目
+        // 不再存储在 linked list 中。
         if matches!(*state, State::Waiting) {
             let mut waiters = notify.waiters.lock();
             let mut notify_state = notify.state.load(SeqCst);
 
-            // We hold the lock, so this field is not concurrently accessed by
-            // `notify_*` functions and we can use the relaxed ordering.
+            // 我们持有锁，所以该字段不会被 `notify_*` 函数并发访问，可以使用 relaxed ordering。
             let notification = waiter.notification.load(Relaxed);
 
-            // remove the entry from the list (if not already removed)
+            // 从列表中移除该条目（如果尚未被移除）。
             //
-            // Safety: we hold the lock, so we have an exclusive access to every list the
-            // waiter may be contained in. If the node is not contained in the `waiters`
-            // list, then it is contained by a guarded list used by `notify_waiters`.
+            // Safety: 我们持有锁，因此对 waiter 可能所在的每个列表都有独占访问权。
+            // 如果该节点不在 `waiters` 列表中，则它包含在 `notify_waiters` 使用的 guarded list 中。
             unsafe { waiters.remove(NonNull::from(waiter)) };
 
             if waiters.is_empty() && get_state(notify_state) == WAITING {
@@ -1387,9 +1301,8 @@ impl NotifiedProject<'_> {
                 notify.state.store(notify_state, SeqCst);
             }
 
-            // See if the node was notified but not received. In this case, if
-            // the notification was triggered via `notify_one`, it must be sent
-            // to the next waiter.
+            // 检查该节点是否已被通知但尚未接收。此时如果通知由 `notify_one` 触发，
+            // 必须将它发送给下一个 waiter。
             if let Some(Notification::One(strategy)) = notification {
                 // 取消已经收到 `notify_one` 的 future 时，单个通知不能丢失；
                 // 它会按原策略转交给下一个等待者，或在没有等待者时存回 `NOTIFIED` permit。
@@ -1406,7 +1319,7 @@ impl NotifiedProject<'_> {
 
 /// # Safety
 ///
-/// `Waiter` is forced to be !Unpin.
+/// `Waiter` 被强制设为 !Unpin。
 ///
 /// 等待节点在 `Notified`/`OwnedNotified` 被 pin 后地址稳定；所有 intrusive list
 /// 访问都需要持有 `Notify::waiters` 锁或处于节点已脱链后的独占阶段。
@@ -1429,10 +1342,9 @@ unsafe impl linked_list::Link for Waiter {
 
 fn is_unpin<T: Unpin>() {}
 
-/// A guard that provides exclusive access to a `Notify`'s internal
-/// waiters list.
+/// 对 `Notify` 内部 waiter list 提供独占访问的 guard。
 ///
-/// While this guard is held, the `Notify` instance's waiter list is locked.
+/// 持有该 guard 期间，`Notify` 实例的 waiter list 会保持锁定。
 pub(crate) struct NotifyGuard<'a> {
     /// 被保护的 `Notify`，用于在持锁状态下执行广播。
     guarded_notify: &'a Notify,

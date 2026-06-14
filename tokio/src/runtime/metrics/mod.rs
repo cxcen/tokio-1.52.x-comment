@@ -6,7 +6,7 @@
 //! - worker 数量
 //! - 任务数量
 //! - 全局/本地队列深度
-//! - park / unpark / busy duration
+//! - park / unpark / busy duration（忙碌时长）
 //! - poll 时间分布
 //!
 //! 从分层上看：
@@ -19,8 +19,8 @@
 //!   - 每个 worker 维度的底层原子指标
 //! - `SchedulerMetrics`
 //!   - 调度器级别的共享指标
-//! - `Histogram*`
-//!   - poll 时间等分布型指标的桶结构与配置
+//! - `Histogram*` 类型
+//!   - poll 时间等分布型指标的 bucket 结构与配置
 //!
 //! **注意**：这是一个 [unstable API][unstable]。
 //! 此模块中的公开 API 在 1.x 版本中仍可能发生变化。

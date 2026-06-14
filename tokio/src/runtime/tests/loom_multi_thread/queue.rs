@@ -45,7 +45,7 @@ fn basic() {
                 n += 1;
             }
 
-            // Push another task
+            // Push 另一个 task。
             let (task, _) = unowned(async {});
             local.push_back_or_overflow(task, &inject, &mut stats);
 
@@ -87,7 +87,7 @@ fn steal_overflow() {
 
         let mut n = 0;
 
-        // push a task, pop a task
+        // push 一个 task，再 pop 一个 task。
         let (task, _) = unowned(async {});
         local.push_back_or_overflow(task, &inject, &mut stats);
 
@@ -138,7 +138,7 @@ fn multi_stealer() {
         let inject = RefCell::new(vec![]);
         let mut stats = new_stats();
 
-        // Push work
+        // Push 工作项。
         for _ in 0..NUM_TASKS {
             let (task, _) = unowned(async {});
             local.push_back_or_overflow(task, &inject, &mut stats);
@@ -174,7 +174,7 @@ fn chained_steal() {
         let (s2, mut l2) = queue::local();
         let inject = RefCell::new(vec![]);
 
-        // Load up some tasks
+        // 装入一些 task。
         for _ in 0..4 {
             let (task, _) = unowned(async {});
             l1.push_back_or_overflow(task, &inject, &mut stats);
@@ -183,7 +183,7 @@ fn chained_steal() {
             l2.push_back_or_overflow(task, &inject, &mut stats);
         }
 
-        // Spawn a task to steal from **our** queue
+        // Spawn 一个 task，从**我们的**队列中窃取。
         let th = thread::spawn(move || {
             let mut stats = new_stats();
             let (_, mut local) = queue::local();
@@ -192,7 +192,7 @@ fn chained_steal() {
             while local.pop().is_some() {}
         });
 
-        // Drain our tasks, then attempt to steal
+        // 清空我们的 task，然后尝试窃取。
         while l1.pop().is_some() {}
 
         s2.steal_into(&mut l1, &mut stats);

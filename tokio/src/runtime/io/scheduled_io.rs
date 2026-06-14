@@ -45,18 +45,18 @@ use std::task::{Context, Poll, Waker};
 ///
 /// Intel Sandy Bridge 起，空间预取器每次拉取两条 64 字节缓存行（共 128 字节），
 /// 因此 x86_64 / aarch64 / powerpc64 需要对齐到 128 字节。
-// Sources:
+// 来源：
 // - https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-optimization-manual.pdf
 // - https://github.com/facebook/folly/blob/1b5288e6eea6df074758f877c849b6e73bbb9fbb/folly/lang/Align.h#L107
 //
 // ARM big.LITTLE 架构的"大核"缓存行为 128 字节。
 //
-// Sources:
+// 来源：
 // - https://www.mono-project.com/news/2016/09/12/arm64-icache/
 //
 // powerpc64 缓存行为 128 字节。
 //
-// Sources:
+// 来源：
 // - https://github.com/golang/go/blob/3dd58676054223962cd915bb0934d1f9f489d4d2/src/internal/cpu/cpu_ppc64x.go#L9
 #[cfg_attr(
     any(
@@ -66,9 +66,9 @@ use std::task::{Context, Poll, Waker};
     ),
     repr(align(128))
 )]
-// arm, mips, mips64, sparc, and hexagon have 32-byte cache line size.
+// arm、mips、mips64、sparc 和 hexagon 的缓存行大小为 32 字节。
 //
-// Sources:
+// 来源：
 // - https://github.com/golang/go/blob/3dd58676054223962cd915bb0934d1f9f489d4d2/src/internal/cpu/cpu_arm.go#L7
 // - https://github.com/golang/go/blob/3dd58676054223962cd915bb0934d1f9f489d4d2/src/internal/cpu/cpu_mips.go#L7
 // - https://github.com/golang/go/blob/3dd58676054223962cd915bb0934d1f9f489d4d2/src/internal/cpu/cpu_mipsle.go#L7
@@ -85,26 +85,26 @@ use std::task::{Context, Poll, Waker};
     ),
     repr(align(32))
 )]
-// m68k has 16-byte cache line size.
+// m68k 的缓存行大小为 16 字节。
 //
-// Sources:
+// 来源：
 // - https://github.com/torvalds/linux/blob/3516bd729358a2a9b090c1905bd2a3fa926e24c6/arch/m68k/include/asm/cache.h#L9
 #[cfg_attr(target_arch = "m68k", repr(align(16)))]
-// s390x has 256-byte cache line size.
+// s390x 的缓存行大小为 256 字节。
 //
-// Sources:
+// 来源：
 // - https://github.com/golang/go/blob/3dd58676054223962cd915bb0934d1f9f489d4d2/src/internal/cpu/cpu_s390x.go#L7
 // - https://github.com/torvalds/linux/blob/3516bd729358a2a9b090c1905bd2a3fa926e24c6/arch/s390/include/asm/cache.h#L13
 #[cfg_attr(target_arch = "s390x", repr(align(256)))]
-// x86, riscv, wasm, and sparc64 have 64-byte cache line size.
+// x86、riscv、wasm 和 sparc64 的缓存行大小为 64 字节。
 //
-// Sources:
+// 来源：
 // - https://github.com/golang/go/blob/dda2991c2ea0c5914714469c4defc2562a907230/src/internal/cpu/cpu_x86.go#L9
 // - https://github.com/golang/go/blob/3dd58676054223962cd915bb0934d1f9f489d4d2/src/internal/cpu/cpu_wasm.go#L7
 // - https://github.com/torvalds/linux/blob/3516bd729358a2a9b090c1905bd2a3fa926e24c6/arch/sparc/include/asm/cache.h#L19
 // - https://github.com/torvalds/linux/blob/3516bd729358a2a9b090c1905bd2a3fa926e24c6/arch/riscv/include/asm/cache.h#L10
 //
-// All others are assumed to have 64-byte cache line size.
+// 其他所有架构假定缓存行大小为 64 字节。
 #[cfg_attr(
     not(any(
         target_arch = "x86_64",
@@ -133,7 +133,7 @@ pub(crate) struct ScheduledIo {
     /// 位域布局（从低位到高位）：
     ///
     /// ```text
-    /// | shutdown (1 bit) | driver tick (15 bits) | readiness (16 bits) |
+    /// | shutdown（1 bit） | driver tick（15 bits） | readiness（16 bits） |
     /// |------------------+-----------------------+---------------------|
     /// | bit 31           | bits 16..30           | bits 0..15          |
     /// ```
@@ -277,9 +277,9 @@ enum State {
 
 // `ScheduledIo::readiness`（`AtomicUsize`）的位域布局：
 //
-// | shutdown | driver tick | readiness |
-// |----------+-------------+-----------|
-// |   1 bit  |   15 bits   |  16 bits  |
+// | shutdown（关闭） | driver tick（驱动 tick） | readiness（就绪） |
+// |------------------+--------------------------+------------------|
+// |  1 位            |   15 位                  |  16 位           |
 //
 // 三个位域从低位到高位依次排列，使用 `bit::Pack` 工具类型进行打包/解包操作。
 

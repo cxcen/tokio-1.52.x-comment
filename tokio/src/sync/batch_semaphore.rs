@@ -1,20 +1,14 @@
 #![cfg_attr(not(feature = "sync"), allow(unreachable_pub, dead_code))]
-//! # Implementation Details.
+//! # 实现细节
 //!
-//! The semaphore is implemented using an intrusive linked list of waiters. An
-//! atomic counter tracks the number of available permits. If the semaphore does
-//! not contain the required number of permits, the task attempting to acquire
-//! permits places its waker at the end of a queue. When new permits are made
-//! available (such as by releasing an initial acquisition), they are assigned
-//! to the task at the front of the queue, waking that task if its requested
-//! number of permits is met.
+//! semaphore 使用 intrusive linked list 存储 waiter。一个原子计数器跟踪可用 permit 数量。
+//! 如果 semaphore 不包含所需数量的 permit，尝试获取 permit 的任务会把自己的 waker 放在队列尾部。
+//! 当新 permit 变为可用时（例如释放一次先前获取的 permit），它们会分配给队首任务；
+//! 如果满足该任务请求的 permit 数，就唤醒该任务。
 //!
-//! Because waiters are enqueued at the back of the linked list and dequeued
-//! from the front, the semaphore is fair. Tasks trying to acquire large numbers
-//! of permits at a time will always be woken eventually, even if many other
-//! tasks are acquiring smaller numbers of permits. This means that in a
-//! use-case like tokio's read-write lock, writers will not be starved by
-//! readers.
+//! 由于 waiter 从 linked list 后端入队、从前端出队，semaphore 是公平的。
+//! 一次尝试获取大量 permit 的任务最终总会被唤醒，即使许多其他任务正在获取更少的 permit。
+//! 这意味着在 Tokio 读写锁这类用例中，writer 不会被 reader 饿死。
 //!
 //! # 实现说明
 //!
@@ -38,14 +32,14 @@ use std::sync::atomic::Ordering::*;
 use std::task::{ready, Context, Poll, Waker};
 use std::{cmp, fmt};
 
-/// An asynchronous counting semaphore which permits waiting on multiple permits at once.
+/// 允许一次等待多个 permit 的异步计数 semaphore。
 pub(crate) struct Semaphore {
     /// 等待者队列及其关闭标志。
     ///
     /// 持有该锁时才能访问 `Waiter::waker` 和 intrusive list 指针。
     waiters: Mutex<Waitlist>,
 
-    /// The current number of available permits in the semaphore.
+    /// semaphore 中当前可用 permit 数量。
     ///
     /// 低位用于 `CLOSED`，因此真实许可数需要右移 `PERMIT_SHIFT`。
     permits: AtomicUsize,
@@ -62,23 +56,22 @@ struct Waitlist {
     closed: bool,
 }
 
-/// Error returned from the [`Semaphore::try_acquire`] function.
+/// [`Semaphore::try_acquire`] 函数返回的错误。
 ///
 /// [`Semaphore::try_acquire`]: crate::sync::Semaphore::try_acquire
 #[derive(Debug, PartialEq, Eq)]
 pub enum TryAcquireError {
-    /// The semaphore has been [closed] and cannot issue new permits.
+    /// semaphore 已经[关闭][closed]，无法发放新 permit。
     ///
     /// [closed]: crate::sync::Semaphore::close
     Closed,
 
-    /// The semaphore has no available permits.
+    /// semaphore 没有可用 permit。
     NoPermits,
 }
-/// Error returned from the [`Semaphore::acquire`] function.
+/// [`Semaphore::acquire`] 函数返回的错误。
 ///
-/// An `acquire` operation can only fail if the semaphore has been
-/// [closed].
+/// `acquire` 操作只有在 semaphore 已经[关闭][closed]时才会失败。
 ///
 /// [closed]: crate::sync::Semaphore::close
 /// [`Semaphore::acquire`]: crate::sync::Semaphore::acquire
@@ -95,41 +88,38 @@ pub(crate) struct Acquire<'a> {
     queued: bool,
 }
 
-/// An entry in the wait queue.
+/// 等待队列中的条目。
 struct Waiter {
-    /// The current state of the waiter.
+    /// waiter 的当前状态。
     ///
-    /// This is either the number of remaining permits required by
-    /// the waiter, or a flag indicating that the waiter is not yet queued.
+    /// 它要么是该 waiter 仍然需要的 permit 数量，要么是表示该 waiter 尚未入队的标志。
     ///
     /// 这里保存的是未左移的许可数；只有 `Semaphore::permits` 计数器会携带标志位。
     state: AtomicUsize,
 
-    /// The waker to notify the task awaiting permits.
+    /// 用于通知等待 permit 的任务的 waker。
     ///
     /// # Safety
     ///
-    /// This may only be accessed while the wait queue is locked.
+    /// 只有在等待队列已锁定时才能访问。
     waker: UnsafeCell<Option<Waker>>,
 
-    /// Intrusive linked-list pointers.
+    /// Intrusive linked-list 指针。
     ///
     /// # Safety
     ///
-    /// This may only be accessed while the wait queue is locked.
+    /// 只有在等待队列已锁定时才能访问。
     ///
-    /// TODO: Ideally, we would be able to use loom to enforce that
-    /// this isn't accessed concurrently. However, it is difficult to
-    /// use a `UnsafeCell` here, since the `Link` trait requires _returning_
-    /// references to `Pointers`, and `UnsafeCell` requires that checked access
-    /// take place inside a closure. We should consider changing `Pointers` to
-    /// use `UnsafeCell` internally.
+    /// TODO：理想情况下，我们应能使用 loom 强制保证这里不会被并发访问。
+    /// 但这里很难使用 `UnsafeCell`，因为 `Link` trait 要求_返回_指向 `Pointers` 的引用，
+    /// 而 `UnsafeCell` 要求受检查的访问发生在闭包内部。应考虑把 `Pointers` 改成内部使用
+    /// `UnsafeCell`。
     pointers: linked_list::Pointers<Waiter>,
 
     #[cfg(all(tokio_unstable, feature = "tracing"))]
     ctx: trace::AsyncOpTracingCtx,
 
-    /// Should not be `Unpin`.
+    /// 不应为 `Unpin`。
     _p: PhantomPinned,
 }
 
@@ -142,23 +132,20 @@ generate_addr_of_methods! {
 }
 
 impl Semaphore {
-    /// The maximum number of permits which a semaphore can hold.
+    /// semaphore 可持有的最大 permit 数。
     ///
-    /// Note that this reserves three bits of flags in the permit counter, but
-    /// we only actually use one of them. However, the previous semaphore
-    /// implementation used three bits, so we will continue to reserve them to
-    /// avoid a breaking change if additional flags need to be added in the
-    /// future.
+    /// 注意，这会在 permit 计数器中保留三个 flag bit，但实际上只使用其中一个。
+    /// 不过先前 semaphore 实现使用三个 bit，因此会继续保留它们，避免未来需要添加更多 flag
+    /// 时造成破坏性变化。
     pub(crate) const MAX_PERMITS: usize = usize::MAX >> 3;
     const CLOSED: usize = 1;
-    // The least-significant bit in the number of permits is reserved to use
-    // as a flag indicating that the semaphore has been closed. Consequently
-    // PERMIT_SHIFT is used to leave that bit for that purpose.
+    // permit 数量中的最低有效 bit 保留为 flag，用于表示 semaphore 已关闭。
+    // 因此使用 PERMIT_SHIFT 为该用途留出这个 bit。
     const PERMIT_SHIFT: usize = 1;
 
-    /// Creates a new semaphore with the initial number of permits
+    /// 创建一个带初始 permit 数的新 semaphore。
     ///
-    /// Maximum number of permits on 32-bit platforms is `1<<29`.
+    /// 32-bit 平台上的最大 permit 数为 `1<<29`。
     pub(crate) fn new(permits: usize) -> Self {
         assert!(
             permits <= Self::MAX_PERMITS,
@@ -197,9 +184,9 @@ impl Semaphore {
         }
     }
 
-    /// Creates a new semaphore with the initial number of permits.
+    /// 创建一个带初始 permit 数的新 semaphore。
     ///
-    /// Maximum number of permits on 32-bit platforms is `1<<29`.
+    /// 32-bit 平台上的最大 permit 数为 `1<<29`。
     #[cfg(not(all(loom, test)))]
     pub(crate) const fn const_new(permits: usize) -> Self {
         assert!(permits <= Self::MAX_PERMITS);
@@ -215,7 +202,7 @@ impl Semaphore {
         }
     }
 
-    /// Creates a new closed semaphore with 0 permits.
+    /// 创建一个带 0 个 permit 的新 closed semaphore。
     pub(crate) fn new_closed() -> Self {
         Self {
             permits: AtomicUsize::new(Self::CLOSED),
@@ -228,7 +215,7 @@ impl Semaphore {
         }
     }
 
-    /// Creates a new closed semaphore with 0 permits.
+    /// 创建一个带 0 个 permit 的新 closed semaphore。
     #[cfg(not(all(loom, test)))]
     pub(crate) const fn const_new_closed() -> Self {
         Self {
@@ -242,34 +229,31 @@ impl Semaphore {
         }
     }
 
-    /// Returns the current number of available permits.
+    /// 返回当前可用 permit 数。
     pub(crate) fn available_permits(&self) -> usize {
         self.permits.load(Acquire) >> Self::PERMIT_SHIFT
     }
 
-    /// Adds `added` new permits to the semaphore.
+    /// 向 semaphore 添加 `added` 个新 permit。
     ///
-    /// The maximum number of permits is `usize::MAX >> 3`, and this function will panic if the limit is exceeded.
+    /// permit 最大数量为 `usize::MAX >> 3`；如果超过该限制，该函数会 panic。
     pub(crate) fn release(&self, added: usize) {
         if added == 0 {
             return;
         }
 
-        // Assign permits to the wait queue
+        // 将 permit 分配给等待队列。
         self.add_permits_locked(added, self.waiters.lock());
     }
 
-    /// Closes the semaphore. This prevents the semaphore from issuing new
-    /// permits and notifies all pending waiters.
+    /// 关闭 semaphore。
+    /// 这会阻止 semaphore 发放新 permit，并通知所有 pending waiter。
     pub(crate) fn close(&self) {
         let mut waiters = self.waiters.lock();
-        // If the semaphore's permits counter has enough permits for an
-        // unqueued waiter to acquire all the permits it needs immediately,
-        // it won't touch the wait list. Therefore, we have to set a bit on
-        // the permit counter as well. However, we must do this while
-        // holding the lock --- otherwise, if we set the bit and then wait
-        // to acquire the lock we'll enter an inconsistent state where the
-        // permit counter is closed, but the wait list is not.
+        // 如果 semaphore 的 permit 计数器有足够 permit，让尚未入队的 waiter 立即获取所需的所有
+        // permit，它不会触碰等待列表。因此，必须同时在 permit 计数器上设置一个 bit。
+        // 但这必须在持锁时完成；否则，如果先设置 bit 再等待获取锁，就会进入不一致状态：
+        // permit 计数器已关闭，但等待列表尚未关闭。
         self.permits.fetch_or(Self::CLOSED, Release);
         waiters.closed = true;
         while let Some(mut waiter) = waiters.queue.pop_back() {
@@ -280,7 +264,7 @@ impl Semaphore {
         }
     }
 
-    /// Returns true if the semaphore is closed.
+    /// 如果 semaphore 已关闭，则返回 true。
     pub(crate) fn is_closed(&self) -> bool {
         self.permits.load(Acquire) & Self::CLOSED == Self::CLOSED
     }
@@ -294,12 +278,12 @@ impl Semaphore {
         let num_permits = num_permits << Self::PERMIT_SHIFT;
         let mut curr = self.permits.load(Acquire);
         loop {
-            // Has the semaphore closed?
+            // semaphore 是否已关闭？
             if curr & Self::CLOSED == Self::CLOSED {
                 return Err(TryAcquireError::Closed);
             }
 
-            // Are there enough permits remaining?
+            // 剩余 permit 是否足够？
             if curr < num_permits {
                 return Err(TryAcquireError::NoPermits);
             }
@@ -308,7 +292,7 @@ impl Semaphore {
 
             match self.permits.compare_exchange(curr, next, AcqRel, Acquire) {
                 Ok(_) => {
-                    // TODO: Instrument once issue has been solved
+                    // TODO：issue 解决后添加 instrument。
                     return Ok(());
                 }
                 Err(actual) => curr = actual,
@@ -320,11 +304,9 @@ impl Semaphore {
         Acquire::new(self, num_permits)
     }
 
-    /// Release `rem` permits to the semaphore's wait list, starting from the
-    /// end of the queue.
+    /// 从队列末端开始，把 `rem` 个 permit 释放给 semaphore 的等待列表。
     ///
-    /// If `rem` exceeds the number of permits needed by the wait list, the
-    /// remainder are assigned back to the semaphore.
+    /// 如果 `rem` 超过等待列表所需的 permit 数，剩余部分会分配回 semaphore。
     fn add_permits_locked(&self, mut rem: usize, waiters: MutexGuard<'_, Waitlist>) {
         // # 发放顺序
         //
@@ -336,7 +318,7 @@ impl Semaphore {
         while rem > 0 {
             let mut waiters = lock.take().unwrap_or_else(|| self.waiters.lock());
             'inner: while wakers.can_push() {
-                // Was the waiter assigned enough permits to wake it?
+                // waiter 是否已经分配到足够 permit，可以被唤醒？
                 match waiters.queue.last() {
                     Some(waiter) => {
                         if !waiter.assign_permits(&mut rem) {
@@ -345,8 +327,8 @@ impl Semaphore {
                     }
                     None => {
                         is_empty = true;
-                        // If we assigned permits to all the waiters in the queue, and there are
-                        // still permits left over, assign them back to the semaphore.
+                        // 如果已经为队列中所有 waiter 分配 permit，但仍有剩余 permit，
+                        // 则把剩余 permit 分配回 semaphore。
                         break 'inner;
                     }
                 };
@@ -374,7 +356,7 @@ impl Semaphore {
                     Self::MAX_PERMITS
                 );
 
-                // add remaining permits back
+                // 把剩余 permit 加回去。
                 #[cfg(all(tokio_unstable, feature = "tracing"))]
                 self.resource_span.in_scope(|| {
                     tracing::trace!(
@@ -396,10 +378,9 @@ impl Semaphore {
         assert_eq!(rem, 0);
     }
 
-    /// Decrease a semaphore's permits by a maximum of `n`.
+    /// 最多减少 semaphore 的 `n` 个 permit。
     ///
-    /// If there are insufficient permits and it's not possible to reduce by `n`,
-    /// return the number of permits that were actually reduced.
+    /// 如果 permit 不足，无法减少 `n` 个，则返回实际减少的 permit 数。
     pub(crate) fn forget_permits(&self, n: usize) -> usize {
         if n == 0 {
             return 0;
@@ -437,11 +418,10 @@ impl Semaphore {
         };
 
         let mut lock = None;
-        // First, try to take the requested number of permits from the
-        // semaphore.
+        // 首先尝试从 semaphore 取得请求数量的 permit。
         let mut curr = self.permits.load(Acquire);
         let mut waiters = loop {
-            // Has the semaphore closed?
+            // semaphore 是否已关闭？
             if curr & Self::CLOSED > 0 {
                 return Poll::Ready(Err(AcquireError::closed()));
             }
@@ -459,13 +439,10 @@ impl Semaphore {
             };
 
             if remaining > 0 && lock.is_none() {
-                // No permits were immediately available, so this permit will
-                // (probably) need to wait. We'll need to acquire a lock on the
-                // wait queue before continuing. We need to do this _before_ the
-                // CAS that sets the new value of the semaphore's `permits`
-                // counter. Otherwise, if we subtract the permits and then
-                // acquire the lock, we might miss additional permits being
-                // added while waiting for the lock.
+                // 没有 permit 可立即使用，所以这个 permit（可能）需要等待。
+                // 继续前需要获取等待队列的锁。必须在设置 semaphore `permits` 计数器新值的 CAS
+                // _之前_完成这件事。否则，如果先扣减 permit 再获取锁，等待锁期间新增的 permit
+                // 可能被错过。
                 lock = Some(self.waiters.lock());
             }
 
@@ -521,11 +498,11 @@ impl Semaphore {
         assert_eq!(acquired, 0);
         let mut old_waker = None;
 
-        // Otherwise, register the waker & enqueue the node.
+        // 否则，注册 waker 并将节点入队。
         node.waker.with_mut(|waker| {
-            // Safety: the wait list is locked, so we may modify the waker.
+            // Safety: 等待列表已锁定，因此可以修改 waker。
             let waker = unsafe { &mut *waker };
-            // Do we need to register the new waker?
+            // 是否需要注册新的 waker？
             if waker
                 .as_ref()
                 .map_or(true, |waker| !waker.will_wake(cx.waker()))
@@ -534,7 +511,7 @@ impl Semaphore {
             }
         });
 
-        // If the waiter is not already in the wait queue, enqueue it.
+        // 如果 waiter 尚未在等待队列中，则将其入队。
         if !queued {
             let node = unsafe {
                 // Safety: `Acquire` 被 pin 后，嵌入的 `Waiter` 地址在 future 完成或 drop 前稳定。
@@ -575,9 +552,9 @@ impl Waiter {
         }
     }
 
-    /// Assign permits to the waiter.
+    /// 向 waiter 分配 permit。
     ///
-    /// Returns `true` if the waiter should be removed from the queue
+    /// 如果该 waiter 应从队列中移除，则返回 `true`。
     fn assign_permits(&self, n: &mut usize) -> bool {
         let mut curr = self.state.load(Acquire);
         loop {
@@ -617,7 +594,7 @@ impl Future for Acquire<'_> {
 
         let (node, semaphore, needed, queued) = self.project();
 
-        // First, ensure the current task has enough budget to proceed.
+        // 首先确保当前任务有足够 budget 继续执行。
         #[cfg(all(tokio_unstable, feature = "tracing"))]
         let coop = ready!(trace_poll_op!(
             "poll_acquire",
@@ -696,7 +673,7 @@ impl<'a> Acquire<'a> {
     fn project(self: Pin<&mut Self>) -> (Pin<&mut Waiter>, &Semaphore, usize, &mut bool) {
         fn is_unpin<T: Unpin>() {}
         unsafe {
-            // Safety: all fields other than `node` are `Unpin`
+            // Safety: 除 `node` 外的所有字段都是 `Unpin`。
 
             is_unpin::<&Semaphore>();
             is_unpin::<&mut bool>();
@@ -715,20 +692,17 @@ impl<'a> Acquire<'a> {
 
 impl Drop for Acquire<'_> {
     fn drop(&mut self) {
-        // If the future is completed, there is no node in the wait list, so we
-        // can skip acquiring the lock.
+        // 如果 future 已完成，等待列表中就没有节点，因此可以跳过获取锁。
         if !self.queued {
             return;
         }
 
-        // This is where we ensure safety. The future is being dropped,
-        // which means we must ensure that the waiter entry is no longer stored
-        // in the linked list.
+        // 这里负责保证安全性。future 正在被 drop，因此必须确保 waiter 条目不再存储在 linked list 中。
         let mut waiters = self.semaphore.waiters.lock();
 
-        // remove the entry from the list
+        // 从列表中移除条目。
         let node = NonNull::from(&mut self.node);
-        // Safety: we have locked the wait list.
+        // Safety: 已锁定等待列表。
         unsafe { waiters.queue.remove(node) };
 
         let acquired_permits = self.num_permits - self.node.state.load(Acquire);
@@ -739,11 +713,10 @@ impl Drop for Acquire<'_> {
     }
 }
 
-// Safety: the `Acquire` future is not `Sync` automatically because it contains
-// a `Waiter`, which, in turn, contains an `UnsafeCell`. However, the
-// `UnsafeCell` is only accessed when the future is borrowed mutably (either in
-// `poll` or in `drop`). Therefore, it is safe (although not particularly
-// _useful_) for the future to be borrowed immutably across threads.
+// Safety: `Acquire` future 不会自动是 `Sync`，因为它包含 `Waiter`，而 `Waiter`
+// 又包含 `UnsafeCell`。不过，`UnsafeCell` 只会在 future 被可变借用时访问
+//（在 `poll` 或 `drop` 中）。因此，future 跨线程不可变借用是安全的
+//（虽然并不特别_有用_）。
 unsafe impl Sync for Acquire<'_> {}
 
 // ===== impl AcquireError ====
@@ -765,15 +738,14 @@ impl std::error::Error for AcquireError {}
 // ===== impl TryAcquireError =====
 
 impl TryAcquireError {
-    /// Returns `true` if the error was caused by a closed semaphore.
-    #[allow(dead_code)] // may be used later!
+    /// 如果错误由 closed semaphore 导致，则返回 `true`。
+    #[allow(dead_code)] // 后续可能会使用。
     pub(crate) fn is_closed(&self) -> bool {
         matches!(self, TryAcquireError::Closed)
     }
 
-    /// Returns `true` if the error was caused by calling `try_acquire` on a
-    /// semaphore with no available permits.
-    #[allow(dead_code)] // may be used later!
+    /// 如果错误是因为在没有可用 permit 的 semaphore 上调用 `try_acquire` 导致，则返回 `true`。
+    #[allow(dead_code)] // 后续可能会使用。
     pub(crate) fn is_no_permits(&self) -> bool {
         matches!(self, TryAcquireError::NoPermits)
     }
@@ -792,7 +764,7 @@ impl std::error::Error for TryAcquireError {}
 
 /// # Safety
 ///
-/// `Waiter` is forced to be !Unpin.
+/// `Waiter` 被强制设为 !Unpin。
 ///
 /// 链表只保存指向已 pin `Acquire::node` 的裸指针；节点入队、脱链和指针访问都受
 /// `Semaphore::waiters` 锁保护。

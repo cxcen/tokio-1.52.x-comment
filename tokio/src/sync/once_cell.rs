@@ -8,29 +8,23 @@ use std::ops::Drop;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-// This file contains an implementation of an OnceCell. The principle
-// behind the safety of the cell is that any thread with an `&OnceCell` may
-// access the `value` field according the following rules:
+// 本文件包含 `OnceCell` 的实现。该 cell 的安全性原则是：任何持有 `&OnceCell`
+// 的线程都可以按以下规则访问 `value` 字段：
 //
-//  1. When `value_set` is false, the `value` field may be modified by the
-//     thread holding the permit on the semaphore.
-//  2. When `value_set` is true, the `value` field may be accessed immutably by
-//     any thread.
+//  1. 当 `value_set` 为 false 时，`value` 字段可以由持有 semaphore permit 的线程修改。
+//  2. 当 `value_set` 为 true 时，任何线程都可以不可变访问 `value` 字段。
 //
-// It is an invariant that if the semaphore is closed, then `value_set` is true.
-// The reverse does not necessarily hold — but if not, the semaphore may not
-// have any available permits.
+// 一个不变量是：如果 semaphore 已关闭，则 `value_set` 为 true。反过来不一定成立；
+// 但若反向不成立，semaphore 可能没有任何可用 permit。
 //
-// A thread with a `&mut OnceCell` may modify the value in any way it wants as
-// long as the invariants are upheld.
+// 持有 `&mut OnceCell` 的线程只要维持这些不变量，就可以用任意方式修改值。
 
-/// A thread-safe cell that can be written to only once.
+/// 只能写入一次的线程安全 cell。
 ///
-/// A `OnceCell` is typically used for global variables that need to be
-/// initialized once on first use, but need no further changes. The `OnceCell`
-/// in Tokio allows the initialization procedure to be asynchronous.
+/// `OnceCell` 通常用于全局变量：这些变量需要在首次使用时初始化一次，之后不再改变。
+/// Tokio 中的 `OnceCell` 允许初始化过程是异步的。
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```
 /// use tokio::sync::OnceCell;
@@ -48,7 +42,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// # }
 /// ```
 ///
-/// It is often useful to write a wrapper method for accessing the value.
+/// 为访问该值编写一个包装方法通常很有用。
 ///
 /// ```
 /// use tokio::sync::OnceCell;
@@ -123,7 +117,7 @@ impl<T> From<T> for OnceCell<T> {
 }
 
 impl<T> OnceCell<T> {
-    /// Creates a new empty `OnceCell` instance.
+    /// 创建一个新的空 `OnceCell` 实例。
     pub fn new() -> Self {
         OnceCell {
             value_set: AtomicBool::new(false),
@@ -132,17 +126,15 @@ impl<T> OnceCell<T> {
         }
     }
 
-    /// Creates a new empty `OnceCell` instance.
+    /// 创建一个新的空 `OnceCell` 实例。
     ///
-    /// Equivalent to `OnceCell::new`, except that it can be used in static
-    /// variables.
+    /// 与 `OnceCell::new` 等价，但可以用于静态变量。
     ///
-    /// When using the `tracing` [unstable feature], a `OnceCell` created with
-    /// `const_new` will not be instrumented. As such, it will not be visible
-    /// in [`tokio-console`]. Instead, [`OnceCell::new`] should be used to
-    /// create an instrumented object if that is needed.
+    /// 使用 `tracing` [unstable feature] 时，通过 `const_new` 创建的 `OnceCell`
+    /// 不会被 instrument，因此不会显示在 [`tokio-console`] 中。如果需要创建被
+    /// instrument 的对象，应改用 [`OnceCell::new`]。
     ///
-    /// # Example
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::OnceCell;
@@ -173,15 +165,14 @@ impl<T> OnceCell<T> {
         }
     }
 
-    /// Creates a new `OnceCell` that contains the provided value, if any.
+    /// 创建一个新的 `OnceCell`，并在存在提供值时包含该值。
     ///
-    /// If the `Option` is `None`, this is equivalent to `OnceCell::new`.
+    /// 如果 `Option` 为 `None`，则等价于 `OnceCell::new`。
     ///
     /// [`OnceCell::new`]: crate::sync::OnceCell::new
-    // Once https://github.com/rust-lang/rust/issues/73255 lands
-    // and tokio MSRV is bumped to the rustc version with it stabilised,
-    // we can make this function available in const context,
-    // by creating `Semaphore::const_new_closed`.
+    // 等 https://github.com/rust-lang/rust/issues/73255 落地，并且 tokio MSRV
+    // 提升到包含其稳定化的 rustc 版本后，可以通过创建 `Semaphore::const_new_closed`
+    // 让该函数可在 const 上下文中使用。
     pub fn new_with(value: Option<T>) -> Self {
         if let Some(v) = value {
             OnceCell::from(v)
@@ -190,14 +181,13 @@ impl<T> OnceCell<T> {
         }
     }
 
-    /// Creates a new `OnceCell` that contains the provided value.
+    /// 创建一个新的 `OnceCell`，其中包含提供的值。
     ///
-    /// # Example
+    /// # 示例
     ///
-    /// When using the `tracing` [unstable feature], a `OnceCell` created with
-    /// `const_new_with` will not be instrumented. As such, it will not be
-    /// visible in [`tokio-console`]. Instead, [`OnceCell::new_with`] should be
-    /// used to create an instrumented object if that is needed.
+    /// 使用 `tracing` [unstable feature] 时，通过 `const_new_with` 创建的 `OnceCell`
+    /// 不会被 instrument，因此不会显示在 [`tokio-console`] 中。如果需要创建被
+    /// instrument 的对象，应改用 [`OnceCell::new_with`]。
     ///
     /// ```
     /// use tokio::sync::OnceCell;
@@ -228,52 +218,47 @@ impl<T> OnceCell<T> {
         }
     }
 
-    /// Returns `true` if the `OnceCell` currently contains a value, and `false`
-    /// otherwise.
+    /// 如果 `OnceCell` 当前包含值，则返回 `true`；否则返回 `false`。
     pub fn initialized(&self) -> bool {
-        // Using acquire ordering so any threads that read a true from this
-        // atomic is able to read the value.
+        // 使用 acquire ordering，使任何从该原子读取到 true 的线程都能读取该值。
         self.value_set.load(Ordering::Acquire)
     }
 
-    /// Returns `true` if the `OnceCell` currently contains a value, and `false`
-    /// otherwise.
+    /// 如果 `OnceCell` 当前包含值，则返回 `true`；否则返回 `false`。
     fn initialized_mut(&mut self) -> bool {
         *self.value_set.get_mut()
     }
 
-    // SAFETY: The OnceCell must not be empty.
+    // SAFETY: OnceCell 不能为空。
     unsafe fn get_unchecked(&self) -> &T {
         unsafe { &*self.value.with(|ptr| (*ptr).as_ptr()) }
     }
 
-    // SAFETY: The OnceCell must not be empty.
+    // SAFETY: OnceCell 不能为空。
     unsafe fn get_unchecked_mut(&mut self) -> &mut T {
         // SAFETY:
         //
-        // 1. The caller guarantees that the OnceCell is initialized.
-        // 2. The `&mut self` guarantees that there are no other references to the value.
+        // 1. 调用方保证 OnceCell 已初始化。
+        // 2. `&mut self` 保证不存在指向该值的其他引用。
         unsafe { &mut *self.value.with_mut(|ptr| (*ptr).as_mut_ptr()) }
     }
 
     fn set_value(&self, value: T, permit: SemaphorePermit<'_>) -> &T {
-        // SAFETY: We are holding the only permit on the semaphore.
+        // SAFETY: 我们持有 semaphore 上唯一的 permit。
         unsafe {
             self.value.with_mut(|ptr| (*ptr).as_mut_ptr().write(value));
         }
 
-        // Using release ordering so any threads that read a true from this
-        // atomic is able to read the value we just stored.
+        // 使用 release ordering，使任何从该原子读取到 true 的线程都能读取刚刚存储的值。
         self.value_set.store(true, Ordering::Release);
         self.semaphore.close();
         permit.forget();
 
-        // SAFETY: We just initialized the cell.
+        // SAFETY: 刚刚已初始化该 cell。
         unsafe { self.get_unchecked() }
     }
 
-    /// Returns a reference to the value currently stored in the `OnceCell`, or
-    /// `None` if the `OnceCell` is empty.
+    /// 返回当前存储在 `OnceCell` 中的值引用；如果 `OnceCell` 为空，则返回 `None`。
     pub fn get(&self) -> Option<&T> {
         if self.initialized() {
             Some(unsafe { self.get_unchecked() })
@@ -282,12 +267,10 @@ impl<T> OnceCell<T> {
         }
     }
 
-    /// Returns a mutable reference to the value currently stored in the
-    /// `OnceCell`, or `None` if the `OnceCell` is empty.
+    /// 返回当前存储在 `OnceCell` 中的值的可变引用；如果 `OnceCell` 为空，则返回 `None`。
     ///
-    /// Since this call borrows the `OnceCell` mutably, it is safe to mutate the
-    /// value inside the `OnceCell` — the mutable borrow statically guarantees
-    /// no other references exist.
+    /// 由于该调用会可变借用 `OnceCell`，因此可以安全地修改 `OnceCell` 内部的值：
+    /// 可变借用已经在静态层面保证不存在其他引用。
     pub fn get_mut(&mut self) -> Option<&mut T> {
         if self.initialized_mut() {
             Some(unsafe { self.get_unchecked_mut() })
@@ -296,14 +279,12 @@ impl<T> OnceCell<T> {
         }
     }
 
-    /// Sets the value of the `OnceCell` to the given value if the `OnceCell` is
-    /// empty.
+    /// 如果 `OnceCell` 为空，则把它的值设置为给定值。
     ///
-    /// If the `OnceCell` already has a value, this call will fail with an
-    /// [`SetError::AlreadyInitializedError`].
+    /// 如果 `OnceCell` 已经有值，该调用会返回 [`SetError::AlreadyInitializedError`] 失败。
     ///
-    /// If the `OnceCell` is empty, but some other task is currently trying to
-    /// set the value, this call will fail with [`SetError::InitializingError`].
+    /// 如果 `OnceCell` 为空，但其他任务当前正在尝试设置该值，该调用会返回
+    /// [`SetError::InitializingError`] 失败。
     ///
     /// [`SetError::AlreadyInitializedError`]: crate::sync::SetError::AlreadyInitializedError
     /// [`SetError::InitializingError`]: crate::sync::SetError::InitializingError
@@ -312,9 +293,8 @@ impl<T> OnceCell<T> {
             return Err(SetError::AlreadyInitializedError(value));
         }
 
-        // Another task might be initializing the cell, in which case
-        // `try_acquire` will return an error. If we succeed to acquire the
-        // permit, then we can set the value.
+        // 另一个任务可能正在初始化该 cell；这种情况下 `try_acquire` 会返回错误。
+        // 如果成功获取 permit，则可以设置该值。
         match self.semaphore.try_acquire() {
             Ok(permit) => {
                 debug_assert!(!self.initialized());
@@ -322,31 +302,24 @@ impl<T> OnceCell<T> {
                 Ok(())
             }
             Err(TryAcquireError::NoPermits) => {
-                // Some other task is holding the permit. That task is
-                // currently trying to initialize the value.
+                // 其他任务正持有 permit，并且当前正在尝试初始化该值。
                 Err(SetError::InitializingError(value))
             }
             Err(TryAcquireError::Closed) => {
-                // The semaphore was closed. Some other task has initialized
-                // the value.
+                // semaphore 已关闭。其他任务已经初始化了该值。
                 Err(SetError::AlreadyInitializedError(value))
             }
         }
     }
 
-    /// Gets the value currently in the `OnceCell`, or initialize it with the
-    /// given asynchronous operation.
+    /// 获取 `OnceCell` 中当前的值；若尚未初始化，则使用给定异步操作初始化它。
     ///
-    /// If some other task is currently working on initializing the `OnceCell`,
-    /// this call will wait for that other task to finish, then return the value
-    /// that the other task produced.
+    /// 如果其他任务当前正在初始化 `OnceCell`，该调用会等待该任务完成，然后返回它产生的值。
     ///
-    /// If the provided operation is cancelled or panics, the initialization
-    /// attempt is cancelled. If there are other tasks waiting for the value to
-    /// be initialized, one of them will start another attempt at initializing
-    /// the value.
+    /// 如果提供的操作被取消或 panic，本次初始化尝试会被取消。如果还有其他任务正在等待该值初始化，
+    /// 其中一个会启动下一次初始化尝试。
     ///
-    /// This will deadlock if `f` tries to initialize the cell recursively.
+    /// 如果 `f` 尝试递归初始化该 cell，则会死锁。
     pub async fn get_or_init<F, Fut>(&self, f: F) -> &T
     where
         F: FnOnce() -> Fut,
@@ -355,20 +328,17 @@ impl<T> OnceCell<T> {
         crate::trace::async_trace_leaf().await;
 
         if self.initialized() {
-            // SAFETY: The OnceCell has been fully initialized.
+            // SAFETY: OnceCell 已完全初始化。
             unsafe { self.get_unchecked() }
         } else {
-            // Here we try to acquire the semaphore permit. Holding the permit
-            // will allow us to set the value of the OnceCell, and prevents
-            // other tasks from initializing the OnceCell while we are holding
-            // it.
+            // 这里尝试获取 semaphore permit。持有 permit 后可以设置 OnceCell 的值，
+            // 并防止其他任务在我们持有 permit 时初始化 OnceCell。
             match self.semaphore.acquire().await {
                 Ok(permit) => {
                     debug_assert!(!self.initialized());
 
-                    // If `f()` panics or `select!` is called, this
-                    // `get_or_init` call is aborted and the semaphore permit is
-                    // dropped.
+                    // 如果 `f()` panic 或调用了 `select!`，这次 `get_or_init` 调用会中止，
+                    // semaphore permit 会被 drop。
                     let value = f().await;
 
                     self.set_value(value, permit)
@@ -376,27 +346,21 @@ impl<T> OnceCell<T> {
                 Err(_) => {
                     debug_assert!(self.initialized());
 
-                    // SAFETY: The semaphore has been closed. This only happens
-                    // when the OnceCell is fully initialized.
+                    // SAFETY: semaphore 已关闭。这只会在 OnceCell 完全初始化时发生。
                     unsafe { self.get_unchecked() }
                 }
             }
         }
     }
 
-    /// Gets the value currently in the `OnceCell`, or initialize it with the
-    /// given asynchronous operation.
+    /// 获取 `OnceCell` 中当前的值；若尚未初始化，则使用给定异步操作初始化它。
     ///
-    /// If some other task is currently working on initializing the `OnceCell`,
-    /// this call will wait for that other task to finish, then return the value
-    /// that the other task produced.
+    /// 如果其他任务当前正在初始化 `OnceCell`，该调用会等待该任务完成，然后返回它产生的值。
     ///
-    /// If the provided operation returns an error, is cancelled or panics, the
-    /// initialization attempt is cancelled. If there are other tasks waiting
-    /// for the value to be initialized, one of them will start another attempt
-    /// at initializing the value.
+    /// 如果提供的操作返回错误、被取消或 panic，本次初始化尝试会被取消。
+    /// 如果还有其他任务正在等待该值初始化，其中一个会启动下一次初始化尝试。
     ///
-    /// This will deadlock if `f` tries to initialize the cell recursively.
+    /// 如果 `f` 尝试递归初始化该 cell，则会死锁。
     pub async fn get_or_try_init<E, F, Fut>(&self, f: F) -> Result<&T, E>
     where
         F: FnOnce() -> Fut,
@@ -405,20 +369,17 @@ impl<T> OnceCell<T> {
         crate::trace::async_trace_leaf().await;
 
         if self.initialized() {
-            // SAFETY: The OnceCell has been fully initialized.
+            // SAFETY: OnceCell 已完全初始化。
             unsafe { Ok(self.get_unchecked()) }
         } else {
-            // Here we try to acquire the semaphore permit. Holding the permit
-            // will allow us to set the value of the OnceCell, and prevents
-            // other tasks from initializing the OnceCell while we are holding
-            // it.
+            // 这里尝试获取 semaphore permit。持有 permit 后可以设置 OnceCell 的值，
+            // 并防止其他任务在我们持有 permit 时初始化 OnceCell。
             match self.semaphore.acquire().await {
                 Ok(permit) => {
                     debug_assert!(!self.initialized());
 
-                    // If `f()` panics or `select!` is called, this
-                    // `get_or_try_init` call is aborted and the semaphore
-                    // permit is dropped.
+                    // 如果 `f()` panic 或调用了 `select!`，这次 `get_or_try_init` 调用会中止，
+                    // semaphore permit 会被 drop。
                     let value = f().await;
 
                     match value {
@@ -429,19 +390,18 @@ impl<T> OnceCell<T> {
                 Err(_) => {
                     debug_assert!(self.initialized());
 
-                    // SAFETY: The semaphore has been closed. This only happens
-                    // when the OnceCell is fully initialized.
+                    // SAFETY: semaphore 已关闭。这只会在 OnceCell 完全初始化时发生。
                     unsafe { Ok(self.get_unchecked()) }
                 }
             }
         }
     }
 
-    /// Takes the value from the cell, destroying the cell in the process.
-    /// Returns `None` if the cell is empty.
+    /// 从 cell 中取出值，并在此过程中销毁 cell。
+    /// 如果 cell 为空，则返回 `None`。
     pub fn into_inner(mut self) -> Option<T> {
         if self.initialized_mut() {
-            // Set to uninitialized for the destructor of `OnceCell` to work properly
+            // 设为未初始化，使 `OnceCell` 的析构函数能正常工作。
             *self.value_set.get_mut() = false;
             Some(unsafe { self.value.with(|ptr| ptr::read(ptr).assume_init()) })
         } else {
@@ -449,36 +409,33 @@ impl<T> OnceCell<T> {
         }
     }
 
-    /// Takes ownership of the current value, leaving the cell empty.  Returns
-    /// `None` if the cell is empty.
+    /// 取得当前值的所有权，并让 cell 变为空。
+    /// 如果 cell 为空，则返回 `None`。
     pub fn take(&mut self) -> Option<T> {
         std::mem::take(self).into_inner()
     }
 }
 
-// Since `get` gives us access to immutable references of the OnceCell, OnceCell
-// can only be Sync if T is Sync, otherwise OnceCell would allow sharing
-// references of !Sync values across threads. We need T to be Send in order for
-// OnceCell to by Sync because we can use `set` on `&OnceCell<T>` to send values
-// (of type T) across threads.
+// 由于 `get` 会提供 OnceCell 内部值的不可变引用，所以只有 T 为 Sync 时 OnceCell 才能是 Sync；
+// 否则 OnceCell 会允许跨线程共享 !Sync 值的引用。OnceCell 为 Sync 还需要 T 为 Send，
+// 因为可以在 `&OnceCell<T>` 上使用 `set` 跨线程发送 T 类型的值。
 unsafe impl<T: Sync + Send> Sync for OnceCell<T> {}
 
-// Access to OnceCell's value is guarded by the semaphore permit
-// and atomic operations on `value_set`, so as long as T itself is Send
-// it's safe to send it to another thread
+// 对 OnceCell 值的访问由 semaphore permit 和 `value_set` 上的原子操作保护，
+// 因此只要 T 本身是 Send，就可以安全地把它发送到另一个线程。
 unsafe impl<T: Send> Send for OnceCell<T> {}
 
-/// Errors that can be returned from [`OnceCell::set`].
+/// [`OnceCell::set`] 可能返回的错误。
 ///
 /// [`OnceCell::set`]: crate::sync::OnceCell::set
 #[derive(Debug, PartialEq, Eq)]
 pub enum SetError<T> {
-    /// The cell was already initialized when [`OnceCell::set`] was called.
+    /// 调用 [`OnceCell::set`] 时，该 cell 已经完成初始化。
     ///
     /// [`OnceCell::set`]: crate::sync::OnceCell::set
     AlreadyInitializedError(T),
 
-    /// The cell is currently being initialized.
+    /// 该 cell 当前正在初始化。
     InitializingError(T),
 }
 
@@ -494,7 +451,7 @@ impl<T> fmt::Display for SetError<T> {
 impl<T: fmt::Debug> Error for SetError<T> {}
 
 impl<T> SetError<T> {
-    /// Whether `SetError` is `SetError::AlreadyInitializedError`.
+    /// `SetError` 是否为 `SetError::AlreadyInitializedError`。
     pub fn is_already_init_err(&self) -> bool {
         match self {
             SetError::AlreadyInitializedError(_) => true,
@@ -502,7 +459,7 @@ impl<T> SetError<T> {
         }
     }
 
-    /// Whether `SetError` is `SetError::InitializingError`
+    /// `SetError` 是否为 `SetError::InitializingError`。
     pub fn is_initializing_err(&self) -> bool {
         match self {
             SetError::AlreadyInitializedError(_) => false,

@@ -24,18 +24,17 @@ const DEFAULT_PRECISION: u32 = 2;
 /// precision 限制在该值以内。
 const MAX_PRECISION: u32 = 10;
 
-/// Log Histogram
+/// Log Histogram（对数直方图）。
 ///
-/// This implements an [H2 Histogram](https://iop.systems/blog/h2-histogram/), a histogram similar
-/// to HdrHistogram, but with better performance. It guarantees an error bound of `2^-p`.
+/// 这是 [H2 Histogram](https://iop.systems/blog/h2-histogram/) 的实现。它类似于
+/// HdrHistogram，但性能更好，并保证误差上界为 `2^-p`。
 ///
-/// Unlike a traditional H2 histogram this has two small changes:
-/// 1. The 0th bucket runs for `0..min_value`. This allows truncating a large number of buckets that
-///    would cover extremely short timescales that customers usually don't care about.
-/// 2. The final bucket runs all the way to `u64::MAX` — traditional H2 histograms would truncate
-///    or reject these values.
+/// 与传统 H2 histogram 相比，这里有两个小改动：
+/// 1. 第 0 个 bucket 覆盖 `0..min_value`。这样可以截断大量覆盖极短时间尺度的 bucket，
+///    这些时间尺度通常不是用户关心的范围。
+/// 2. 最后一个 bucket 一直延伸到 `u64::MAX`；传统 H2 histogram 会截断或拒绝这些值。
 ///
-/// For information about the default configuration, see [`LogHistogramBuilder`].
+/// 默认配置的信息见 [`LogHistogramBuilder`]。
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct LogHistogram {
     /// histogram 的 bucket 数量。
@@ -58,10 +57,10 @@ impl Default for LogHistogram {
 }
 
 impl LogHistogram {
-    /// Create a Histogram configuration directly from values for `n` and `p`.
+    /// 直接根据 `n` 和 `p` 创建 Histogram 配置。
     ///
     /// # Panics
-    /// - If `bucket_offset` is greater than the specified number of buckets, `(n - p + 1) * 2^p`
+    /// - 如果 `bucket_offset` 大于指定 bucket 数 `(n - p + 1) * 2^p`
     fn from_n_p(n: u32, p: u32, bucket_offset: usize) -> Self {
         assert!(n >= p, "{n} (n) must be at least as large as {p} (p)");
         let num_buckets = ((n - p + 1) << p) as usize - bucket_offset;
@@ -84,12 +83,12 @@ impl LogHistogram {
         hist
     }
 
-    /// Creates a builder for [`LogHistogram`]
+    /// 创建 [`LogHistogram`] 的 builder。
     pub fn builder() -> LogHistogramBuilder {
         LogHistogramBuilder::default()
     }
 
-    /// The maximum value that can be stored before truncation in this histogram
+    /// 此 histogram 在截断前可存储的最大值。
     pub fn max_value(&self) -> u64 {
         self.bucket_range(self.num_buckets - 2).end
     }
@@ -144,26 +143,26 @@ impl LogHistogram {
     }
 }
 
-/// Configuration for a [`LogHistogram`]
+/// [`LogHistogram`] 的配置。
 ///
-/// The log-scaled histogram implements an H2 histogram where the first bucket covers
-/// the range from 0 to [`LogHistogramBuilder::min_value`] and the final bucket covers
-/// [`LogHistogramBuilder::max_value`] to infinity. The precision is bounded to the specified
-/// [`LogHistogramBuilder::max_error`]. Specifically, the precision is the next smallest value
-/// of `2^-p` such that it is smaller than the requested max error. You can also select `p` directly
-/// with [`LogHistogramBuilder::precision_exact`].
+/// log-scaled histogram 实现了一个 H2 histogram：第一个 bucket 覆盖从 0 到
+/// [`LogHistogramBuilder::min_value`] 的范围，最后一个 bucket 覆盖从
+/// [`LogHistogramBuilder::max_value`] 到无穷大的范围。精度受指定的
+/// [`LogHistogramBuilder::max_error`] 约束。具体来说，precision 会选取下一个
+/// 更小的 `2^-p`，使其小于请求的最大误差。也可以通过
+/// [`LogHistogramBuilder::precision_exact`] 直接选择 `p`。
 ///
-/// Depending on the selected parameters, the number of buckets required is variable. To ensure
-/// that the histogram size is acceptable, callers may call [`LogHistogramBuilder::max_buckets`].
-/// If the resulting histogram would require more buckets, then the method will return an error.
+/// 所需 bucket 数会随参数变化。为了确保 histogram 大小可接受，调用者可以调用
+/// [`LogHistogramBuilder::max_buckets`]。如果生成的 histogram 需要更多 bucket，
+/// 该方法会返回错误。
 ///
-/// ## Default values
-/// The default configuration provides the following settings:
+/// ## 默认值
+/// 默认配置提供以下设置：
 /// 1. `min_value`: 100ns
-/// 2. `max_value`: 68 seconds. The final bucket covers all values >68 seconds
-/// 3. `precision`: max error of 25%
+/// 2. `max_value`: 68 秒。最后一个 bucket 覆盖所有大于 68 秒的值
+/// 3. `precision`: 最大误差 25%
 ///
-/// This uses 237 64-bit buckets.
+/// 该配置会使用 237 个 64-bit bucket。
 #[derive(Default, Debug, Copy, Clone)]
 pub struct LogHistogramBuilder {
     /// 请求的非溢出最大值。
@@ -183,20 +182,18 @@ impl From<LogHistogramBuilder> for LogHistogram {
 }
 
 impl LogHistogramBuilder {
-    /// Set the precision for this histogram
+    /// 设置此 histogram 的 precision。
     ///
-    /// This function determines the smallest value of `p` that would satisfy the requested precision
-    /// such that `2^-p` is less than `precision`. To set `p` directly, use
-    /// [`LogHistogramBuilder::precision_exact`].
+    /// 该函数会决定满足请求 precision 的最小 `p` 值，使 `2^-p` 小于 `precision`。
+    /// 如需直接设置 `p`，请使用 [`LogHistogramBuilder::precision_exact`]。
     ///
-    /// Precision controls the size of the "bucket groups" (consecutive buckets with identical
-    /// ranges). When `p` is 0, each bucket will be twice the size of the previous bucket. To match
-    /// the behavior of the legacy log histogram implementation, use `builder.precision_exact(0)`.
+    /// Precision 控制“bucket group”（范围大小相同的连续 bucket）的大小。当 `p` 为 0 时，
+    /// 每个 bucket 的大小都是前一个 bucket 的两倍。若要匹配旧版 log histogram 实现的行为，
+    /// 请使用 `builder.precision_exact(0)`。
     ///
-    /// The default value is 25% (2^-2)
+    /// 默认值为 25% (`2^-2`)。
     ///
-    /// The highest supported precision is `0.0977%` `(2^-10)`. Provided values
-    /// less than this will be truncated.
+    /// 支持的最高精度为 `0.0977%` (`2^-10`)。小于该值的输入会被截断。
     ///
     /// # Panics
     /// - `max_error` <= 0
@@ -212,15 +209,14 @@ impl LogHistogramBuilder {
         self
     }
 
-    /// Sets the precision of this histogram directly.
+    /// 直接设置此 histogram 的 precision。
     ///
-    /// The precision (meaning: the ratio `n/bucket_range(n)` for some given `n`) will be `2^-p`.
+    /// precision（含义：对某个给定 `n`，`n/bucket_range(n)` 的比值）将为 `2^-p`。
     ///
-    /// Precision controls the number consecutive buckets with identically sized ranges.
-    /// When `p` is 0, each bucket will be twice the size of the previous bucket (bucket groups are
-    /// only a single bucket wide).
+    /// Precision 控制有相同范围大小的连续 bucket 数量。当 `p` 为 0 时，每个 bucket 的大小都是前一个
+    /// bucket 的两倍（bucket group 只有一个 bucket 宽）。
     ///
-    /// To match the behavior of the legacy implementation ([`HistogramScale::Log`]), use `builder.precision_exact(0)`.
+    /// 若要匹配旧实现（[`HistogramScale::Log`]）的行为，请使用 `builder.precision_exact(0)`。
     ///
     /// # Panics
     /// - `p` > 10
@@ -232,22 +228,21 @@ impl LogHistogramBuilder {
         self
     }
 
-    /// Sets the minimum duration that can be accurately stored by this histogram.
+    /// 设置此 histogram 可以准确存储的最小 duration。
     ///
-    /// This sets the resolution. The first bucket will be no larger than
-    /// the provided duration. Setting this value will reduce the number of required buckets,
-    /// sometimes quite significantly.
+    /// 这会设置分辨率。第一个 bucket 不会大于提供的 duration。设置此值会减少所需 bucket 数，
+    /// 有时减少幅度会很明显。
     pub fn min_value(mut self, duration: Duration) -> Self {
         self.min_value = Some(duration);
         self
     }
 
-    /// Sets the maximum value that can by this histogram without truncation
+    /// 设置此 histogram 在不截断情况下可表示的最大值。
     ///
-    /// Values greater than this fall in the final bucket that stretches to `u64::MAX`.
+    /// 大于该值的值会落入延伸到 `u64::MAX` 的最后一个 bucket。
     ///
     /// # Panics
-    /// The provided value is 0
+    /// 提供的值为 0。
     pub fn max_value(mut self, duration: Duration) -> Self {
         if duration.is_zero() {
             panic!("max value must be greater than 0");
@@ -256,7 +251,7 @@ impl LogHistogramBuilder {
         self
     }
 
-    /// Builds the log histogram, enforcing the max buckets requirement
+    /// 构建 log histogram，并强制检查最大 bucket 数要求。
     pub fn max_buckets(
         &mut self,
         max_buckets: usize,
@@ -270,7 +265,7 @@ impl LogHistogramBuilder {
         Ok(histogram)
     }
 
-    /// Builds the log histogram
+    /// 构建 log histogram。
     pub fn build(&self) -> LogHistogram {
         let requested_max_value = duration_as_u64(self.max_value.unwrap_or(DEFAULT_MAX_VALUE));
         let max_value = requested_max_value.next_power_of_two();
@@ -358,7 +353,7 @@ mod test {
             )
         }
 
-        // test against a wide assortment of different histogram configurations to ensure invariants hold
+        // 使用大量不同 histogram 配置进行测试，以确保不变量成立。
         proptest! {
             #[test]
             fn log_histogram_settings_maintain_invariants((min_value, max_value, p) in log_histogram_settings()) {
@@ -379,7 +374,7 @@ mod test {
                     "last bucket start ({last_bucket_start:?} must be at least as big as `max_value` ({max_value:?})"
                 );
 
-                // We should have the exact right number of buckets. The second to last bucket should be strictly less than max value.
+                // bucket 数应当恰好正确，倒数第二个 bucket 应严格小于最大值。
                 prop_assert!(
                     second_last_bucket_start < max_value,
                     "second last bucket end ({second_last_bucket_start:?} must be at least as big as `max_value` ({max_value:?})"
@@ -388,11 +383,11 @@ mod test {
 
             #[test]
             fn proptest_log_histogram_invariants(histogram in valid_log_histogram_strategy()) {
-                // 1. Assert that the first bucket always starts at 0
+                // 1. 确认第一个 bucket 总是从 0 开始。
                 let first_range = histogram.bucket_range(0);
                 prop_assert_eq!(first_range.start, 0, "First bucket doesn't start at 0");
 
-                // Check that bucket ranges are disjoint and contiguous
+                // 检查 bucket range 互不相交且连续。
                 let mut prev_end = 0;
                 let mut prev_size = 0;
                 for bucket in 0..histogram.num_buckets {
@@ -402,23 +397,23 @@ mod test {
 
                     let size = range.end - range.start;
 
-                    // 2. Assert that the sizes of the buckets are always powers of 2
+                    // 2. 确认 bucket 大小总是 2 的幂。
                     if bucket > 0 && bucket < histogram.num_buckets - 1 {
                         prop_assert!(size.is_power_of_two(), "Bucket size is not a power of 2");
                     }
 
                     if bucket > 1 {
-                        // Assert that the sizes of the buckets are monotonically increasing
-                        // (after the first bucket, which may be smaller than the 0 bucket)
+                        // 确认 bucket 大小单调递增。
+                        // （从第一个 bucket 之后开始，因为它可能小于第 0 个 bucket。）
                         prop_assert!(size >= prev_size, "Bucket sizes are not monotonically increasing: This size {size} (previous: {prev_size}). Bucket: {bucket}");
                     }
 
 
-                    // 4. Assert that the size of the buckets is always within the error bound of 2^-p
+                    // 4. 确认 bucket 大小始终位于 `2^-p` 的误差上界内。
                     if bucket > 0 && bucket < histogram.num_buckets - 1 {
                         let p = histogram.p as f64;
                         let error_bound = 2.0_f64.powf(-p);
-                        // the most it could be wrong is by the length of the range / 2
+                        // 最大误差是 range 长度的一半。
                         let relative_error = ((size as f64 - 1.0) / 2.0) / range.start as f64;
                         prop_assert!(
                             relative_error <= error_bound,
@@ -433,7 +428,7 @@ mod test {
                 }
                 prop_assert_eq!(prev_end, u64::MAX, "Last bucket should end at u64::MAX");
 
-                // Check bijection between value_to_bucket and bucket_range
+                // 检查 `value_to_bucket` 与 `bucket_range` 之间的双射关系。
                 for bucket in 0..histogram.num_buckets {
                     let range = histogram.bucket_range(bucket);
                     for value in [range.start, range.end - 1] {
@@ -457,7 +452,7 @@ mod test {
             bucket_offset: 0,
         });
 
-        // check precise buckets. There are 2^(p+1) precise buckets
+        // 检查精确 bucket。共有 2^(p+1) 个精确 bucket。
         for i in 0..2_usize.pow(p + 1) {
             assert_eq!(
                 config.value_to_bucket(i as u64),
@@ -478,7 +473,7 @@ mod test {
         }
     }
 
-    // test buckets against known values
+    // 用已知值测试 bucket。
     #[test]
     fn bucket_computation_spot_check() {
         let p = 9;
@@ -523,13 +518,12 @@ mod test {
 
     #[test]
     fn bucket_offset() {
-        // skip the first 10 buckets
+        // 跳过前 10 个 bucket。
         let conf = HistogramType::H2(LogHistogram::from_n_p(16, 3, 10));
         for i in 0..10 {
             assert_eq!(conf.value_to_bucket(i), 0);
         }
-        // There are 16 1-element buckets. We skipped 10 of them. The first 2 element bucket starts
-        // at 16
+        // 共有 16 个单元素 bucket。跳过其中 10 个后，第一个双元素 bucket 从 16 开始。
         assert_eq!(conf.value_to_bucket(10), 0);
         assert_eq!(conf.value_to_bucket(16), 6);
         assert_eq!(conf.value_to_bucket(17), 6);

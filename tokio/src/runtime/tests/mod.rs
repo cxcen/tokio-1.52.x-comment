@@ -1,5 +1,4 @@
-// Enable dead_code / unreachable_pub here. It has been disabled in lib.rs for
-// other code when running loom tests.
+// 在这里启用 dead_code / unreachable_pub。运行 loom 测试时，lib.rs 已为其他代码禁用了它们。
 #![cfg_attr(loom, warn(dead_code, unreachable_pub))]
 
 use self::noop_scheduler::NoopSchedule;
@@ -8,7 +7,7 @@ use self::unowned_wrapper::unowned;
 mod noop_scheduler {
     use crate::runtime::task::{self, Task, TaskHarnessScheduleHooks};
 
-    /// `task::Schedule` implementation that does nothing, for testing.
+    /// 什么也不做的 `task::Schedule` 实现，用于测试。
     pub(crate) struct NoopSchedule;
 
     impl task::Schedule for NoopSchedule {
@@ -68,7 +67,7 @@ cfg_loom! {
     mod loom_multi_thread;
     mod loom_oneshot;
 
-    // Make sure debug assertions are enabled
+    // 确保 debug assertion 已启用。
     #[cfg(not(debug_assertions))]
     compile_error!("these tests require debug assertions to be enabled");
 }
@@ -77,7 +76,7 @@ cfg_not_loom! {
     mod inject;
     mod queue;
 
-    #[cfg(not(miri))] // takes a really long time with miri
+    #[cfg(not(miri))] // 在 miri 下会耗时很久。
     mod task_combinations;
 
     #[cfg(miri)]

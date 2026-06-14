@@ -11,7 +11,7 @@ fn poll_acquire_one_available() {
     let s = Semaphore::new(100);
     assert_eq!(s.available_permits(), 100);
 
-    // Polling for a permit succeeds immediately
+    // poll permit 会立即成功。
     assert_ready_ok!(task::spawn(s.acquire(1)).poll());
     assert_eq!(s.available_permits(), 99);
 }
@@ -21,7 +21,7 @@ fn poll_acquire_many_available() {
     let s = Semaphore::new(100);
     assert_eq!(s.available_permits(), 100);
 
-    // Polling for a permit succeeds immediately
+    // poll permit 会立即成功。
     assert_ready_ok!(task::spawn(s.acquire(5)).poll());
     assert_eq!(s.available_permits(), 95);
 
@@ -57,12 +57,12 @@ fn try_acquire_many_available() {
 fn poll_acquire_one_unavailable() {
     let s = Semaphore::new(1);
 
-    // Acquire the first permit
+    // 获取第一个 permit。
     assert_ready_ok!(task::spawn(s.acquire(1)).poll());
     assert_eq!(s.available_permits(), 0);
 
     let mut acquire_2 = task::spawn(s.acquire(1));
-    // Try to acquire the second permit
+    // 尝试获取第二个 permit。
     assert_pending!(acquire_2.poll());
     assert_eq!(s.available_permits(), 0);
 
@@ -81,16 +81,16 @@ fn poll_acquire_one_unavailable() {
 fn poll_acquire_many_unavailable() {
     let s = Semaphore::new(5);
 
-    // Acquire the first permit
+    // 获取第一个 permit。
     assert_ready_ok!(task::spawn(s.acquire(1)).poll());
     assert_eq!(s.available_permits(), 4);
 
-    // Try to acquire the second permit
+    // 尝试获取第二个 permit。
     let mut acquire_2 = task::spawn(s.acquire(5));
     assert_pending!(acquire_2.poll());
     assert_eq!(s.available_permits(), 0);
 
-    // Try to acquire the third permit
+    // 尝试获取第三个 permit。
     let mut acquire_3 = task::spawn(s.acquire(3));
     assert_pending!(acquire_3.poll());
     assert_eq!(s.available_permits(), 0);
@@ -118,7 +118,7 @@ fn poll_acquire_many_unavailable() {
 fn try_acquire_one_unavailable() {
     let s = Semaphore::new(1);
 
-    // Acquire the first permit
+    // 获取第一个 permit。
     assert_ok!(s.try_acquire(1));
     assert_eq!(s.available_permits(), 0);
 
@@ -160,7 +160,7 @@ fn poll_acquire_one_zero_permits() {
     let s = Semaphore::new(0);
     assert_eq!(s.available_permits(), 0);
 
-    // Try to acquire the permit
+    // 尝试获取 permit。
     let mut acquire = task::spawn(s.acquire(1));
     assert_pending!(acquire.poll());
 
@@ -177,7 +177,7 @@ fn max_permits_doesnt_panic() {
 
 #[test]
 #[should_panic]
-#[cfg(not(target_family = "wasm"))] // wasm currently doesn't support unwinding
+#[cfg(not(target_family = "wasm"))] // wasm 当前不支持 unwinding。
 fn validates_max_permits() {
     Semaphore::new(MAX_PERMITS + 1);
 }
@@ -213,7 +213,7 @@ fn close_semaphore_notifies_permit1() {
 fn close_semaphore_notifies_permit2() {
     let s = Semaphore::new(2);
 
-    // Acquire a couple of permits
+    // 获取几个 permit。
     assert_ready_ok!(task::spawn(s.acquire(1)).poll());
     assert_ready_ok!(task::spawn(s.acquire(1)).poll());
 
@@ -278,7 +278,7 @@ fn release_permits_at_drop() {
         let _permit = sem.acquire().await.unwrap();
     });
 
-    // Second iteration shouldn't deadlock.
+    // 第二次迭代不应死锁。
     for _ in 0..=1 {
         let waker = futures::task::waker(Arc::new(ReleaseOnDrop(
             sem.clone().try_acquire_owned().ok(),

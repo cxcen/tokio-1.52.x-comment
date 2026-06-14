@@ -83,13 +83,13 @@ macro_rules! doc {
         ///
         /// 以下方法是取消安全的：
         ///
-        ///  * [`tokio::sync::mpsc::Receiver::recv`](crate::sync::mpsc::Receiver::recv)
-        ///  * [`tokio::sync::mpsc::UnboundedReceiver::recv`](crate::sync::mpsc::UnboundedReceiver::recv)
-        ///  * [`tokio::sync::broadcast::Receiver::recv`](crate::sync::broadcast::Receiver::recv)
-        ///  * [`tokio::sync::watch::Receiver::changed`](crate::sync::watch::Receiver::changed)
-        ///  * [`tokio::net::TcpListener::accept`](crate::net::TcpListener::accept)
-        ///  * [`tokio::net::UnixListener::accept`](crate::net::UnixListener::accept)
-        ///  * [`tokio::signal::unix::Signal::recv`](crate::signal::unix::Signal::recv)
+        ///  * [`tokio::sync::mpsc::Receiver::recv`](crate::sync::mpsc::Receiver::recv) 方法
+        ///  * [`tokio::sync::mpsc::UnboundedReceiver::recv`](crate::sync::mpsc::UnboundedReceiver::recv) 方法
+        ///  * [`tokio::sync::broadcast::Receiver::recv`](crate::sync::broadcast::Receiver::recv) 方法
+        ///  * [`tokio::sync::watch::Receiver::changed`](crate::sync::watch::Receiver::changed) 方法
+        ///  * [`tokio::net::TcpListener::accept`](crate::net::TcpListener::accept) 方法
+        ///  * [`tokio::net::UnixListener::accept`](crate::net::UnixListener::accept) 方法
+        ///  * [`tokio::signal::unix::Signal::recv`](crate::signal::unix::Signal::recv) 方法
         ///  * [`tokio::io::AsyncReadExt::read`](crate::io::AsyncReadExt::read)，适用于任何 `AsyncRead`
         ///  * [`tokio::io::AsyncReadExt::read_buf`](crate::io::AsyncReadExt::read_buf)，适用于任何 `AsyncRead`
         ///  * [`tokio::io::AsyncWriteExt::write`](crate::io::AsyncWriteExt::write)，适用于任何 `AsyncWrite`
@@ -99,18 +99,18 @@ macro_rules! doc {
         ///
         /// 以下方法不是取消安全的，可能导致数据丢失：
         ///
-        ///  * [`tokio::io::AsyncReadExt::read_exact`](crate::io::AsyncReadExt::read_exact)
-        ///  * [`tokio::io::AsyncReadExt::read_to_end`](crate::io::AsyncReadExt::read_to_end)
-        ///  * [`tokio::io::AsyncReadExt::read_to_string`](crate::io::AsyncReadExt::read_to_string)
-        ///  * [`tokio::io::AsyncWriteExt::write_all`](crate::io::AsyncWriteExt::write_all)
+        ///  * [`tokio::io::AsyncReadExt::read_exact`](crate::io::AsyncReadExt::read_exact) 方法
+        ///  * [`tokio::io::AsyncReadExt::read_to_end`](crate::io::AsyncReadExt::read_to_end) 方法
+        ///  * [`tokio::io::AsyncReadExt::read_to_string`](crate::io::AsyncReadExt::read_to_string) 方法
+        ///  * [`tokio::io::AsyncWriteExt::write_all`](crate::io::AsyncWriteExt::write_all) 方法
         ///
         /// 以下方法不是取消安全的，因为它们使用队列保证公平性，而取消会让你丢失在队列中的位置：
         ///
-        ///  * [`tokio::sync::Mutex::lock`](crate::sync::Mutex::lock)
-        ///  * [`tokio::sync::RwLock::read`](crate::sync::RwLock::read)
-        ///  * [`tokio::sync::RwLock::write`](crate::sync::RwLock::write)
-        ///  * [`tokio::sync::Semaphore::acquire`](crate::sync::Semaphore::acquire)
-        ///  * [`tokio::sync::Notify::notified`](crate::sync::Notify::notified)
+        ///  * [`tokio::sync::Mutex::lock`](crate::sync::Mutex::lock) 方法
+        ///  * [`tokio::sync::RwLock::read`](crate::sync::RwLock::read) 方法
+        ///  * [`tokio::sync::RwLock::write`](crate::sync::RwLock::write) 方法
+        ///  * [`tokio::sync::Semaphore::acquire`](crate::sync::Semaphore::acquire) 方法
+        ///  * [`tokio::sync::Notify::notified`](crate::sync::Notify::notified) 方法
         ///
         /// 要判断你自己的方法是否取消安全，可以查看 `.await` 的使用位置。
         /// 原因是异步方法被取消时，总是发生在某个 `.await` 处。如果函数在等待

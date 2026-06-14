@@ -185,7 +185,7 @@ impl MetricsBatch {
 
     cfg_metrics_variant! {
         stable: {
-            /// The worker is about to park.
+            /// worker 即将 park。
             pub(crate) fn about_to_park(&mut self) {
                 // stable 模式只维护基本的 park/unpark 计数。
                 self.park_count += 1;
@@ -193,7 +193,7 @@ impl MetricsBatch {
             }
         },
         unstable: {
-            /// The worker is about to park.
+            /// worker 即将 park。
             pub(crate) fn about_to_park(&mut self) {
                 {
                     // 若从上次 park 到这次 park 之间 poll 次数没有增长，
@@ -210,19 +210,19 @@ impl MetricsBatch {
             }
         }
     }
-    /// The worker was unparked.
+    /// worker 已被 unpark。
     pub(crate) fn unparked(&mut self) {
         // park/unpark 共用一个总计数，后续可用奇偶性推导当前状态。
         self.park_unpark_count += 1;
     }
 
-    /// Start processing a batch of tasks
+    /// 开始处理一批 task。
     pub(crate) fn start_processing_scheduled_tasks(&mut self) {
         // 打开一个新的“忙碌区间”。
         self.processing_scheduled_tasks_started_at = now();
     }
 
-    /// Stop processing a batch of tasks
+    /// 停止处理一批 task。
     pub(crate) fn end_processing_scheduled_tasks(&mut self) {
         if let Some(processing_scheduled_tasks_started_at) =
             self.processing_scheduled_tasks_started_at
@@ -235,11 +235,11 @@ impl MetricsBatch {
 
     cfg_metrics_variant! {
         stable: {
-            /// Start polling an individual task
+            /// 开始 poll 单个 task。
             pub(crate) fn start_poll(&mut self) {}
         },
         unstable: {
-            /// Start polling an individual task
+            /// 开始 poll 单个 task。
             pub(crate) fn start_poll(&mut self) {
                 // 统计语义按“poll 次数”计算，而不是按不同任务数计算。
                 self.poll_count += 1;
@@ -253,11 +253,11 @@ impl MetricsBatch {
 
     cfg_metrics_variant! {
         stable: {
-            /// Stop polling an individual task
+            /// 停止 poll 单个 task。
             pub(crate) fn end_poll(&mut self) {}
         },
         unstable: {
-            /// Stop polling an individual task
+            /// 停止 poll 单个 task。
             pub(crate) fn end_poll(&mut self) {
                 if let Some(poll_timer) = &mut self.poll_timer {
                     // 把本次 poll 的耗时记入 batch histogram。

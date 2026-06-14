@@ -41,7 +41,7 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::{error, fmt, mem};
 
-/// 运行时上下文守卫（RAII 模式）。
+/// 运行时上下文 guard（RAII 模式）。
 ///
 /// 由 [`Runtime::enter`] 和 [`Handle::enter`] 返回，
 /// drop 时自动退出运行时上下文。
@@ -57,18 +57,17 @@ pub struct EnterGuard<'a> {
 }
 
 impl Handle {
-    /// Enters the runtime context. This allows you to construct types that must
-    /// have an executor available on creation such as [`Sleep`] or
-    /// [`TcpStream`]. It will also allow you to call methods such as
-    /// [`tokio::spawn`] and [`Handle::current`] without panicking.
+    /// 进入 runtime 上下文。
+    ///
+    /// 这允许你构造那些创建时必须有可用 executor 的类型，例如 [`Sleep`] 或 [`TcpStream`]。
+    /// 它也允许你调用 [`tokio::spawn`] 和 [`Handle::current`] 等方法而不发生 panic。
     ///
     /// # Panics
     ///
-    /// When calling `Handle::enter` multiple times, the returned guards
-    /// **must** be dropped in the reverse order that they were acquired.
-    /// Failure to do so will result in a panic and possible memory leaks.
+    /// 多次调用 `Handle::enter` 时，返回的 guard **必须**按获取顺序的逆序 drop。
+    /// 不这样做会导致 panic，并可能造成内存泄漏。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -84,8 +83,7 @@ impl Handle {
     /// # }
     /// ```
     ///
-    /// Do **not** do the following, this shows a scenario that will result in a
-    /// panic and possible memory leak.
+    /// **不要**执行下面的操作；这个场景会导致 panic，并可能造成内存泄漏。
     ///
     /// ```should_panic,ignore-wasm
     /// use tokio::runtime::Runtime;
@@ -113,19 +111,17 @@ impl Handle {
         }
     }
 
-    /// Returns a `Handle` view over the currently running `Runtime`.
+    /// 返回当前正在运行的 `Runtime` 的 `Handle` 视图。
     ///
     /// # Panics
     ///
-    /// This will panic if called outside the context of a Tokio runtime. That means that you must
-    /// call this on one of the threads **being run by the runtime**, or from a thread with an active
-    /// `EnterGuard`. Calling this from within a thread created by `std::thread::spawn` (for example)
-    /// will cause a panic unless that thread has an active `EnterGuard`.
+    /// 如果在 Tokio runtime 上下文之外调用，该函数会 panic。这意味着必须在**由 runtime 运行的**
+    /// 某个线程上调用，或从带有活动 `EnterGuard` 的线程调用。例如，从 `std::thread::spawn`
+    /// 创建的线程内部调用时，如果该线程没有活动 `EnterGuard`，就会 panic。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// This can be used to obtain the handle of the surrounding runtime from an async
-    /// block or function running on that runtime.
+    /// 这可用于从运行在某个 runtime 上的 async block 或函数中获取外围 runtime 的 handle。
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -137,7 +133,7 @@ impl Handle {
     /// # rt.spawn(async {
     /// use tokio::runtime::Handle;
     ///
-    /// // Inside an async block or function.
+    /// // 位于 async block 或函数内部。
     /// let handle = Handle::current();
     /// handle.spawn(async {
     ///     println!("now running in the existing Runtime");
@@ -145,14 +141,13 @@ impl Handle {
     ///
     /// # let handle =
     /// thread::spawn(move || {
-    ///     // Notice that the handle is created outside of this thread and then moved in
+    ///     // 注意，handle 在该线程外部创建，然后被移动进来。
     ///     handle.spawn(async { /* ... */ });
-    ///     // This next line would cause a panic because we haven't entered the runtime
-    ///     // and created an EnterGuard
+    ///     // 下一行会导致 panic，因为尚未进入 runtime 并创建 EnterGuard。
     ///     // let handle2 = Handle::current(); // panic
-    ///     // So we create a guard here with Handle::enter();
+    ///     // 因此这里通过 Handle::enter() 创建一个 guard。
     ///     let _guard = handle.enter();
-    ///     // Now we can call Handle::current();
+    ///     // 现在可以调用 Handle::current()。
     ///     let handle2 = Handle::current();
     /// });
     /// # handle.join().unwrap();
@@ -167,33 +162,31 @@ impl Handle {
         }
     }
 
-    /// Returns a Handle view over the currently running Runtime
+    /// 返回当前正在运行的 Runtime 的 Handle 视图。
     ///
-    /// Returns an error if no Runtime has been started
+    /// 如果没有启动 Runtime，则返回错误。
     ///
-    /// Contrary to `current`, this never panics
+    /// 与 `current` 不同，该方法永不 panic。
     pub fn try_current() -> Result<Self, TryCurrentError> {
         context::with_current(|inner| Handle {
             inner: inner.clone(),
         })
     }
 
-    /// Spawns a future onto the Tokio runtime.
+    /// 将 future 生成到 Tokio runtime 上。
     ///
-    /// This spawns the given future onto the runtime's executor, usually a
-    /// thread pool. The thread pool is then responsible for polling the future
-    /// until it completes.
+    /// 这会把给定 future 生成到 runtime 的 executor 上，通常是一个线程池。随后由该线程池负责
+    /// poll future，直到它完成。
     ///
-    /// The provided future will start running in the background immediately
-    /// when `spawn` is called, even if you don't await the returned
-    /// `JoinHandle` (assuming that the runtime [is running][running-runtime]).
+    /// 调用 `spawn` 后，提供的 future 会立即在后台开始运行，即使你没有 await 返回的 `JoinHandle`
+    ///（前提是 runtime [正在运行][running-runtime]）。
     ///
-    /// See [module level][mod] documentation for more details.
+    /// 更多细节见[模块级文档][mod]。
     ///
     /// [mod]: index.html
     /// [running-runtime]: index.html#driving-the-runtime
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -201,12 +194,12 @@ impl Handle {
     /// use tokio::runtime::Runtime;
     ///
     /// # fn dox() {
-    /// // Create the runtime
+    /// // 创建 runtime。
     /// let rt = Runtime::new().unwrap();
-    /// // Get a handle from this runtime
+    /// // 从该 runtime 获取 handle。
     /// let handle = rt.handle();
     ///
-    /// // Spawn a future onto the runtime using the handle
+    /// // 使用 handle 把 future 生成到 runtime 上。
     /// handle.spawn(async {
     ///     println!("now running on a worker thread");
     /// });
@@ -227,10 +220,9 @@ impl Handle {
         }
     }
 
-    /// Runs the provided function on an executor dedicated to blocking
-    /// operations.
+    /// 在专用于阻塞操作的 executor 上运行提供的函数。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -238,12 +230,12 @@ impl Handle {
     /// use tokio::runtime::Runtime;
     ///
     /// # fn dox() {
-    /// // Create the runtime
+    /// // 创建 runtime。
     /// let rt = Runtime::new().unwrap();
-    /// // Get a handle from this runtime
+    /// // 从该 runtime 获取 handle。
     /// let handle = rt.handle();
     ///
-    /// // Spawn a blocking function onto the runtime using the handle
+    /// // 使用 handle 把阻塞函数生成到 runtime 上。
     /// handle.spawn_blocking(|| {
     ///     println!("now running on a worker thread");
     /// });
@@ -259,57 +251,51 @@ impl Handle {
         self.inner.blocking_spawner().spawn_blocking(self, func)
     }
 
-    /// Runs a future to completion on this `Handle`'s associated `Runtime`.
+    /// 在该 `Handle` 关联的 `Runtime` 上运行 future 直到完成。
     ///
-    /// This runs the given future on the current thread, blocking until it is
-    /// complete, and yielding its resolved result. Any tasks or timers which
-    /// the future spawns internally will be executed on the runtime.
+    /// 这会在当前线程上运行给定 future，阻塞直到其完成，并产出解析后的结果。
+    /// 该 future 内部生成的任何任务或定时器都会在 runtime 上执行。
     ///
-    /// When this is used on a `current_thread` runtime, only the
-    /// [`Runtime::block_on`] method can drive the IO and timer drivers, but the
-    /// `Handle::block_on` method cannot drive them. This means that, when using
-    /// this method on a `current_thread` runtime, anything that relies on IO or
-    /// timers will not work unless there is another thread currently calling
-    /// [`Runtime::block_on`] on the same runtime.
+    /// 在 `current_thread` runtime 上使用该方法时，只有 [`Runtime::block_on`] 方法能驱动
+    /// IO 和 timer driver，`Handle::block_on` 不能驱动它们。这意味着在 `current_thread`
+    /// runtime 上使用该方法时，任何依赖 IO 或 timer 的内容都无法工作，除非另一个线程正在同一个
+    /// runtime 上调用 [`Runtime::block_on`]。
     ///
-    /// # If the runtime has been shut down
+    /// # 如果 runtime 已关闭
     ///
-    /// If the `Handle`'s associated `Runtime` has been shut down (through
-    /// [`Runtime::shutdown_background`], [`Runtime::shutdown_timeout`], or by
-    /// dropping it) and `Handle::block_on` is used it might return an error or
-    /// panic. Specifically IO resources will return an error and timers will
-    /// panic. Runtime independent futures will run as normal.
+    /// 如果 `Handle` 关联的 `Runtime` 已经关闭（通过 [`Runtime::shutdown_background`]、
+    /// [`Runtime::shutdown_timeout`]，或被 drop），再使用 `Handle::block_on` 时可能返回错误或
+    /// panic。具体来说，IO 资源会返回错误，timer 会 panic。与 runtime 无关的 future 会正常运行。
     ///
     /// # Panics
     ///
-    /// This function will panic if any of the following conditions are met:
-    /// - The provided future panics.
-    /// - It is called from within an asynchronous context, such as inside
-    ///   [`Runtime::block_on`], `Handle::block_on`, or from a function annotated
-    ///   with [`tokio::main`].
-    /// - A timer future is executed on a runtime that has been shut down.
+    /// 满足以下任一条件时，该函数会 panic：
+    /// - 提供的 future panic。
+    /// - 从异步上下文中调用，例如在 [`Runtime::block_on`]、`Handle::block_on` 内部，
+    ///   或在带 [`tokio::main`] 注解的函数中调用。
+    /// - 在已关闭的 runtime 上执行 timer future。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
     /// # {
     /// use tokio::runtime::Runtime;
     ///
-    /// // Create the runtime
+    /// // 创建 runtime。
     /// let rt  = Runtime::new().unwrap();
     ///
-    /// // Get a handle from this runtime
+    /// // 从该 runtime 获取 handle。
     /// let handle = rt.handle();
     ///
-    /// // Execute the future, blocking the current thread until completion
+    /// // 执行 future，阻塞当前线程直到完成。
     /// handle.block_on(async {
     ///     println!("hello");
     /// });
     /// # }
     /// ```
     ///
-    /// Or using `Handle::current`:
+    /// 或使用 `Handle::current`：
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -320,7 +306,7 @@ impl Handle {
     /// async fn main () {
     ///     let handle = Handle::current();
     ///     std::thread::spawn(move || {
-    ///         // Using Handle::block_on to run async code in the new thread.
+    ///         // 使用 Handle::block_on 在新线程中运行异步代码。
     ///         handle.block_on(async {
     ///             println!("hello");
     ///         });
@@ -329,8 +315,8 @@ impl Handle {
     /// # }
     /// ```
     ///
-    /// `Handle::block_on` may be combined with [`task::block_in_place`] to
-    /// re-enter the async context of a multi-thread scheduler runtime:
+    /// `Handle::block_on` 可以与 [`task::block_in_place`] 组合，用于重新进入多线程调度器
+    /// runtime 的异步上下文：
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
     /// # {
@@ -340,7 +326,7 @@ impl Handle {
     /// # async fn docs() {
     /// task::block_in_place(move || {
     ///     Handle::current().block_on(async move {
-    ///         // do something async
+    ///         // 执行一些异步操作。
     ///     });
     /// });
     /// # }
@@ -383,8 +369,7 @@ impl Handle {
         let future =
             crate::util::trace::task(future, "block_on", _meta, super::task::Id::next().as_u64());
 
-        // Enter the runtime context. This sets the current driver handles and
-        // prevents blocking an existing runtime.
+        // 进入 runtime 上下文。这会设置当前 driver handle，并防止阻塞已有 runtime。
         context::enter_runtime(&self.inner, true, |blocking| {
             blocking.block_on(future).expect("failed to park thread")
         })
@@ -414,8 +399,7 @@ impl Handle {
     #[allow(dead_code)]
     /// # Safety
     ///
-    /// This must only be called in `LocalRuntime` if the runtime has been verified to be owned
-    /// by the current thread.
+    /// 只有在已验证 runtime 由当前线程拥有时，才可以在 `LocalRuntime` 中调用该方法。
     pub(crate) unsafe fn spawn_local_named<F>(
         &self,
         future: F,
@@ -439,9 +423,9 @@ impl Handle {
         unsafe { self.inner.spawn_local(future, id, meta.spawned_at) }
     }
 
-    /// Returns the flavor of the current `Runtime`.
+    /// 返回当前 `Runtime` 的 flavor。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::runtime::{Handle, RuntimeFlavor};
@@ -471,9 +455,9 @@ impl Handle {
         }
     }
 
-    /// Returns the [`Id`] of the current `Runtime`.
+    /// 返回当前 `Runtime` 的 [`Id`]。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::runtime::Handle;
@@ -494,9 +478,9 @@ impl Handle {
         runtime::Id::new(owned_id)
     }
 
-    /// Returns the name of the current `Runtime`.
+    /// 返回当前 `Runtime` 的名称。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::runtime::Handle;
@@ -515,8 +499,7 @@ impl Handle {
         }
     }
 
-    /// Returns a view that lets you get information about how the runtime
-    /// is performing.
+    /// 返回一个可查看 runtime 运行表现信息的视图。
     pub fn metrics(&self) -> RuntimeMetrics {
         RuntimeMetrics::new(self.clone())
     }
@@ -528,20 +511,17 @@ impl std::panic::RefUnwindSafe for Handle {}
 
 cfg_taskdump! {
     impl Handle {
-        /// Captures a snapshot of the runtime's state.
+        /// 捕获 runtime 状态的快照。
         ///
-        /// If you only want to capture a snapshot of a single future's state, you can use
-        /// [`Trace::capture`][crate::runtime::dump::Trace].
+        /// 如果只想捕获单个 future 状态的快照，可以使用 [`Trace::capture`][crate::runtime::dump::Trace]。
         ///
-        /// This functionality is experimental, and comes with a number of
-        /// requirements and limitations.
+        /// 该功能是实验性的，并且带有若干要求和限制。
         ///
-        /// # Examples
+        /// # 示例
         ///
-        /// This can be used to get call traces of each task in the runtime.
-        /// Calls to `Handle::dump` should usually be enclosed in a
-        /// [timeout][crate::time::timeout], so that dumping does not escalate a
-        /// single blocked runtime thread into an entirely blocked runtime.
+        /// 这可用于获取 runtime 中每个任务的调用 trace。对 `Handle::dump` 的调用通常应包在
+        /// [timeout][crate::time::timeout] 中，避免 dump 操作把单个被阻塞的 runtime 线程升级为
+        /// 整个 runtime 被阻塞。
         ///
         /// ```
         /// # use tokio::runtime::Runtime;
@@ -551,7 +531,7 @@ cfg_taskdump! {
         /// use tokio::runtime::Handle;
         /// use tokio::time::{timeout, Duration};
         ///
-        /// // Inside an async block or function.
+        /// // 位于 async block 或函数内部。
         /// let handle = Handle::current();
         /// if let Ok(dump) = timeout(Duration::from_secs(2), handle.dump()).await {
         ///     for (i, task) in dump.tasks().iter().enumerate() {
@@ -564,7 +544,7 @@ cfg_taskdump! {
         /// # }
         /// ```
         ///
-        /// This produces highly detailed traces of tasks; e.g.:
+        /// 这会生成非常详细的任务 trace，例如：
         ///
         /// ```plain
         /// TASK 0:
@@ -580,33 +560,30 @@ cfg_taskdump! {
         ///                         └╼ tokio::sync::notify::Notified::poll_notified at /tokio/tokio/src/sync/notify.rs:996:32
         /// ```
         ///
-        /// # Requirements
+        /// # 要求
         ///
-        /// ## Debug Info Must Be Available
+        /// ## 必须提供调试信息
         ///
-        /// To produce task traces, the application must **not** be compiled
-        /// with `split debuginfo`. On Linux, including `debuginfo` within the
-        /// application binary is the (correct) default. You can further ensure
-        /// this behavior with the following directive in your `Cargo.toml`:
+        /// 要生成任务 trace，应用**不能**使用 `split debuginfo` 编译。在 Linux 上，将
+        /// `debuginfo` 包含在应用二进制文件中是默认且正确的行为。可以在 `Cargo.toml` 中添加
+        /// 以下指令进一步确保这一点：
         ///
         /// ```toml
         /// [profile.*]
         /// split-debuginfo = "off"
         /// ```
         ///
-        /// ## Unstable Features
+        /// ## Unstable features
         ///
-        /// This functionality is **unstable**, and requires both the
-        /// `--cfg tokio_unstable` and cargo feature `taskdump` to be set.
+        /// 该功能是 **unstable** 的，需要同时设置 `--cfg tokio_unstable` 和 cargo feature
+        /// `taskdump`。
         ///
-        /// You can do this by setting the `RUSTFLAGS` environment variable
-        /// before invoking `cargo`; e.g.:
+        /// 可以在调用 `cargo` 前设置 `RUSTFLAGS` 环境变量，例如：
         /// ```bash
         /// RUSTFLAGS="--cfg tokio_unstable" cargo run --example dump
         /// ```
         ///
-        /// Or by [configuring][cargo-config] `rustflags` in
-        /// `.cargo/config.toml`:
+        /// 或者在 `.cargo/config.toml` 中[配置][cargo-config] `rustflags`：
         /// ```text
         /// [build]
         /// rustflags = ["--cfg", "tokio_unstable"]
@@ -615,46 +592,39 @@ cfg_taskdump! {
         /// [cargo-config]:
         ///     https://doc.rust-lang.org/cargo/reference/config.html
         ///
-        /// ## Platform Requirements
+        /// ## 平台要求
         ///
-        /// Task dumps are supported on Linux atop `aarch64`, `x86` and `x86_64`.
+        /// Task dump 支持 Linux 上的 `aarch64`、`x86` 和 `x86_64`。
         ///
-        /// ## Current Thread Runtime Requirements
+        /// ## Current-thread runtime 要求
         ///
-        /// On the `current_thread` runtime, task dumps may only be requested
-        /// from *within* the context of the runtime being dumped. Do not, for
-        /// example, await `Handle::dump()` on a different runtime.
+        /// 在 `current_thread` runtime 上，只能从被 dump 的 runtime 上下文*内部*请求 task dump。
+        /// 例如，不要在另一个 runtime 上 await `Handle::dump()`。
         ///
-        /// # Limitations
+        /// # 限制
         ///
-        /// ## Performance
+        /// ## 性能
         ///
-        /// Although enabling the `taskdump` feature imposes virtually no
-        /// additional runtime overhead, actually calling `Handle::dump` is
-        /// expensive. The runtime must synchronize and pause its workers, then
-        /// re-poll every task in a special tracing mode. Avoid requesting dumps
-        /// often.
+        /// 虽然启用 `taskdump` feature 几乎不会带来额外 runtime 开销，但实际调用
+        /// `Handle::dump` 的成本很高。runtime 必须同步并暂停 worker，然后以特殊 tracing
+        /// 模式重新 poll 每个任务。应避免频繁请求 dump。
         ///
-        /// ## Local Executors
+        /// ## 本地 executor
         ///
-        /// Tasks managed by local executors (e.g., `FuturesUnordered` and
-        /// [`LocalSet`][crate::task::LocalSet]) may not appear in task dumps.
+        /// 由本地 executor 管理的任务（例如 `FuturesUnordered` 和
+        /// [`LocalSet`][crate::task::LocalSet]）可能不会出现在 task dump 中。
         ///
-        /// ## Non-Termination When Workers Are Blocked
+        /// ## worker 被阻塞时可能无法终止
         ///
-        /// The future produced by `Handle::dump` may never produce `Ready` if
-        /// another runtime worker is blocked for more than 250ms. This may
-        /// occur if a dump is requested during shutdown, or if another runtime
-        /// worker is infinite looping or synchronously deadlocked. For these
-        /// reasons, task dumping should usually be paired with an explicit
-        /// [timeout][crate::time::timeout].
+        /// 如果另一个 runtime worker 被阻塞超过 250ms，`Handle::dump` 产生的 future 可能永远不会产生
+        /// `Ready`。在 shutdown 期间请求 dump，或另一个 runtime worker 无限循环、同步死锁时，
+        /// 可能发生这种情况。因此，task dump 通常应配合显式 [timeout][crate::time::timeout] 使用。
         pub async fn dump(&self) -> crate::runtime::Dump {
             match &self.inner {
                 scheduler::Handle::CurrentThread(handle) => handle.dump(),
                 #[cfg(all(feature = "rt-multi-thread", not(target_os = "wasi")))]
                 scheduler::Handle::MultiThread(handle) => {
-                    // perform the trace in a separate thread so that the
-                    // trace itself does not appear in the taskdump.
+                    // 在独立线程中执行 trace，避免 trace 本身出现在 taskdump 中。
                     let handle = handle.clone();
                     spawn_thread(async {
                         let handle = handle;
@@ -664,9 +634,8 @@ cfg_taskdump! {
             }
         }
 
-        /// Produces `true` if the current task is being traced for a dump;
-        /// otherwise false. This function is only public for integration
-        /// testing purposes. Do not rely on it.
+        /// 如果当前任务正在为 dump 执行 tracing，则返回 `true`；否则返回 false。
+        /// 该函数公开仅用于集成测试，不要依赖它。
         #[doc(hidden)]
         pub fn is_tracing() -> bool {
             super::task::trace::Context::is_tracing()
@@ -674,7 +643,7 @@ cfg_taskdump! {
     }
 
     cfg_rt_multi_thread! {
-        /// Spawn a new thread and asynchronously await on its result.
+        /// 生成一个新线程，并异步等待其结果。
         async fn spawn_thread<F>(f: F) -> <F as Future>::Output
         where
             F: Future + Send + 'static,
@@ -692,7 +661,7 @@ cfg_taskdump! {
     }
 }
 
-/// Error returned by `try_current` when no Runtime has been started
+/// 没有启动 Runtime 时，`try_current` 返回的错误。
 #[derive(Debug)]
 pub struct TryCurrentError {
     kind: TryCurrentErrorKind,
@@ -711,15 +680,13 @@ impl TryCurrentError {
         }
     }
 
-    /// Returns true if the call failed because there is currently no runtime in
-    /// the Tokio context.
+    /// 如果调用失败是因为 Tokio 上下文中当前没有 runtime，则返回 true。
     pub fn is_missing_context(&self) -> bool {
         matches!(self.kind, TryCurrentErrorKind::NoContext)
     }
 
-    /// Returns true if the call failed because the Tokio context thread-local
-    /// had been destroyed. This can usually only happen if in the destructor of
-    /// other thread-locals.
+    /// 如果调用失败是因为 Tokio 上下文 thread-local 已被销毁，则返回 true。
+    /// 这通常只会发生在其他 thread-local 的析构函数中。
     pub fn is_thread_local_destroyed(&self) -> bool {
         matches!(self.kind, TryCurrentErrorKind::ThreadLocalDestroyed)
     }

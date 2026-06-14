@@ -19,7 +19,7 @@
 //!   - 屏蔽 current-thread 与 multi-thread 的具体实现差异
 //! - `Context`
 //!   - 线程局部调度上下文的统一枚举
-//! - `match_flavor!`
+//! - `match_flavor!` 宏
 //!   - 在公共入口处做静态分发，避免上层到处手写 match
 //!
 //! 从调用链上看：
@@ -72,8 +72,8 @@ pub(crate) enum Handle {
     #[cfg(feature = "rt-multi-thread")]
     MultiThread(Arc<multi_thread::Handle>),
 
-    // TODO: This is to avoid triggering "dead code" warnings many other places
-    // in the codebase. Remove this during a later cleanup
+    // TODO: 这是为了避免在代码库中许多其他位置触发 "dead code" 警告。
+    // 在之后的清理中移除。
     #[cfg(not(feature = "rt"))]
     #[allow(dead_code)]
     Disabled,
@@ -240,7 +240,7 @@ cfg_rt! {
             F::Output: 'static,
         {
             if let Handle::CurrentThread(h) = self {
-                // Safety: caller guarantees that this is a `LocalRuntime`.
+        // Safety: 调用者保证这是一个 `LocalRuntime`。
                 unsafe { current_thread::Handle::spawn_local(h, future, id, spawned_at) }
             } else {
                 panic!("Only current_thread and LocalSet have spawn_local internals implemented")

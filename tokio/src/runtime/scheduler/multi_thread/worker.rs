@@ -443,8 +443,7 @@ where
                         *cx_core = core;
                     }
 
-                    // Reset the task budget as we are re-entering the
-                    // runtime.
+                    // 重新进入 runtime 时恢复 task budget。
                     coop::set(self.budget);
                 }
             });
@@ -463,8 +462,7 @@ where
             maybe_cx.is_some(),
         ) {
             (context::EnterRuntime::Entered { .. }, true) => {
-                // We are on a thread pool runtime thread, so we just need to
-                // set up blocking.
+                // 当前在线程池 runtime 线程上，只需设置 blocking。
                 had_entered = true;
             }
             (
@@ -473,28 +471,27 @@ where
                 },
                 false,
             ) => {
-                // We are on an executor, but _not_ on the thread pool.  That is
-                // _only_ okay if we are in a thread pool runtime's block_on
-                // method:
+                // 当前在 executor 上，但不在线程池上。只有在线程池 runtime 的 block_on
+                // 方法内时，这才是允许的：
                 if allow_block_in_place {
                     had_entered = true;
                     return Ok(());
                 } else {
-                    // This probably means we are on the current_thread runtime or in a
-                    // LocalSet, where it is _not_ okay to block.
+                    // 这很可能表示当前处于 current_thread runtime 或 LocalSet 中，
+                    // 这里不允许阻塞。
                     return Err(
                         "can call blocking only when running on the multi-threaded runtime",
                     );
                 }
             }
             (context::EnterRuntime::NotEntered, true) => {
-                // This is a nested call to block_in_place (we already exited).
-                // All the necessary setup has already been done.
+                // 这是对 block_in_place 的嵌套调用（已经退出过 runtime）。
+                // 所有必要设置都已经完成。
                 return Ok(());
             }
             (context::EnterRuntime::NotEntered, false) => {
-                // We are outside of the tokio runtime, so blocking is fine.
-                // We can also skip all of the thread pool blocking setup steps.
+                // 当前在 tokio runtime 外部，因此可以阻塞。
+                // 也可以跳过所有线程池 blocking 设置步骤。
                 return Ok(());
             }
         }
@@ -521,11 +518,10 @@ where
                 .push_back_or_overflow(task, &*cx.worker.handle, &mut core.stats);
         }
 
-        // We are taking the core from the context and sending it to another
-        // thread.
+        // 正在从 context 中取走 core，并把它发送到另一个线程。
         take_core = true;
 
-        // The parker should be set here
+        // 这里应该已经设置 parker。
         assert!(core.park.is_some());
 
         // 为了允许当前线程阻塞，必须把 core 交给其他线程继续执行。
@@ -550,8 +546,7 @@ where
     }
 
     if had_entered {
-        // Unset the current task's budget. Blocking sections are not
-        // constrained by task budgets.
+        // 清除当前 task 的 budget。blocking 区段不受 task budget 约束。
         let _reset = Reset {
             take_core,
             budget: coop::stop(),
@@ -1008,13 +1003,13 @@ impl Context {
     }
 
     #[cfg(all(tokio_unstable, feature = "time"))]
-    /// Maintain local timers before parking the resource driver.
+    /// 在 park 资源 driver 前维护本地 timer。
     ///
-    /// * Remove cancelled timers from the local timer wheel.
-    /// * Register remote timers to the local timer wheel.
-    /// * Adjust the park duration based on
-    ///   * the next timer expiration time.
-    ///   * whether auto-advancing is required (feature = "test-util").
+    /// * 从本地 timer wheel 移除已取消的 timer。
+    /// * 将远程 timer 注册到本地 timer wheel。
+    /// * 根据以下条件调整 park duration：
+    ///   * 下一个 timer 过期时间。
+    ///   * 是否需要 auto-advance（feature = "test-util"）。
     ///
     /// # Returns
     ///
@@ -1066,7 +1061,7 @@ impl Context {
                 auto_advance_duration: None,
             }
         } else {
-            // get the minimum duration
+            // 获取最小 duration。
             let dur = util::time_alt::min_duration(park_duration, next_timer);
             if util::time_alt::pre_auto_advance(&handle.driver, dur) {
                 MaintainLocalTimer {
@@ -1083,10 +1078,10 @@ impl Context {
     }
 
     #[cfg(all(tokio_unstable, feature = "time"))]
-    /// Maintain local timers after unparking the resource driver.
+    /// 在 unpark 资源 driver 后维护本地 timer。
     ///
-    /// * Auto-advance time, if required (feature = "test-util").
-    /// * Process expired timers.
+    /// * 如有需要，auto-advance 时间（feature = "test-util"）。
+    /// * 处理已过期 timer。
     fn maintain_local_timers_after_parking(&self, auto_advance_duration: Option<Duration>) {
         let handle = &self.worker.handle;
         let mut wake_queue = time_alt::WakeQueue::new();
@@ -1402,7 +1397,7 @@ impl Core {
 }
 
 impl Worker {
-    /// Returns a reference to the scheduler's injection queue.
+    /// 返回 scheduler 注入队列的引用。
     fn inject(&self) -> &inject::Shared<Arc<Handle>> {
         &self.handle.shared.inject
     }

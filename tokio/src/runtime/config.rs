@@ -11,54 +11,50 @@ use crate::runtime::{Callback, TaskCallback};
 use crate::util::RngSeedGenerator;
 
 pub(crate) struct Config {
-    /// How many ticks before pulling a task from the global/remote queue?
+    /// 多少个 tick 后从全局/远程队列拉取 task？
     pub(crate) global_queue_interval: Option<u32>,
 
-    /// How many ticks before yielding to the driver for timer and I/O events?
+    /// 多少个 tick 后让出给 driver 处理 timer 和 I/O 事件？
     pub(crate) event_interval: u32,
 
-    /// Callback for a worker parking itself
+    /// worker park 自身前后的回调：这里是 park 前回调。
     pub(crate) before_park: Option<Callback>,
 
-    /// Callback for a worker unparking itself
+    /// worker unpark 自身后的回调。
     pub(crate) after_unpark: Option<Callback>,
 
-    /// To run before each task is spawned.
+    /// 在每个 task spawn 前运行。
     pub(crate) before_spawn: Option<TaskCallback>,
 
-    /// To run after each task is terminated.
+    /// 在每个 task terminated 后运行。
     pub(crate) after_termination: Option<TaskCallback>,
 
-    /// To run before each poll
+    /// 在每次 poll 前运行。
     #[cfg(tokio_unstable)]
     pub(crate) before_poll: Option<TaskCallback>,
 
-    /// To run after each poll
+    /// 在每次 poll 后运行。
     #[cfg(tokio_unstable)]
     pub(crate) after_poll: Option<TaskCallback>,
 
-    /// The multi-threaded scheduler includes a per-worker LIFO slot used to
-    /// store the last scheduled task. This can improve certain usage patterns,
-    /// especially message passing between tasks. However, this LIFO slot is not
-    /// currently stealable.
+    /// 多线程 scheduler 包含一个每 worker 一个的 LIFO 槽，用于存储最近调度的 task。
+    /// 这可以改善某些使用模式，尤其是 task 之间的消息传递。不过，该 LIFO 槽目前不可窃取。
     ///
-    /// Eventually, the LIFO slot **will** become stealable, however as a
-    /// stop-gap, this unstable option lets users disable the LIFO task.
+    /// 最终，LIFO 槽**会**变为可窃取；但作为过渡方案，这个 unstable 选项允许用户禁用
+    /// LIFO task。
     pub(crate) disable_lifo_slot: bool,
 
-    /// Random number generator seed to configure runtimes to act in a
-    /// deterministic way.
+    /// 随机数生成器 seed，用于配置 runtime 以确定性方式运行。
     pub(crate) seed_generator: RngSeedGenerator,
 
-    /// How to build poll time histograms
+    /// 如何构建 poll time histogram。
     pub(crate) metrics_poll_count_histogram: Option<crate::runtime::HistogramBuilder>,
 
     #[cfg(tokio_unstable)]
-    /// How to respond to unhandled task panics.
+    /// 如何响应未处理的 task panic。
     pub(crate) unhandled_panic: crate::runtime::UnhandledPanic,
 
-    /// If `true`, an idle worker is woken whenever a worker thread transitions
-    /// from polling the I/O driver to polling its own tasks (requires
-    /// `tokio_unstable`).
+    /// 如果为 `true`，当 worker 线程从 poll I/O driver 转为 poll 自己的 task 时，
+    /// 会唤醒一个空闲 worker（需要 `tokio_unstable`）。
     pub(crate) enable_eager_driver_handoff: bool,
 }

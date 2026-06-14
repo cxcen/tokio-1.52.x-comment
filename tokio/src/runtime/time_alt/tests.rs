@@ -104,7 +104,7 @@ fn wake_up_in_the_different_thread() {
             }
         }
 
-        // wake up all handles in a different thread
+        // 在另一个线程中唤醒所有 handle。
         thread::spawn(move || {
             let mut wake_queue = WakeQueue::new();
             for _ in 0..NUM_ITEMS {
@@ -141,9 +141,9 @@ fn cancel_in_the_different_thread() {
             }
         }
 
-        // this thread cancel all handles concurrently
+        // 该线程并发取消所有 handle。
         let jh = thread::spawn(move || {
-            // cancel all handles
+            // 取消所有 handle。
             for hdl in hdls {
                 hdl.cancel();
             }

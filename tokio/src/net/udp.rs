@@ -719,7 +719,7 @@ impl UdpSocket {
     ///
     /// #[tokio::main]
     /// async fn main() -> io::Result<()> {
-    ///     // Bind socket
+    ///     // 绑定 socket。
     ///     let socket = UdpSocket::bind("127.0.0.1:8080").await?;
     ///     socket.connect("127.0.0.1:8081").await?;
     ///

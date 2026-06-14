@@ -6,19 +6,19 @@
 //
 // # 使用场景
 //
-//   tokio::spawn → context::with_current(|handle| handle.spawn(...))
+//   tokio::spawn → context::with_current(|handle| handle.spawn(...))  ← spawn 路径
 //     → 从线程局部变量获取当前调度器 Handle，调用其 spawn 方法
 //
-//   Runtime::enter() → try_set_current(handle)
+//   Runtime::enter() → try_set_current(handle)  ← enter 路径
 //     → 将 Handle 设置为当前活跃 Handle，返回 SetCurrentGuard
 //     → Guard drop 时恢复之前的 Handle（支持嵌套）
 //
 // # 嵌套支持
 //
-//   let guard1 = handle1.enter();  // depth: 0 → 1, current = handle1
-//   let guard2 = handle2.enter();  // depth: 1 → 2, current = handle2
-//   drop(guard2);                  // depth: 2 → 1, current = handle1
-//   drop(guard1);                  // depth: 1 → 0, current = None
+//   let guard1 = handle1.enter();  // depth: 0 → 1，当前 = handle1
+//   let guard2 = handle2.enter();  // depth: 1 → 2，当前 = handle2
+//   drop(guard2);                  // depth: 2 → 1，当前 = handle1
+//   drop(guard1);                  // depth: 1 → 0，当前 = None
 //
 // Guard 必须按 LIFO 顺序 drop（否则 panic），确保 Handle 栈的一致性。
 

@@ -9,7 +9,7 @@ macro_rules! doc {
         ///
         /// 当 async 表达式返回 `Result` 时，即使某个分支以 `Err` 完成，`join!`
         /// 也会等待 **所有** 分支完成。若希望遇到 `Err` 时提前返回，请使用
-        /// [`try_join!`]。
+        /// [`try_join!`] 宏。
         ///
         /// [`try_join!`]: crate::try_join
         ///

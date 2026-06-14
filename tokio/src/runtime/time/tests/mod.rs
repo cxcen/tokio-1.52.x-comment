@@ -96,7 +96,7 @@ fn drop_timer() {
         let time = handle.inner.driver().time();
         let clock = handle.inner.driver().clock();
 
-        // advance 2s in the future.
+        // 向未来推进 2 秒。
         time.process_at_time(time.time_source().now(clock) + 2_000_000_000);
 
         jh.join().unwrap();
@@ -129,7 +129,7 @@ fn change_waker() {
         let time = handle.inner.driver().time();
         let clock = handle.inner.driver().clock();
 
-        // advance 2s
+        // 推进 2 秒。
         time.process_at_time(time.time_source().now(clock) + 2_000_000_000);
 
         jh.join().unwrap();
@@ -158,7 +158,7 @@ fn reset_future() {
 
             entry.as_mut().reset(start + Duration::from_secs(2), true);
 
-            // shouldn't complete before 2s
+            // 2 秒前不应完成。
             block_on(std::future::poll_fn(|cx| entry.as_mut().poll_elapsed(cx))).unwrap();
 
             finished_early_.store(true, Ordering::Relaxed);

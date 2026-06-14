@@ -1,15 +1,14 @@
-//! A `Barrier` that provides `wait_timeout`.
+//! 提供 `wait_timeout` 的 `Barrier`。
 //!
-//! This implementation mirrors that of the Rust standard library.
+//! 该实现镜像 Rust 标准库的实现。
 
 use crate::loom::sync::{Condvar, Mutex};
 use std::fmt;
 use std::time::{Duration, Instant};
 
-/// A barrier enables multiple threads to synchronize the beginning
-/// of some computation.
+/// barrier 允许多个线程同步某项计算的开始。
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```
 /// # #[cfg(not(target_family = "wasm"))]
@@ -21,15 +20,15 @@ use std::time::{Duration, Instant};
 /// let barrier = Arc::new(Barrier::new(10));
 /// for _ in 0..10 {
 ///     let c = Arc::clone(&barrier);
-///     // The same messages will be printed together.
-///     // You will NOT see any interleaving.
+///     // 相同消息会一起打印。
+///     // 不会看到任何交错输出。
 ///     handles.push(thread::spawn(move|| {
 ///         println!("before wait");
 ///         c.wait();
 ///         println!("after wait");
 ///     }));
 /// }
-/// // Wait for other threads to finish.
+/// // 等待其他线程完成。
 /// for handle in handles {
 ///     handle.join().unwrap();
 /// }
@@ -41,16 +40,16 @@ pub(crate) struct Barrier {
     num_threads: usize,
 }
 
-// The inner state of a double barrier
+// double barrier 的内部状态。
 struct BarrierState {
     count: usize,
     generation_id: usize,
 }
 
-/// A `BarrierWaitResult` is returned by [`Barrier::wait()`] when all threads
-/// in the [`Barrier`] have rendezvoused.
+/// 当 [`Barrier`] 中的所有线程已经 rendezvous 时，[`Barrier::wait()`] 会返回
+/// `BarrierWaitResult`。
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```
 /// use std::sync::Barrier;
@@ -67,14 +66,14 @@ impl fmt::Debug for Barrier {
 }
 
 impl Barrier {
-    /// Creates a new barrier that can block a given number of threads.
+    /// 创建一个可以阻塞给定数量线程的新 barrier。
     ///
-    /// A barrier will block `n`-1 threads which call [`wait()`] and then wake
-    /// up all threads at once when the `n`th thread calls [`wait()`].
+    /// barrier 会阻塞调用 [`wait()`] 的 `n - 1` 个线程；当第 `n` 个线程调用 [`wait()`] 时，
+    /// 会一次性唤醒所有线程。
     ///
     /// [`wait()`]: Barrier::wait
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Barrier;
@@ -93,17 +92,15 @@ impl Barrier {
         }
     }
 
-    /// Blocks the current thread until all threads have rendezvoused here.
+    /// 阻塞当前线程，直到所有线程都在此 rendezvous。
     ///
-    /// Barriers are re-usable after all threads have rendezvoused once, and can
-    /// be used continuously.
+    /// 所有线程 rendezvous 一次后，barrier 可以重复使用，并可持续使用。
     ///
-    /// A single (arbitrary) thread will receive a [`BarrierWaitResult`] that
-    /// returns `true` from [`BarrierWaitResult::is_leader()`] when returning
-    /// from this function, and all other threads will receive a result that
-    /// will return `false` from [`BarrierWaitResult::is_leader()`].
+    /// 某一个任意线程从该函数返回时，会收到一个从 [`BarrierWaitResult::is_leader()`] 返回
+    /// `true` 的 [`BarrierWaitResult`]；其他所有线程会收到一个从
+    /// [`BarrierWaitResult::is_leader()`] 返回 `false` 的结果。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -115,15 +112,15 @@ impl Barrier {
     /// let barrier = Arc::new(Barrier::new(10));
     /// for _ in 0..10 {
     ///     let c = Arc::clone(&barrier);
-    ///     // The same messages will be printed together.
-    ///     // You will NOT see any interleaving.
+    ///     // 相同消息会一起打印。
+    ///     // 不会看到任何交错输出。
     ///     handles.push(thread::spawn(move|| {
     ///         println!("before wait");
     ///         c.wait();
     ///         println!("after wait");
     ///     }));
     /// }
-    /// // Wait for other threads to finish.
+    /// // 等待其他线程完成。
     /// for handle in handles {
     ///     handle.join().unwrap();
     /// }
@@ -134,7 +131,7 @@ impl Barrier {
         let local_gen = lock.generation_id;
         lock.count += 1;
         if lock.count < self.num_threads {
-            // We need a while loop to guard against spurious wakeups.
+            // 需要 while 循环来防御虚假唤醒。
             // https://en.wikipedia.org/wiki/Spurious_wakeup
             while local_gen == lock.generation_id {
                 lock = self.cvar.wait(lock).unwrap();
@@ -148,15 +145,13 @@ impl Barrier {
         }
     }
 
-    /// Blocks the current thread until all threads have rendezvoused here for
-    /// at most `timeout` duration.
+    /// 阻塞当前线程，最多等待 `timeout` 时长，直到所有线程都在此 rendezvous。
     pub(crate) fn wait_timeout(&self, timeout: Duration) -> Option<BarrierWaitResult> {
-        // This implementation mirrors `wait`, but with each blocking operation
-        // replaced by a timeout-amenable alternative.
+        // 该实现镜像 `wait`，但把每个阻塞操作替换成支持超时的替代实现。
 
         let deadline = Instant::now() + timeout;
 
-        // Acquire `self.lock` with at most `timeout` duration.
+        // 最多用 `timeout` 时长获取 `self.lock`。
         let mut lock = loop {
             if let Some(guard) = self.lock.try_lock() {
                 break guard;
@@ -167,13 +162,13 @@ impl Barrier {
             }
         };
 
-        // Shrink the `timeout` to account for the time taken to acquire `lock`.
+        // 缩短 `timeout`，扣除获取 `lock` 已消耗的时间。
         let timeout = deadline.saturating_duration_since(Instant::now());
 
         let local_gen = lock.generation_id;
         lock.count += 1;
         if lock.count < self.num_threads {
-            // We need a while loop to guard against spurious wakeups.
+            // 需要 while 循环来防御虚假唤醒。
             // https://en.wikipedia.org/wiki/Spurious_wakeup
             while local_gen == lock.generation_id {
                 let (guard, timeout_result) = self.cvar.wait_timeout(lock, timeout).unwrap();
@@ -201,13 +196,11 @@ impl fmt::Debug for BarrierWaitResult {
 }
 
 impl BarrierWaitResult {
-    /// Returns `true` if this thread is the "leader thread" for the call to
-    /// [`Barrier::wait()`].
+    /// 如果此线程是本次 [`Barrier::wait()`] 调用的“leader thread”，则返回 `true`。
     ///
-    /// Only one thread will have `true` returned from their result, all other
-    /// threads will have `false` returned.
+    /// 只有一个线程会从其结果中得到 `true`，其他所有线程都会得到 `false`。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use std::sync::Barrier;

@@ -185,7 +185,7 @@ impl StateCell {
     /// 只有当当前真正的过期时间不晚于 `not_after` 时，这个状态切换才允许成功。
     /// 如果发现条目已经被延后到更晚时间，就返回当前时间，让上层重新安排行为。
     ///
-    /// SAFETY: Must hold the driver lock.
+    /// SAFETY: 必须持有 driver 锁。
     unsafe fn mark_pending(&self, not_after: u64) -> Result<(), u64> {
         // 先做一次轻量读取。由于触发只能在持有 driver 锁时发生，而这里同样要求持锁，
         // 因此不会错过“已经终态”的转换。
@@ -220,7 +220,7 @@ impl StateCell {
     /// - `Some(waker)`：状态成功进入终态，且需要在释放 driver 锁后唤醒该 waker。
     /// - `None`：要么没有 waker，要么条目先前已经进入终态。
     ///
-    /// SAFETY: The driver lock must be held.
+    /// SAFETY: 必须持有 driver 锁。
     unsafe fn fire(&self, result: TimerResult) -> Option<Waker> {
         // 同样先做一次快速检查；在持锁前提下，这里不会与另一个真正的 `fire` 并发。
         let cur_state = self.state.load(Ordering::Relaxed);
@@ -629,13 +629,12 @@ impl TimerHandle {
     /// 无论成功还是失败，这里都会同步修正 `registered_when`，让时间轮侧缓存与当前
     /// 驱动认知保持一致。
     ///
-    /// SAFETY: The caller must ensure that the handle remains valid, the driver
-    /// lock is held, and that the timer is not in any wheel linked lists.
-    /// After returning Ok, the entry must be added to the pending list.
+    /// SAFETY: 调用者必须确保 handle 保持有效、driver 锁已持有，并且 timer 不在任何
+    /// wheel 链表中。返回 Ok 后，必须把 entry 加入 pending list。
     pub(super) unsafe fn mark_pending(&self, not_after: u64) -> Result<(), u64> {
         match unsafe { self.inner.as_ref().state.mark_pending(not_after) } {
             Ok(()) => {
-                // mark this as being on the pending queue in registered_when
+                // 在 registered_when 中把它标记为位于 pending queue。
                 unsafe {
                     self.inner.as_ref().set_registered_when(STATE_DEREGISTERED);
                 }
@@ -657,8 +656,7 @@ impl TimerHandle {
     ///
     /// 返回最近一次注册的 waker；调用方应在释放 driver 锁之后再去唤醒它。
     ///
-    /// SAFETY: The driver lock must be held while invoking this function, and
-    /// the entry must not be in any wheel linked lists.
+    /// SAFETY: 调用此函数时必须持有 driver 锁，且 entry 不能位于任何 wheel 链表中。
     pub(super) unsafe fn fire(self, completed_state: TimerResult) -> Option<Waker> {
         unsafe { self.inner.as_ref().state.fire(completed_state) }
     }

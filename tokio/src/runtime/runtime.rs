@@ -316,7 +316,7 @@ impl Runtime {
     ///
     /// let handle = rt.handle();
     ///
-    /// // Use the handle...
+    /// // 使用 handle...
     /// # }
     /// ```
     pub fn handle(&self) -> &Handle {
@@ -511,7 +511,7 @@ impl Runtime {
     ///
     /// - `future: F`
     ///   - 调用者传入、需要在当前线程上阻塞等待完成的根 Future
-    /// - `_meta: SpawnMeta<'_>`
+    /// - `_meta: SpawnMeta<'_>` 元信息
     ///   - tracing / task 元信息
     ///   - 常规构建下可能只是占位，但在观测功能开启时会参与埋点
     ///
@@ -758,7 +758,7 @@ fn display_eq(d: impl std::fmt::Display, s: &str) -> bool {
 
     /// 逐段比较格式化输出与目标字符串的辅助写入器。
     struct FormatEq<'r> {
-        /// `remainder: &'r str`
+        /// `remainder: &'r str` 剩余部分
         ///
         /// 表示目标字符串里“还没有匹配掉”的剩余后缀。
         remainder: &'r str,

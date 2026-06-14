@@ -1,7 +1,6 @@
 use std::sync::{self, RwLockReadGuard, RwLockWriteGuard, TryLockError};
 
-/// Adapter for `std::sync::RwLock` that removes the poisoning aspects
-/// from its api.
+/// 移除 poisoning 行为的 `std::sync::RwLock` 适配器。
 #[derive(Debug)]
 pub(crate) struct RwLock<T: ?Sized>(sync::RwLock<T>);
 

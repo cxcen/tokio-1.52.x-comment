@@ -4,7 +4,7 @@ use crate::runtime::{self, Runtime};
 
 #[test]
 fn yield_calls_park_before_scheduling_again() {
-    // Don't need to check all permutations
+    // 不需要检查所有排列。
     let mut loom = loom::model::Builder::default();
     loom.max_permutations = Some(1);
     loom.check(|| {

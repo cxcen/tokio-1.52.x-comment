@@ -1,6 +1,6 @@
 #![cfg_attr(not(feature = "rt"), allow(dead_code))]
 
-//! Unix signal driver.
+//! Unix 信号 driver。
 //!
 //! # 驱动模型
 //!

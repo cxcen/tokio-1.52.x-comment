@@ -46,7 +46,7 @@ fn broadcast_send() {
     });
 }
 
-// An `Arc` is used as the value in order to detect memory leaks.
+// 使用 `Arc` 作为值，以便检测内存泄漏。
 #[test]
 fn broadcast_two() {
     loom::model(|| {
@@ -182,7 +182,7 @@ fn drop_rx() {
 #[test]
 fn drop_multiple_rx_with_overflow() {
     loom::model(move || {
-        // It is essential to have multiple senders and receivers in this test case.
+        // 这个测试用例必须有多个 sender 和 receiver。
         let (tx, mut rx) = broadcast::channel(1);
         let _rx2 = tx.subscribe();
 

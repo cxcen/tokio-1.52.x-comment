@@ -12,19 +12,16 @@
 use std::fmt;
 use std::num::NonZeroU64;
 
-/// An opaque ID that uniquely identifies a runtime relative to all other currently
-/// running runtimes.
+/// 一个不透明 ID，用于在所有当前运行的 runtime 中唯一标识某个 runtime。
 ///
-/// # Notes
+/// # 注意
 ///
-/// - Runtime IDs are unique relative to other *currently running* runtimes.
-///   When a runtime completes, the same ID may be used for another runtime.
-/// - Runtime IDs are *not* sequential, and do not indicate the order in which
-///   runtimes are started or any other data.
-/// - The runtime ID of the currently running task can be obtained from the
-///   Handle.
+/// - Runtime ID 相对于其他*当前运行中*的 runtime 唯一。某个 runtime 完成后，
+///   相同 ID 可能会被另一个 runtime 使用。
+/// - Runtime ID *不是*连续的，也不表示 runtime 启动顺序或任何其他数据。
+/// - 当前正在运行的 task 所在 runtime ID 可以通过 Handle 获取。
 ///
-/// # Examples
+/// # 示例
 ///
 /// ```
 /// # #[cfg(not(target_family = "wasm"))]

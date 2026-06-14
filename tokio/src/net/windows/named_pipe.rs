@@ -17,7 +17,7 @@ cfg_io_util! {
     use bytes::BufMut;
 }
 
-// Hide imports which are not used when generating documentation.
+// 隐藏生成文档时未使用的 import。
 #[cfg(windows)]
 mod doc {
     pub(super) use crate::os::windows::ffi::OsStrExt;
@@ -30,7 +30,7 @@ mod doc {
     pub(super) use mio::windows as mio_windows;
 }
 
-// NB: none of these shows up in public API, so don't document them.
+// 注意：这些都不会出现在公开 API 中，因此不要为它们生成文档。
 #[cfg(not(windows))]
 mod doc {
     pub(super) mod mio_windows {
@@ -77,7 +77,7 @@ use self::doc::*;
 ///         server = ServerOptions::new().create(PIPE_NAME)?;
 ///
 ///         let client = tokio::spawn(async move {
-///             /* use the connected client */
+///             /* 使用已连接的客户端 */
 /// #           Ok::<_, std::io::Error>(())
 ///         });
 /// #       if true { break } // 类型推断需要
@@ -166,10 +166,10 @@ impl NamedPipeServer {
     /// # #[tokio::main] async fn main() -> std::io::Result<()> {
     /// let pipe = ServerOptions::new().create(PIPE_NAME)?;
     ///
-    /// // Wait for a client to connect.
+    /// // 等待客户端连接。
     /// pipe.connect().await?;
     ///
-    /// // Use the connected client...
+    /// // 使用已连接的客户端...
     /// # Ok(()) }
     /// ```
     pub async fn connect(&self) -> io::Result<()> {
@@ -200,14 +200,13 @@ impl NamedPipeServer {
     /// let mut client = ClientOptions::new()
     ///     .open(PIPE_NAME)?;
     ///
-    /// // Wait for a client to become connected.
+    /// // 等待客户端变为已连接。
     /// server.connect().await?;
     ///
-    /// // Forcibly disconnect the client.
+    /// // 强制断开客户端。
     /// server.disconnect()?;
     ///
-    /// // Write fails with an OS-specific error after client has been
-    /// // disconnected.
+    /// // 客户端断开连接后，写入会以 OS 特定错误失败。
     /// let e = client.write(b"ping").await.unwrap_err();
     /// assert_eq!(e.raw_os_error(), Some(ERROR_PIPE_NOT_CONNECTED as i32));
     /// # Ok(()) }
@@ -1873,7 +1872,7 @@ impl ServerOptions {
         self
     }
 
-    /// Requests permission to modify the pipe's discretionary access control list.
+    /// 请求修改 pipe discretionary access control list 的权限。
     ///
     /// 这对应在 dwOpenMode 中设置 [`WRITE_DAC`]。
     ///
@@ -1955,7 +1954,7 @@ impl ServerOptions {
         self
     }
 
-    /// Requests permission to modify the pipe's owner.
+    /// 请求修改 pipe owner 的权限。
     ///
     /// 这对应在 dwOpenMode 中设置 [`WRITE_OWNER`]。
     ///
@@ -1965,7 +1964,7 @@ impl ServerOptions {
         self
     }
 
-    /// Requests permission to modify the pipe's system access control list.
+    /// 请求修改 pipe system access control list 的权限。
     ///
     /// 这对应在 dwOpenMode 中设置 [`ACCESS_SYSTEM_SECURITY`]。
     ///
@@ -2381,20 +2380,20 @@ impl ClientOptions {
 
 /// named pipe 的 pipe 模式。
 ///
-/// Set through [`ServerOptions::pipe_mode`].
+/// 通过 [`ServerOptions::pipe_mode`] 设置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PipeMode {
     /// 数据会作为字节流写入 pipe。pipe 不区分不同写入操作期间写入的字节。
     ///
-    /// Corresponds to [`PIPE_TYPE_BYTE`].
+    /// 对应 [`PIPE_TYPE_BYTE`]。
     ///
     /// [`PIPE_TYPE_BYTE`]: https://docs.rs/windows-sys/latest/windows_sys/Win32/System/Pipes/constant.PIPE_TYPE_BYTE.html
     Byte,
     /// 数据会作为消息流写入 pipe。pipe 将每次写入操作期间写入的字节视为一个消息单元。在 named pipe
     /// 上读取时，如果消息没有被完整读取，会返回 [`ERROR_MORE_DATA`]。
     ///
-    /// Corresponds to [`PIPE_TYPE_MESSAGE`].
+    /// 对应 [`PIPE_TYPE_MESSAGE`]。
     ///
     /// [`ERROR_MORE_DATA`]: https://docs.rs/windows-sys/latest/windows_sys/Win32/Foundation/constant.ERROR_MORE_DATA.html
     /// [`PIPE_TYPE_MESSAGE`]: https://docs.rs/windows-sys/latest/windows_sys/Win32/System/Pipes/constant.PIPE_TYPE_MESSAGE.html
@@ -2407,13 +2406,13 @@ pub enum PipeMode {
 pub enum PipeEnd {
     /// 该 named pipe 指向 named pipe 实例的客户端端点。
     ///
-    /// Corresponds to [`PIPE_CLIENT_END`].
+    /// 对应 [`PIPE_CLIENT_END`]。
     ///
     /// [`PIPE_CLIENT_END`]: https://docs.rs/windows-sys/latest/windows_sys/Win32/System/Pipes/constant.PIPE_CLIENT_END.html
     Client,
     /// 该 named pipe 指向 named pipe 实例的服务端端点。
     ///
-    /// Corresponds to [`PIPE_SERVER_END`].
+    /// 对应 [`PIPE_SERVER_END`]。
     ///
     /// [`PIPE_SERVER_END`]: https://docs.rs/windows-sys/latest/windows_sys/Win32/System/Pipes/constant.PIPE_SERVER_END.html
     Server,

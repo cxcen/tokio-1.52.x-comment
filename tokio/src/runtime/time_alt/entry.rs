@@ -209,7 +209,7 @@ pub(crate) struct Handle {
 
 impl From<&Handle> for NonNull<Entry> {
     fn from(hdl: &Handle) -> Self {
-        // Safety: entry is in an `Arc`, so the pointer is valid.
+        // Safety: entry 位于 `Arc` 中，因此指针有效。
         unsafe { NonNull::new_unchecked(Arc::as_ptr(&hdl.entry) as *mut Entry) }
     }
 }
@@ -328,7 +328,7 @@ impl Handle {
     }
 
     #[cfg(test)]
-    /// Only used for unit tests.
+    /// 仅用于单元测试。
     pub(crate) fn inner_strong_count(&self) -> usize {
         Arc::strong_count(&self.entry)
     }

@@ -39,7 +39,7 @@ pub(crate) mod rand {
 
     pub(crate) fn seed() -> u64 {
         let rand_state = RandomState::new();
-        // Hash some unique-ish data to generate some new state
+        // hash 一些近似唯一的数据来生成新状态。
         rand_state.hash_one(COUNTER.fetch_add(1, Relaxed))
     }
 }
@@ -47,11 +47,10 @@ pub(crate) mod rand {
 pub(crate) mod sync {
     pub(crate) use std::sync::{Arc, Weak};
 
-    // Below, make sure all the feature-influenced types are exported for
-    // internal use. Note however that some are not _currently_ named by
-    // consuming code.
+    // 下面确保所有受 feature 影响的类型都导出供内部使用。
+    // 但请注意，其中一些目前并未被消费代码直接命名。
 
-    // Not using parking_lot in Miri due to <https://github.com/Amanieu/parking_lot/issues/477>.
+    // 由于 <https://github.com/Amanieu/parking_lot/issues/477>，Miri 下不使用 parking_lot。
     #[cfg(all(feature = "parking_lot", not(miri)))]
     #[allow(unused_imports)]
     pub(crate) use crate::loom::std::parking_lot::{

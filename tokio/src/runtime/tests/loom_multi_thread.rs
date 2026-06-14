@@ -2,12 +2,11 @@ mod queue;
 mod shutdown;
 mod yield_now;
 
-/// Full runtime loom tests. These are heavy tests and take significant time to
-/// run on CI.
+/// 完整 runtime loom 测试。这些测试较重，在 CI 上会花较长时间。
 ///
-/// Use `LOOM_MAX_PREEMPTIONS=1` to do a "quick" run as a smoke test.
+/// 使用 `LOOM_MAX_PREEMPTIONS=1` 可以做一次“快速” smoke test。
 ///
-/// In order to speed up the C
+/// 为了加快 CI 运行速度，测试会分组执行。
 use crate::runtime::tests::loom_oneshot as oneshot;
 use crate::runtime::{self, Runtime};
 use crate::{spawn, task};
@@ -41,8 +40,8 @@ mod atomic_take {
         }
 
         pub(super) fn take(&self) -> Option<T> {
-            // safety: Only one thread will see the boolean change from false
-            // to true, so that thread is able to take the value.
+            // safety: 只有一个线程会看到 boolean 从 false 变为 true，
+            // 因此该线程可以取走这个值。
             match self.taken.fetch_or(true, SeqCst) {
                 false => unsafe { Some(std::ptr::read(self.inner.as_ptr())) },
                 true => None,
@@ -73,7 +72,7 @@ impl<T> AtomicOneshot<T> {
     }
 }
 
-/// Tests are divided into groups to make the runs faster on CI.
+/// 测试被分成多个组，以便在 CI 上更快运行。
 mod group_a {
     use super::*;
 
@@ -82,14 +81,13 @@ mod group_a {
         loom::model(|| {
             let pool = mk_pool(1);
 
-            // here's the case we want to exercise:
+            // 这里要覆盖的场景是：
             //
-            // a worker that still has tasks in its local queue gets sent to the blocking pool (due to
-            // block_in_place). the blocking pool is shut down, so drops the worker. the worker's
-            // shutdown method never gets run.
+            // 一个本地队列中仍有 task 的 worker 因 block_in_place 被发送到 blocking pool。
+            // blocking pool 被关闭，于是 drop 该 worker。该 worker 的 shutdown 方法从未运行。
             //
-            // we do this by spawning two tasks on one worker, the first of which does block_in_place,
-            // and then immediately drop the pool.
+            // 通过在同一个 worker 上 spawn 两个 task 来构造该场景：第一个 task 执行
+            // block_in_place，然后立即 drop pool。
 
             pool.spawn(track(async {
                 crate::task::block_in_place(|| {});
@@ -108,7 +106,7 @@ mod group_a {
             let (tx, rx) = oneshot::channel();
             let tx1 = AtomicOneshot::new(tx);
 
-            // Spawn a task
+            // Spawn 一个 task。
             let c2 = c1.clone();
             let tx2 = tx1.clone();
             pool.spawn(track(async move {
@@ -119,7 +117,7 @@ mod group_a {
                 }));
             }));
 
-            // Spawn a second task
+            // Spawn 第二个 task。
             pool.spawn(track(async move {
                 spawn(track(async move {
                     if 1 == c2.fetch_add(1, Relaxed) {
@@ -249,7 +247,7 @@ mod group_b {
             let pool = mk_pool(1);
 
             pool.block_on(async {
-                // Trigger a re-schedule
+                // 触发重新调度。
                 crate::spawn(track(async {
                     for _ in 0..2 {
                         task::yield_now().await;
@@ -323,7 +321,7 @@ mod group_d {
             let done_tx1 = AtomicOneshot::new(done_tx);
             let done_tx2 = done_tx1.clone();
 
-            // Spawn a task
+            // Spawn 一个 task。
             let c2 = c1.clone();
             pool.spawn(track(async move {
                 multi_gated().await;
@@ -333,7 +331,7 @@ mod group_d {
                 }
             }));
 
-            // Spawn a second task
+            // Spawn 第二个 task。
             pool.spawn(track(async move {
                 multi_gated().await;
 
@@ -350,7 +348,7 @@ mod group_d {
 fn mk_pool(num_threads: usize) -> Runtime {
     runtime::Builder::new_multi_thread()
         .worker_threads(num_threads)
-        // Set the intervals to avoid tuning logic
+        // 设置 interval 以避开调优逻辑。
         .event_interval(2)
         .build()
         .unwrap()
@@ -436,7 +434,7 @@ pin_project! {
     struct Track<T> {
         #[pin]
         inner: T,
-        // Arc is used to hook into loom's leak tracking.
+        // 使用 Arc 接入 loom 的泄漏跟踪。
         arc: Arc<()>,
     }
 }

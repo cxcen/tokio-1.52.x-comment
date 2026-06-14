@@ -420,7 +420,7 @@ impl Sender {
     ///     .open(FIFO_NAME)?;
     /// if file.metadata()?.file_type().is_fifo() {
     ///     let tx = pipe::Sender::from_file_unchecked(file)?;
-    ///     /* use the Sender */
+    ///     /* 使用 Sender */
     /// }
     /// # Ok(())
     /// # }
@@ -780,7 +780,7 @@ impl AsFd for Sender {
 ///     let mut msg = vec![0; 256];
 ///     match rx.read_exact(&mut msg).await {
 ///         Ok(_) => {
-///             /* handle the message */
+///             /* 处理消息 */
 ///         }
 ///         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
 ///             // 写入端已关闭，应该重新打开 pipe。
@@ -816,7 +816,7 @@ impl AsFd for Sender {
 /// loop {
 ///     let mut msg = vec![0; 256];
 ///     rx.read_exact(&mut msg).await?;
-///     /* handle the message */
+///     /* 处理消息 */
 /// }
 /// # }
 /// ```
@@ -908,7 +908,7 @@ impl Receiver {
     ///     .open(FIFO_NAME)?;
     /// if file.metadata()?.file_type().is_fifo() {
     ///     let rx = pipe::Receiver::from_file_unchecked(file)?;
-    ///     /* use the Receiver */
+    ///     /* 使用 Receiver */
     /// }
     /// # Ok(())
     /// # }
@@ -1074,7 +1074,7 @@ impl Receiver {
     ///     let mut msg = vec![0; 1024];
     ///
     ///     loop {
-    ///         // Wait for the pipe to be readable
+        ///         // 等待 pipe 变为 readable。
     ///         rx.readable().await?;
     ///
     ///         // 尝试读取数据；即使收到 readiness，假阳性仍可能导致 `WouldBlock`。

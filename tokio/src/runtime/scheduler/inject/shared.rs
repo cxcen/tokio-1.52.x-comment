@@ -16,7 +16,7 @@
 // # 链表结构
 //
 // 任务通过 `Header::queue_next` 字段串联成单链表：
-//   Synced::head → task1.queue_next → task2.queue_next → ... → None
+//   Synced::head（头） → task1.queue_next → task2.queue_next → ... → None（空）
 //                                                          ↑
 //                                                    Synced::tail
 //

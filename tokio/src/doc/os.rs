@@ -1,12 +1,12 @@
-//! See [`std::os`](https://doc.rust-lang.org/std/os/index.html).
+//! 见 [`std::os`](https://doc.rust-lang.org/std/os/index.html)。
 
-/// Platform-specific extensions to `std` for Windows.
+/// Windows 的 `std` 平台特定扩展。
 ///
-/// See [`std::os::windows`](https://doc.rust-lang.org/std/os/windows/index.html).
+/// 见 [`std::os::windows`](https://doc.rust-lang.org/std/os/windows/index.html)。
 pub mod windows {
-    /// Windows-specific extensions to general I/O primitives.
+    /// 通用 I/O 原语的 Windows 特定扩展。
     ///
-    /// See [`std::os::windows::io`](https://doc.rust-lang.org/std/os/windows/io/index.html).
+    /// 见 [`std::os::windows::io`](https://doc.rust-lang.org/std/os/windows/io/index.html)。
     pub mod io {
         /// See [`std::os::windows::io::RawHandle`](https://doc.rust-lang.org/std/os/windows/io/type.RawHandle.html)
         pub type RawHandle = crate::doc::NotDefinedHere;

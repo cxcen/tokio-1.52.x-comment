@@ -55,11 +55,10 @@ fn test_panicky_waker() {
 
     let panicking = unsafe { Waker::from_raw(RawWaker::new(ptr::null(), &PANICKING_VTABLE)) };
 
-    // If you're working with this test (and I sure hope you never have to!),
-    // uncomment the following section because there will be a lot of panics
-    // which would otherwise log.
+    // 如果你在处理这个测试（希望永远不需要），可以取消注释下面这段，
+    // 因为否则会记录大量 panic。
     //
-    // We can't however leaved it uncommented, because it's global.
+    // 不过不能长期取消注释，因为它是全局设置。
     // panic::set_hook(Box::new(|_| ()));
 
     const NUM_NOTIFY: usize = 2;
@@ -79,12 +78,10 @@ fn test_panicky_waker() {
             });
         }
 
-        // Note: this panic should have no effect on the overall state of the
-        // waker and it should proceed as normal.
+        // 注意：这个 panic 不应影响 waker 的整体状态，流程应当照常继续。
         //
-        // A thread above might race to flag a wakeup, and a WAKING state will
-        // be preserved if this expected panic races with that so the below
-        // procedure should be allowed to continue uninterrupted.
+        // 上面的某个线程可能竞态标记一次 wakeup；如果这个预期中的 panic 与之竞态，
+        // WAKING 状态会被保留，因此下面的流程应当可以不受中断地继续。
         let _ = panic::catch_unwind(|| chan.task.register_by_ref(&panicking));
 
         block_on(poll_fn(move |cx| {

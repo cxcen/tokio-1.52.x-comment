@@ -4,14 +4,12 @@ use crate::task::LocalSet;
 
 use std::task::Poll;
 
-/// Waking a runtime will attempt to push a task into a queue of notifications
-/// in the runtime, however the tasks in such a queue usually have a reference
-/// to the runtime itself. This means that if they are not properly removed at
-/// runtime shutdown, this will cause a memory leak.
+/// 唤醒 runtime 会尝试把 task 推入 runtime 内的通知队列；但这种队列中的 task
+/// 通常持有对 runtime 本身的引用。这意味着如果在 runtime shutdown 时没有正确移除它们，
+/// 就会造成内存泄漏。
 ///
-/// This test verifies that waking something during shutdown of a `LocalSet` does
-/// not result in tasks lingering in the queue once shutdown is complete. This
-/// is verified using loom's leak finder.
+/// 该测试验证在 `LocalSet` shutdown 期间唤醒某个对象时，shutdown 完成后不会有 task
+/// 滞留在队列中。这通过 loom 的 leak finder 进行验证。
 #[test]
 fn wake_during_shutdown() {
     loom::model(|| {

@@ -28,30 +28,30 @@
 //!
 //! ```plaintext
 //!    +------------------------------------------------------+
-//!    | Do you want work-stealing or multi-thread scheduler? |
+//!    | 是否需要 work-stealing 或多线程调度器？        |
 //!    +------------------------------------------------------+
-//!                    | Yes              | No
+//!                    | 是               | 否
 //!                    |                  |
 //!                    |                  |
 //!                    v                  |
 //!      +------------------------+       |
-//!      | Multi-threaded Runtime |       |
+//!      | 多线程 Runtime         |       |
 //!      +------------------------+       |
 //!                                       |
 //!                                       V
 //!                      +--------------------------------+
-//!                      | Do you execute `!Send` Future? |
+//!                      | 是否执行 `!Send` Future？      |
 //!                      +--------------------------------+
-//!                            | Yes                 | No
+//!                            | 是                  | 否
 //!                            |                     |
 //!                            V                     |
 //!                    +---------------+             |
-//!                    | Local Runtime |             |
+//!                    | 本地 Runtime  |             |
 //!                    +---------------+             |
 //!                                                  |
 //!                                                  v
 //!                                      +------------------------+
-//!                                      | Current-thread Runtime |
+//!                                      | 当前线程 Runtime       |
 //!                                      +------------------------+
 //! ```
 //!
@@ -87,10 +87,10 @@
 //!         tokio::spawn(async move {
 //!             let mut buf = [0; 1024];
 //!
-//!             // In a loop, read data from the socket and write the data back.
+//!             // 在循环中从 socket 读取数据，并把数据写回。
 //!             loop {
 //!                 let n = match socket.read(&mut buf).await {
-//!                     // socket closed
+//!                     // socket 已关闭
 //!                     Ok(0) => return,
 //!                     Ok(n) => n,
 //!                     Err(e) => {
@@ -99,7 +99,7 @@
 //!                     }
 //!                 };
 //!
-//!                 // Write the data back
+//!                 // 写回数据
 //!                 if let Err(e) = socket.write_all(&buf[0..n]).await {
 //!                     println!("failed to write to socket; err = {:?}", e);
 //!                     return;
@@ -125,10 +125,10 @@
 //! use tokio::runtime::Runtime;
 //!
 //! fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     // Create the runtime
+//!     // 创建 runtime。
 //!     let rt  = Runtime::new()?;
 //!
-//!     // Spawn the root task
+//!     // Spawn 根 task。
 //!     rt.block_on(async {
 //!         let listener = TcpListener::bind("127.0.0.1:8080").await?;
 //!
@@ -138,10 +138,10 @@
 //!             tokio::spawn(async move {
 //!                 let mut buf = [0; 1024];
 //!
-//!                 // In a loop, read data from the socket and write the data back.
+//!                 // 在循环中从 socket 读取数据，并把数据写回。
 //!                 loop {
 //!                     let n = match socket.read(&mut buf).await {
-//!                         // socket closed
+//!                         // socket 已关闭
 //!                         Ok(0) => return,
 //!                         Ok(n) => n,
 //!                         Err(e) => {
@@ -150,7 +150,7 @@
 //!                         }
 //!                     };
 //!
-//!                     // Write the data back
+//!                     // 写回数据
 //!                     if let Err(e) = socket.write_all(&buf[0..n]).await {
 //!                         println!("failed to write to socket; err = {:?}", e);
 //!                         return;
@@ -423,7 +423,7 @@
 //! [`worker_mean_poll_time`]: crate::runtime::RuntimeMetrics::worker_mean_poll_time
 //! [`prewarm-fd-table`]: https://github.com/tokio-rs/tokio/blob/master/examples/prewarm-fd-table.rs
 
-// At the top due to macros
+// 因为宏的原因放在顶部。
 #[cfg(test)]
 #[cfg(not(target_family = "wasm"))]
 #[macro_use]
@@ -516,11 +516,11 @@ cfg_time! {
             new_time: crate::time::Instant,
             reregister: bool
         ) {
-            // Safety: we never move the inner entries.
+            // Safety: 我们从不移动内部 entry。
             let this = unsafe { self.get_unchecked_mut() };
             match this {
                 Timer::Traditional(entry) => {
-                    // Safety: we never move the inner entries.
+                    // Safety: 我们从不移动内部 entry。
                     unsafe { Pin::new_unchecked(entry).reset(new_time, reregister); }
                 }
                 #[cfg(all(tokio_unstable, feature = "rt-multi-thread"))]
@@ -532,16 +532,16 @@ cfg_time! {
             self: Pin<&mut Self>,
             cx: &mut Context<'_>,
         ) -> Poll<Result<(), crate::time::error::Error>> {
-            // Safety: we never move the inner entries.
+            // Safety: 我们从不移动内部 entry。
             let this = unsafe { self.get_unchecked_mut() };
             match this {
                 Timer::Traditional(entry) => {
-                    // Safety: we never move the inner entries.
+                    // Safety: 我们从不移动内部 entry。
                     unsafe { Pin::new_unchecked(entry).poll_elapsed(cx) }
                 }
                 #[cfg(all(tokio_unstable, feature = "rt-multi-thread"))]
                 Timer::Alternative(entry) => {
-                    // Safety: we never move the inner entries.
+                    // Safety: 我们从不移动内部 entry。
                     unsafe { Pin::new_unchecked(entry).poll_elapsed(cx).map(Ok) }
                 }
             }
@@ -604,24 +604,20 @@ cfg_rt! {
         pub use self::builder::UnhandledPanic;
         pub use crate::util::rand::RngSeed;
 
-        /// Returns the index of the current worker thread, if called from a
-        /// runtime worker thread.
+        /// 如果从 runtime worker 线程调用，返回当前 worker 线程的索引。
         ///
-        /// The returned value is a 0-based index matching the worker indices
-        /// used by [`RuntimeMetrics`] methods such as
-        /// [`worker_total_busy_duration`](RuntimeMetrics::worker_total_busy_duration).
+        /// 返回值是从 0 开始的索引，与 [`RuntimeMetrics`] 方法使用的 worker 索引一致，
+        /// 例如 [`worker_total_busy_duration`](RuntimeMetrics::worker_total_busy_duration)。
         ///
-        /// Returns `None` when called from outside a runtime worker thread
-        /// (for example, from a blocking thread or a non-Tokio thread). On the
-        /// multi-thread runtime, the thread that calls [`Runtime::block_on`] is
-        /// not a worker thread, so this also returns `None` there.
+        /// 如果从 runtime worker 线程外部调用（例如 blocking 线程或非 Tokio 线程），
+        /// 返回 `None`。在多线程 runtime 上，调用 [`Runtime::block_on`] 的线程不是
+        /// worker 线程，因此这里也会返回 `None`。
         ///
-        /// For the current-thread runtime and [`LocalRuntime`], this always
-        /// returns `Some(0)` (including inside `block_on`, since the calling
-        /// thread *is* the worker thread).
+        /// 对 current-thread runtime 和 [`LocalRuntime`]，该函数总是返回 `Some(0)`，
+        /// 包括在 `block_on` 内部，因为调用线程*就是* worker 线程。
         ///
-        /// Note that the result may change across `.await` points, as the
-        /// task may be moved to a different worker thread by the scheduler.
+        /// 注意，结果可能在 `.await` 点之间变化，因为 scheduler 可能把 task 移动到不同的
+        /// worker 线程。
         ///
         /// # Examples
         ///
@@ -668,8 +664,7 @@ cfg_rt! {
     pub use id::Id;
 
 
-    /// Boundary value to prevent stack overflow caused by a large-sized
-    /// Future being placed in the stack.
+    /// 边界值，用于防止大型 Future 放在栈上导致栈溢出。
     pub(crate) const BOX_FUTURE_THRESHOLD: usize = if cfg!(debug_assertions)  {
         2048
     } else {
@@ -692,6 +687,6 @@ cfg_rt! {
 
     pub(crate) use metrics::{MetricsBatch, SchedulerMetrics, WorkerMetrics, HistogramBuilder};
 
-    /// After thread starts / before thread stops
+    /// 线程启动后/线程停止前的回调。
     type Callback = std::sync::Arc<dyn Fn() + Send + Sync>;
 }

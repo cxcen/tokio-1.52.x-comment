@@ -1,7 +1,6 @@
-//! A minimal adaption of the `parking_lot` synchronization primitives to the
-//! equivalent `std::sync` types.
+//! `parking_lot` 同步原语到等价 `std::sync` 类型的最小适配。
 //!
-//! This can be extended to additional types/methods as required.
+//! 可按需扩展更多类型/方法。
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -9,13 +8,12 @@ use std::ops::{Deref, DerefMut};
 use std::sync::{LockResult, TryLockError};
 use std::time::Duration;
 
-// All types in this file are marked with PhantomData to ensure that
-// parking_lot's send_guard feature does not leak through and affect when Tokio
-// types are Send.
+// 此文件中的所有类型都用 PhantomData 标记，以确保 parking_lot 的 send_guard feature
+// 不会泄漏出来并影响 Tokio 类型何时为 Send。
 //
-// See <https://github.com/tokio-rs/tokio/pull/4359> for more info.
+// 更多信息见 <https://github.com/tokio-rs/tokio/pull/4359>。
 
-// Types that do not need wrapping
+// 不需要包装的类型。
 pub(crate) use parking_lot::WaitTimeoutResult;
 
 #[derive(Debug)]
@@ -74,8 +72,7 @@ impl<T> Mutex<T> {
         self.1.get_mut()
     }
 
-    // Note: Additional methods `is_poisoned` and `into_inner`, can be
-    // provided here as needed.
+    // Note: 可按需在这里提供额外方法 `is_poisoned` 和 `into_inner`。
 }
 
 impl<'a, T: ?Sized> Deref for MutexGuard<'a, T> {
@@ -172,8 +169,8 @@ impl Condvar {
         Ok((guard, wtr))
     }
 
-    // Note: Additional methods `wait_timeout_ms`, `wait_timeout_until`,
-    // `wait_until` can be provided here as needed.
+    // Note: 可按需在这里提供额外方法 `wait_timeout_ms`、`wait_timeout_until`
+    // 和 `wait_until`。
 }
 
 impl<'a, T: ?Sized + fmt::Display> fmt::Display for MutexGuard<'a, T> {

@@ -40,7 +40,7 @@ fn spawn_mandatory_blocking_should_always_run() {
 
         drop(rt);
 
-        // This call will deadlock if `spawn_mandatory_blocking` doesn't run.
+        // 如果 `spawn_mandatory_blocking` 没有运行，这个调用会死锁。
         let () = rx.recv();
     });
 }
@@ -52,7 +52,7 @@ fn spawn_mandatory_blocking_should_run_even_when_shutting_down_from_other_thread
         let rt = runtime::Builder::new_current_thread().build().unwrap();
         let handle = rt.handle().clone();
 
-        // Drop the runtime in a different thread
+        // 在另一个线程中 drop runtime。
         {
             loom::thread::spawn(move || {
                 drop(rt);
@@ -65,10 +65,9 @@ fn spawn_mandatory_blocking_should_run_even_when_shutting_down_from_other_thread
             let _ = tx.send(());
         });
 
-        // handle.is_some() means that `spawn_mandatory_blocking`
-        // promised us to run the blocking task
+        // handle.is_some() 表示 `spawn_mandatory_blocking` 承诺会运行该 blocking task。
         if handle.is_some() {
-            // This call will deadlock if `spawn_mandatory_blocking` doesn't run.
+            // 如果 `spawn_mandatory_blocking` 没有运行，这个调用会死锁。
             let () = rx.recv();
         }
     });
@@ -100,34 +99,30 @@ fn spawn_blocking_then_shutdown() {
     loom::model(|| {
         let rt = crate::runtime::Builder::new_current_thread()
             .max_blocking_threads(1)
-            .thread_keep_alive(Duration::from_secs(7200)) // don't let the thread exit on its own
+            .thread_keep_alive(Duration::from_secs(7200)) // 不让线程自行退出。
             .build()
             .unwrap();
         let rt_hdl = rt.handle().clone();
 
-        // Currently, there is no live blocking thread,
-        // so `spawn_blocking` will spawn a new blocking thread.
+        // 当前没有存活的 blocking 线程，因此 `spawn_blocking` 会创建新的 blocking 线程。
         let jh0 = rt_hdl.spawn_blocking(|| {});
         loom::future::block_on(jh0).unwrap();
 
-        // Now, there is a idle blocking threads park on the condvar,
-        // so the following `spawn_blocking` will decrease the `num_idle_threads`
-        // and then notify one of the idle threads to run the task.
+        // 现在有一个 idle blocking 线程 park 在 condvar 上，因此下面的 `spawn_blocking`
+        // 会减少 `num_idle_threads`，然后通知某个 idle 线程运行该 task。
 
-        // this will decrease the `num_idle_threads`
-        // and then notify one of the idle threads to run the task.
+        // 这会减少 `num_idle_threads`，然后通知某个 idle 线程运行该 task。
         let jh3 = rt_hdl.spawn_blocking(|| {});
 
-        // shutdown the runtime, which also shutdown the blocking pool
+        // 关闭 runtime，同时也会关闭 blocking pool。
         drop(rt);
 
-        // loom will emulate two parrel operations:
+        // loom 会模拟两个并发操作：
         //
-        // 1. the blocking thread is woken up on the condvar
-        // 2. the main thread is waiting for the blocking thread to finish the task
+        // 1. blocking 线程在 condvar 上被唤醒。
+        // 2. 主线程等待 blocking 线程完成 task。
         //
-        // So, if the `num_idle_threads` is not counted correctly,
-        // it will trigger the assertions inside the `Inner::run` function.
+        // 因此，如果 `num_idle_threads` 计数不正确，就会触发 `Inner::run` 函数中的断言。
         let _ = loom::future::block_on(jh3);
     });
 }

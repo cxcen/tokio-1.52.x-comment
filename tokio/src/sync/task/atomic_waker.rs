@@ -9,21 +9,17 @@ use std::panic::{resume_unwind, AssertUnwindSafe, RefUnwindSafe, UnwindSafe};
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
 use std::task::Waker;
 
-/// A synchronization primitive for task waking.
+/// 用于任务唤醒的同步原语。
 ///
-/// `AtomicWaker` will coordinate concurrent wakes with the consumer
-/// potentially "waking" the underlying task. This is useful in scenarios
-/// where a computation completes in another thread and wants to wake the
-/// consumer, but the consumer is in the process of being migrated to a new
-/// logical task.
+/// `AtomicWaker` 会协调并发 wake 与 consumer 对底层任务的潜在“唤醒”操作。
+/// 当某个计算在另一个线程中完成、需要唤醒 consumer，而 consumer 正在迁移到新的逻辑任务时，
+/// 这个原语尤其有用。
 ///
-/// Consumers should call `register` before checking the result of a computation
-/// and producers should call `wake` after producing the computation (this
-/// differs from the usual `thread::park` pattern). It is also permitted for
-/// `wake` to be called **before** `register`. This results in a no-op.
+/// consumer 应在检查计算结果之前调用 `register`，producer 应在产生计算结果之后调用 `wake`
+/// （这不同于常见的 `thread::park` 模式）。也允许在 `register` **之前**调用 `wake`，
+/// 这种情况下该调用是 no-op。
 ///
-/// A single `AtomicWaker` may be reused for any number of calls to `register` or
-/// `wake`.
+/// 单个 `AtomicWaker` 可以被任意次数的 `register` 或 `wake` 调用复用。
 pub(crate) struct AtomicWaker {
     /// `WAITING`、`REGISTERING`、`WAKING` 位组成的轻量状态锁。
     ///
@@ -39,101 +35,77 @@ pub(crate) struct AtomicWaker {
 impl RefUnwindSafe for AtomicWaker {}
 impl UnwindSafe for AtomicWaker {}
 
-// `AtomicWaker` is a multi-consumer, single-producer transfer cell. The cell
-// stores a `Waker` value produced by calls to `register` and many threads can
-// race to take the waker by calling `wake`.
+// `AtomicWaker` 是一个 multi-consumer、single-producer 的转移 cell。该 cell
+// 存储由 `register` 调用产生的 `Waker` 值，多个线程可以通过调用 `wake` 竞争取走该 waker。
 //
-// If a new `Waker` instance is produced by calling `register` before an existing
-// one is consumed, then the existing one is overwritten.
+// 如果已有 waker 被消费前，调用 `register` 产生了新的 `Waker` 实例，则已有 waker 会被覆盖。
 //
-// While `AtomicWaker` is single-producer, the implementation ensures memory
-// safety. In the event of concurrent calls to `register`, there will be a
-// single winner whose waker will get stored in the cell. The losers will not
-// have their tasks woken. As such, callers should ensure to add synchronization
-// to calls to `register`.
+// 虽然 `AtomicWaker` 是 single-producer，当前实现仍会保证内存安全。并发调用 `register`
+// 时，只会有一个胜出者，其 waker 会被存入 cell；失败者的任务不会被唤醒。因此调用方应确保
+// 对 `register` 调用添加同步。
 //
-// The implementation uses a single `AtomicUsize` value to coordinate access to
-// the `Waker` cell. There are two bits that are operated on independently. These
-// are represented by `REGISTERING` and `WAKING`.
+// 实现使用单个 `AtomicUsize` 值协调对 `Waker` cell 的访问。其中有两个独立操作的 bit，
+// 分别由 `REGISTERING` 和 `WAKING` 表示。
 //
-// The `REGISTERING` bit is set when a producer enters the critical section. The
-// `WAKING` bit is set when a consumer enters the critical section. Neither
-// bit being set is represented by `WAITING`.
+// producer 进入 critical section 时会设置 `REGISTERING` bit；consumer 进入 critical section
+// 时会设置 `WAKING` bit。两个 bit 都未设置时，由 `WAITING` 表示。
 //
-// A thread obtains an exclusive lock on the waker cell by transitioning the
-// state from `WAITING` to `REGISTERING` or `WAKING`, depending on the
-// operation the thread wishes to perform. When this transition is made, it is
-// guaranteed that no other thread will access the waker cell.
+// 线程根据要执行的操作，把状态从 `WAITING` 转换为 `REGISTERING` 或 `WAKING`，
+// 从而取得 waker cell 的独占锁。该转换完成后，可以保证没有其他线程会访问 waker cell。
 //
-// # Registering
+// # 注册
 //
-// On a call to `register`, an attempt to transition the state from WAITING to
-// REGISTERING is made. On success, the caller obtains a lock on the waker cell.
+// 调用 `register` 时，会尝试把状态从 `WAITING` 转换为 `REGISTERING`。成功后，调用方取得
+// waker cell 的锁。
 //
-// If the lock is obtained, then the thread sets the waker cell to the waker
-// provided as an argument. Then it attempts to transition the state back from
-// `REGISTERING` -> `WAITING`.
+// 如果取得锁，线程会把 waker cell 设置为参数提供的 waker。随后它尝试把状态从
+// `REGISTERING` 转回 `WAITING`。
 //
-// If this transition is successful, then the registering process is complete
-// and the next call to `wake` will observe the waker.
+// 如果转换成功，注册过程完成，下一次 `wake` 调用会观察到该 waker。
 //
-// If the transition fails, then there was a concurrent call to `wake` that
-// was unable to access the waker cell (due to the registering thread holding the
-// lock). To handle this, the registering thread removes the waker it just set
-// from the cell and calls `wake` on it. This call to wake represents the
-// attempt to wake by the other thread (that set the `WAKING` bit). The
-// state is then transitioned from `REGISTERING | WAKING` back to `WAITING`.
-// This transition must succeed because, at this point, the state cannot be
-// transitioned by another thread.
+// 如果转换失败，说明存在一个并发的 `wake` 调用；它因为注册线程持有锁而无法访问 waker cell。
+// 为处理这种情况，注册线程会从 cell 中移除刚刚设置的 waker，并对它调用 `wake`。
+// 这次 wake 代表另一个线程（设置了 `WAKING` bit 的线程）试图执行的唤醒。
+// 随后状态会从 `REGISTERING | WAKING` 转回 `WAITING`。该转换必须成功，因为此时状态不可能
+// 被其他线程转换。
 //
-// # Waking
+// # 唤醒
 //
-// On a call to `wake`, an attempt to transition the state from `WAITING` to
-// `WAKING` is made. On success, the caller obtains a lock on the waker cell.
+// 调用 `wake` 时，会尝试把状态从 `WAITING` 转换为 `WAKING`。成功后，调用方取得 waker cell
+// 的锁。
 //
-// If the lock is obtained, then the thread takes ownership of the current value
-// in the waker cell, and calls `wake` on it. The state is then transitioned
-// back to `WAITING`. This transition must succeed as, at this point, the state
-// cannot be transitioned by another thread.
+// 如果取得锁，线程会取得 waker cell 当前值的所有权，并对它调用 `wake`。随后状态转回
+// `WAITING`。该转换必须成功，因为此时状态不可能被其他线程转换。
 //
-// If the thread is unable to obtain the lock, the `WAKING` bit is still set.
-// This is because it has either been set by the current thread but the previous
-// value included the `REGISTERING` bit **or** a concurrent thread is in the
-// `WAKING` critical section. Either way, no action must be taken.
+// 如果线程无法取得锁，`WAKING` bit 仍会被设置。这要么是当前线程设置了它，但先前状态已经包含
+// `REGISTERING` bit，**要么**是另一个并发线程正处于 `WAKING` critical section。
+// 无论哪种情况，都不需要采取进一步动作。
 //
-// If the current thread is the only concurrent call to `wake` and another
-// thread is in the `register` critical section, when the other thread **exits**
-// the `register` critical section, it will observe the `WAKING` bit and
-// handle the waker itself.
+// 如果当前线程是唯一并发的 `wake` 调用，并且另一个线程正处于 `register` critical section，
+// 当那个线程**退出** `register` critical section 时，它会观察到 `WAKING` bit，并自行处理 waker。
 //
-// If another thread is in the `waker` critical section, then it will handle
-// waking the caller task.
+// 如果另一个线程正处于 `waker` critical section，则由它处理调用方任务的唤醒。
 //
-// # A potential race (is safely handled).
+// # 一个可能的竞态（已安全处理）
 //
-// Imagine the following situation:
+// 设想以下情况：
 //
-// * Thread A obtains the `wake` lock and wakes a task.
+// * 线程 A 取得 `wake` 锁并唤醒一个任务。
 //
-// * Before thread A releases the `wake` lock, the woken task is scheduled.
+// * 在线程 A 释放 `wake` 锁之前，被唤醒的任务已被调度。
 //
-// * Thread B attempts to wake the task. In theory this should result in the
-//   task being woken, but it cannot because thread A still holds the wake
-//   lock.
+// * 线程 B 尝试唤醒该任务。理论上这应导致任务被唤醒，但由于线程 A 仍持有 wake 锁，
+//   线程 B 无法完成该操作。
 //
-// This case is handled by requiring users of `AtomicWaker` to call `register`
-// **before** attempting to observe the application state change that resulted
-// in the task being woken. The wakers also change the application state
-// before calling wake.
+// 处理该情况的方式是要求 `AtomicWaker` 的用户在尝试观察导致任务被唤醒的应用状态变化之前，
+// **先**调用 `register`。waker 也会在调用 wake 之前改变应用状态。
 //
-// Because of this, the task will do one of two things.
+// 因此，该任务会执行以下两种行为之一：
 //
-// 1) Observe the application state change that Thread B is waking on. In
-//    this case, it is OK for Thread B's wake to be lost.
+// 1. 观察到线程 B 正在为其唤醒的应用状态变化。此时丢失线程 B 的 wake 是可以接受的。
 //
-// 2) Call register before attempting to observe the application state. Since
-//    Thread A still holds the `wake` lock, the call to `register` will result
-//    in the task waking itself and get scheduled again.
+// 2. 在尝试观察应用状态前调用 register。由于线程 A 仍持有 `wake` 锁，`register` 调用会导致
+//    任务自唤醒，并再次被调度。
 //
 // # 中文实现摘要
 //
@@ -145,17 +117,17 @@ impl UnwindSafe for AtomicWaker {}
 // - `AtomicWaker` 只保证内存安全；多个并发 `register` 会竞争同一个槽位，
 //   调用者仍需外部协议决定谁该注册。
 
-/// Idle state.
+/// 空闲状态。
 const WAITING: usize = 0;
 
-/// A new waker value is being registered with the `AtomicWaker` cell.
+/// 正在向 `AtomicWaker` cell 注册新的 waker 值。
 const REGISTERING: usize = 0b01;
 
-/// The task currently registered with the `AtomicWaker` cell is being woken.
+/// 当前注册到 `AtomicWaker` cell 的任务正在被唤醒。
 const WAKING: usize = 0b10;
 
 impl AtomicWaker {
-    /// Create an `AtomicWaker`
+    /// 创建一个 `AtomicWaker`。
     pub(crate) fn new() -> AtomicWaker {
         AtomicWaker {
             state: AtomicUsize::new(WAITING),
@@ -164,27 +136,23 @@ impl AtomicWaker {
     }
 
     /*
-    /// Registers the current waker to be notified on calls to `wake`.
+    /// 注册当前 waker，使其在调用 `wake` 时收到通知。
     pub(crate) fn register(&self, waker: Waker) {
         self.do_register(waker);
     }
     */
 
-    /// Registers the provided waker to be notified on calls to `wake`.
+    /// 注册提供的 waker，使其在调用 `wake` 时收到通知。
     ///
-    /// The new waker will take place of any previous wakers that were registered
-    /// by previous calls to `register`. Any calls to `wake` that happen after
-    /// a call to `register` (as defined by the memory ordering rules), will
-    /// wake the `register` caller's task.
+    /// 新 waker 会取代先前通过 `register` 注册的任何 waker。根据 memory ordering 规则，
+    /// 发生在一次 `register` 调用之后的任何 `wake` 调用，都会唤醒该 `register`
+    /// 调用方的任务。
     ///
-    /// It is safe to call `register` with multiple other threads concurrently
-    /// calling `wake`. This will result in the `register` caller's current
-    /// task being woken once.
+    /// 在多个其他线程并发调用 `wake` 的同时调用 `register` 是安全的。这会让 `register`
+    /// 调用方的当前任务被唤醒一次。
     ///
-    /// This function is safe to call concurrently, but this is generally a bad
-    /// idea. Concurrent calls to `register` will attempt to register different
-    /// tasks to be woken. One of the callers will win and have its task set,
-    /// but there is no guarantee as to which caller will succeed.
+    /// 该函数可以安全地并发调用，但通常不应这样做。并发 `register` 调用会尝试注册不同的待唤醒任务。
+    /// 其中一个调用方会胜出并设置其任务，但不保证哪个调用方会成功。
     pub(crate) fn register_by_ref(&self, waker: &Waker) {
         self.do_register(waker);
     }
@@ -206,15 +174,9 @@ impl AtomicWaker {
                 unsafe {
                     // 进入 `REGISTERING` 后，本线程独占 `waker` cell；即使 `into_waker`
                     // panic，也必须在返回前恢复 `WAITING`，否则后续注册会永久认为 cell 被占用。
-                    // If `into_waker` panics (because it's code outside of
-                    // AtomicWaker) we need to prime a guard that is called on
-                    // unwind to restore the waker to a WAITING state. Otherwise
-                    // any future calls to register will incorrectly be stuck
-                    // believing it's being updated by someone else.
                     let new_waker_or_panic = catch_unwind(move || waker.into_waker());
 
-                    // Set the field to contain the new waker, or if
-                    // `into_waker` panicked, leave the old value.
+                    // 把字段设置为包含新 waker；如果 `into_waker` panic，则保留旧值。
                     let mut maybe_panic = None;
                     let mut old_waker = None;
                     match new_waker_or_panic {
@@ -225,59 +187,48 @@ impl AtomicWaker {
                         Err(panic) => maybe_panic = Some(panic),
                     }
 
-                    // Release the lock. If the state transitioned to include
-                    // the `WAKING` bit, this means that a wake has been
-                    // called concurrently, so we have to remove the waker and
-                    // wake it.`
+                    // 释放锁。如果状态转换时包含 `WAKING` bit，说明有一次 wake 并发发生，
+                    // 因此必须移除并唤醒该 waker。
                     //
-                    // Start by assuming that the state is `REGISTERING` as this
-                    // is what we jut set it to.
+                    // 先假设状态是 `REGISTERING`，因为这是刚刚设置的状态。
                     let res = self
                         .state
                         .compare_exchange(REGISTERING, WAITING, AcqRel, Acquire);
 
                     match res {
                         Ok(_) => {
-                            // We don't want to give the caller the panic if it
-                            // was someone else who put in that waker.
+                            // 如果放入该 waker 的是其他人，不应把它的 panic 交给当前调用方。
                             let _ = catch_unwind(move || {
                                 drop(old_waker);
                             });
                         }
                         Err(actual) => {
-                            // This branch can only be reached if a
-                            // concurrent thread called `wake`. In this
-                            // case, `actual` **must** be `REGISTERING |
-                            // WAKING`.
+                            // 只有在并发线程调用了 `wake` 时才能抵达该分支。此时 `actual`
+                            // **必须**是 `REGISTERING | WAKING`。
                             debug_assert_eq!(actual, REGISTERING | WAKING);
 
-                            // Take the waker to wake once the atomic operation has
-                            // completed.
+                            // 取出 waker，等原子操作完成后唤醒它。
                             let mut waker = self.waker.with_mut(|t| (*t).take());
 
-                            // Just swap, because no one could change state
-                            // while state == `Registering | `Waking`
+                            // 直接 swap 即可，因为当 state == `REGISTERING | WAKING` 时，
+                            // 没有人能改变状态。
                             self.state.swap(WAITING, AcqRel);
 
-                            // If `into_waker` panicked, then the waker in the
-                            // waker slot is actually the old waker.
+                            // 如果 `into_waker` panic，则 waker 槽中的实际上是旧 waker。
                             if maybe_panic.is_some() {
                                 old_waker = waker.take();
                             }
 
-                            // We don't want to give the caller the panic if it
-                            // was someone else who put in that waker.
+                            // 如果放入该 waker 的是其他人，不应把它的 panic 交给当前调用方。
                             if let Some(old_waker) = old_waker {
                                 let _ = catch_unwind(move || {
                                     old_waker.wake();
                                 });
                             }
 
-                            // The atomic swap was complete, now wake the waker
-                            // and return.
+                            // 原子 swap 已完成，现在唤醒 waker 并返回。
                             //
-                            // If this panics, we end up in a consumed state and
-                            // return the panic to the caller.
+                            // 如果这里 panic，则会停留在已消费状态，并把 panic 返回给调用方。
                             if let Some(waker) = waker {
                                 debug_assert!(maybe_panic.is_none());
                                 waker.wake();
@@ -286,7 +237,7 @@ impl AtomicWaker {
                     }
 
                     if let Some(panic) = maybe_panic {
-                        // If `into_waker` panicked, return the panic to the caller.
+                        // 如果 `into_waker` panic，把 panic 返回给调用方。
                         resume_unwind(panic);
                     }
                 }
@@ -294,50 +245,42 @@ impl AtomicWaker {
             WAKING => {
                 // `wake` 正在取出旧 waker。新注册的 waker 还没有进入 cell，
                 // 因此由当前 `register` 调用直接唤醒它，维持“注册后若发生 wake 则会被唤醒”的语义。
-                // Currently in the process of waking the task, i.e.,
-                // `wake` is currently being called on the old waker.
-                // So, we call wake on the new waker.
+                // 当前正在唤醒任务，也就是正在旧 waker 上调用 `wake`。
+                // 因此这里在新 waker 上调用 wake。
                 //
-                // If this panics, someone else is responsible for restoring the
-                // state of the waker.
+                // 如果这里 panic，则由其他人负责恢复 waker 状态。
                 waker.wake();
 
-                // This is equivalent to a spin lock, so use a spin hint.
+                // 这等价于 spin lock，因此使用 spin hint。
                 hint::spin_loop();
             }
             state => {
-                // In this case, a concurrent thread is holding the
-                // "registering" lock. This probably indicates a bug in the
-                // caller's code as racing to call `register` doesn't make much
-                // sense.
+                // 这种情况下，一个并发线程正持有 "registering" 锁。由于竞争调用 `register`
+                // 通常没有太多意义，这很可能表示调用方代码中有 bug。
                 //
-                // We just want to maintain memory safety. It is ok to drop the
-                // call to `register`.
+                // 这里只需要维持内存安全。丢弃这次 `register` 调用是可以接受的。
                 debug_assert!(state == REGISTERING || state == REGISTERING | WAKING);
             }
         }
     }
 
-    /// Wakes the task that last called `register`.
+    /// 唤醒最后一次调用 `register` 的任务。
     ///
-    /// If `register` has not been called yet, then this does nothing.
+    /// 如果尚未调用过 `register`，则什么也不做。
     pub(crate) fn wake(&self) {
         if let Some(waker) = self.take_waker() {
-            // If wake panics, we've consumed the waker which is a legitimate
-            // outcome.
+            // 如果 wake panic，说明已经消费了该 waker，这是一个合法结果。
             waker.wake();
         }
     }
 
-    /// Attempts to take the `Waker` value out of the `AtomicWaker` with the
-    /// intention that the caller will wake the task later.
+    /// 尝试从 `AtomicWaker` 中取出 `Waker` 值，供调用方稍后唤醒任务。
     pub(crate) fn take_waker(&self) -> Option<Waker> {
-        // AcqRel ordering is used in order to acquire the value of the `waker`
-        // cell as well as to establish a `release` ordering with whatever
-        // memory the `AtomicWaker` is associated with.
+        // 使用 AcqRel ordering，以便 acquire `waker` cell 的值，并与 `AtomicWaker`
+        // 关联的内存建立 `release` ordering。
         match self.state.fetch_or(WAKING, AcqRel) {
             WAITING => {
-                // SAFETY: the waking lock has been acquired.
+                // SAFETY: 已取得 waking 锁。
                 let waker = unsafe { self.waker.with_mut(|t| (*t).take()) };
 
                 // Release 释放 `WAKING` 独占权；后续 Acquire/CAS 的注册者会看到 cell 已空。
@@ -347,12 +290,9 @@ impl AtomicWaker {
                 waker
             }
             state => {
-                // There is a concurrent thread currently updating the
-                // associated waker.
+                // 有并发线程正在更新关联的 waker。
                 //
-                // Nothing more to do as the `WAKING` bit has been set. It
-                // doesn't matter if there are concurrent registering threads or
-                // not.
+                // `WAKING` bit 已设置，无需再做其他事。是否存在并发注册线程都不重要。
                 //
                 debug_assert!(
                     state == REGISTERING || state == REGISTERING | WAKING || state == WAKING

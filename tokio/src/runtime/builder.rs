@@ -78,7 +78,7 @@ use std::time::Duration;
 ///         .build()
 ///         .unwrap();
 ///
-///     // use runtime ...
+///     // 使用 runtime ...
 /// }
 /// # }
 /// ```
@@ -258,15 +258,15 @@ cfg_unstable! {
         ///
         /// let task1 = rt.spawn(async { panic!("boom"); });
         /// let task2 = rt.spawn(async {
-        ///     // This task completes normally
+        ///     // 该任务正常完成。
         ///     "done"
         /// });
         ///
         /// rt.block_on(async {
-        ///     // The panic on the first task is forwarded to the `JoinHandle`
+        ///     // 第一个任务的 panic 会转发给 `JoinHandle`。
         ///     assert!(task1.await.is_err());
         ///
-        ///     // The second task completes normally
+        ///     // 第二个任务正常完成。
         ///     assert!(task2.await.is_ok());
         /// })
         /// # }
@@ -299,11 +299,11 @@ cfg_unstable! {
         ///
         /// rt.spawn(async { panic!("boom"); });
         /// rt.spawn(async {
-        ///     // This task never completes.
+        ///     // 该任务永不完成。
         /// });
         ///
         /// rt.block_on(async {
-        ///     // Do some work
+        ///     // 执行一些工作。
         /// # loop { tokio::task::yield_now().await; }
         /// })
         /// # }
@@ -371,32 +371,32 @@ impl Builder {
         Builder {
             kind,
 
-            // Default runtime name
+            // 默认 runtime 名称。
             name: None,
 
-            // I/O defaults to "off"
+            // I/O 默认为 "off"。
             enable_io: false,
             nevents: 1024,
 
-            // Time defaults to "off"
+            // time 默认为 "off"。
             enable_time: false,
 
-            // The clock starts not-paused
+            // clock 初始为非暂停状态。
             start_paused: false,
 
-            // Read from environment variable first in multi-threaded mode.
-            // Default to lazy auto-detection (one thread per CPU core)
+            // 在多线程模式下先读取环境变量。
+            // 默认延迟自动检测（每个 CPU core 一个线程）。
             worker_threads: None,
 
             max_blocking_threads: 512,
 
-            // Default thread name
+            // 默认线程名。
             thread_name: std::sync::Arc::new(|| "tokio-rt-worker".into()),
 
-            // Do not set a stack size by default
+            // 默认不设置栈大小。
             thread_stack_size: None,
 
-            // No worker thread callbacks
+            // 默认没有 worker 线程回调。
             after_start: None,
             before_stop: None,
             before_park: None,
@@ -485,18 +485,16 @@ impl Builder {
         self
     }
 
-    /// Enables the alternative timer implementation, which is disabled by default.
+    /// 启用默认关闭的 alternative timer 实现。
     ///
-    /// The alternative timer implementation is an unstable feature that may
-    /// provide better performance on multi-threaded runtimes with a large number
-    /// of worker threads.
+    /// alternative timer 实现是一个 unstable feature，在 worker 线程数量较多的多线程 runtime
+    /// 上可能提供更好的性能。
     ///
-    /// This option only applies to multi-threaded runtimes. Attempting to use
-    /// this option with any other runtime type will have no effect.
+    /// 该选项只适用于多线程 runtime。尝试在其他 runtime 类型上使用该选项不会产生效果。
     ///
     /// [Click here to share your experience with the alternative timer](https://github.com/tokio-rs/tokio/issues/7745)
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -520,31 +518,20 @@ impl Builder {
         self
     }
 
-    /// Enable eager hand-off of the I/O and time drivers for multi-threaded
-    /// runtimes, which is disabled by default.
+    /// 为多线程 runtime 启用 I/O 和 time driver 的 eager hand-off；默认关闭。
     ///
-    /// When this option is enabled, a worker thread which has parked on the I/O
-    /// or time driver will notify another worker thread once it is preparing to
-    /// begin polling a task from the run queue, so that the notified worker can
-    /// begin polling the I/O or time driver. This can reduce the latency with
-    /// which I/O and timer notifications are processed, especially when some
-    /// tasks have polls that take a long time to complete. In addition, it can
-    /// reduce the risk of a deadlock which may occur when a task blocks the
-    /// worker thread which is holding the I/O or time driver until some other
-    /// task, which is waiting for a notification from *that* driver, unblocks
-    /// it.
+    /// 启用该选项后，park 在 I/O 或 time driver 上的 worker 线程，一旦准备开始从运行队列 poll
+    /// 任务，就会通知另一个 worker 线程，使被通知的 worker 能开始 poll I/O 或 time driver。
+    /// 这可以降低 I/O 和 timer 通知的处理延迟，尤其是在某些任务的 poll 耗时较长时。此外，
+    /// 它还能降低一种死锁风险：某个任务阻塞了持有 I/O 或 time driver 的 worker 线程，
+    /// 而该任务又需要等待另一个等待*同一个* driver 通知的任务解除阻塞。
     ///
-    /// This option is disabled by default, as enabling it may potentially
-    /// increase contention due to extra synchronization in cross-driver
-    /// wakeups.
+    /// 该选项默认关闭，因为启用后 cross-driver wakeup 中的额外同步可能增加竞争。
     ///
-    /// This option only applies to multi-threaded runtimes. Attempting to use
-    /// this option with any other runtime type will have no effect.
+    /// 该选项只适用于多线程 runtime。尝试在其他 runtime 类型上使用该选项不会产生效果。
     ///
-    /// **Note**: This is an [unstable API][unstable]. Eager driver hand-off is
-    /// an experimental feature whose behavior may be removed or changed in 1.x
-    /// releases. See [the documentation on unstable features][unstable] for
-    /// details.
+    /// **注意**：这是一个 [unstable API][unstable]。Eager driver hand-off 是实验性功能，
+    /// 其行为可能在 1.x 版本中被移除或改变。详情见 [unstable features 文档][unstable]。
     ///
     /// [unstable]: crate#unstable-features
     #[cfg(all(tokio_unstable, feature = "rt-multi-thread"))]
@@ -588,7 +575,7 @@ impl Builder {
     /// # {
     /// use tokio::runtime;
     ///
-    /// // This will spawn a work-stealing runtime with 4 worker threads.
+    /// // 这会生成一个带 4 个 worker 线程的 work-stealing runtime。
     /// let rt = runtime::Builder::new_multi_thread()
     ///     .worker_threads(4)
     ///     .build()
@@ -603,19 +590,18 @@ impl Builder {
     /// ```
     /// use tokio::runtime;
     ///
-    /// // Create a runtime that _must_ be driven from a call
-    /// // to `Runtime::block_on`.
+    /// // 创建一个_必须_由 `Runtime::block_on` 调用驱动的 runtime。
     /// let rt = runtime::Builder::new_current_thread()
     ///     .build()
     ///     .unwrap();
     ///
-    /// // This will run the runtime and future on the current thread
+    /// // 这会在当前线程上运行 runtime 和 future。
     /// rt.block_on(async move {});
     /// ```
     ///
     /// # Panics
     ///
-    /// This will panic if `val` is not larger than `0`.
+    /// 如果 `val` 不大于 `0`，则会 panic。
     #[track_caller]
     pub fn worker_threads(&mut self, val: usize) -> &mut Self {
         assert!(val > 0, "Worker threads cannot be set to 0");
@@ -797,12 +783,11 @@ impl Builder {
         self
     }
 
-    /// Executes function `f` after each thread is started but before it starts
-    /// doing work.
+    /// 在每个线程启动后、开始工作前执行函数 `f`。
     ///
-    /// This is intended for bookkeeping and monitoring use cases.
+    /// 该回调用于 bookkeeping 和 monitoring 场景。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -826,11 +811,11 @@ impl Builder {
         self
     }
 
-    /// Executes function `f` before each thread stops.
+    /// 在每个线程停止前执行函数 `f`。
     ///
-    /// This is intended for bookkeeping and monitoring use cases.
+    /// 该回调用于 bookkeeping 和 monitoring 场景。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -854,19 +839,18 @@ impl Builder {
         self
     }
 
-    /// Executes function `f` just before a thread is parked (goes idle).
-    /// `f` is called within the Tokio context, so functions like [`tokio::spawn`](crate::spawn)
-    /// can be called, and may result in this thread being unparked immediately.
+    /// 在线程即将 park（进入空闲）前执行函数 `f`。
+    /// `f` 会在 Tokio 上下文中调用，因此可以调用 [`tokio::spawn`](crate::spawn) 等函数，
+    /// 并且可能导致该线程立即被 unpark。
     ///
-    /// This can be used to start work only when the executor is idle, or for bookkeeping
-    /// and monitoring purposes.
+    /// 这可用于仅在 executor 空闲时启动工作，也可用于 bookkeeping 和 monitoring。
     ///
-    /// Note: There can only be one park callback for a runtime; calling this function
-    /// more than once replaces the last callback defined, rather than adding to it.
+    /// 注意：一个 runtime 只能有一个 park callback；多次调用该函数会替换上一次定义的 callback，
+    /// 而不是追加 callback。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// ## Multithreaded executor
+    /// ## 多线程 executor
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
     /// # {
@@ -898,7 +882,7 @@ impl Builder {
     /// # }
     /// # }
     /// ```
-    /// ## Current thread executor
+    /// ## Current-thread executor
     /// ```
     /// # use std::sync::Arc;
     /// # use std::sync::atomic::{AtomicBool, Ordering};
@@ -935,16 +919,15 @@ impl Builder {
         self
     }
 
-    /// Executes function `f` just after a thread unparks (starts executing tasks).
+    /// 在线程刚 unpark（开始执行任务）后执行函数 `f`。
     ///
-    /// This is intended for bookkeeping and monitoring use cases; note that work
-    /// in this callback will increase latencies when the application has allowed one or
-    /// more runtime threads to go idle.
+    /// 该回调用于 bookkeeping 和 monitoring 场景。注意，当应用允许一个或多个 runtime 线程进入空闲时，
+    /// 该回调中的工作会增加延迟。
     ///
-    /// Note: There can only be one unpark callback for a runtime; calling this function
-    /// more than once replaces the last callback defined, rather than adding to it.
+    /// 注意：一个 runtime 只能有一个 unpark callback；多次调用该函数会替换上一次定义的 callback，
+    /// 而不是追加 callback。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -973,26 +956,24 @@ impl Builder {
         self
     }
 
-    /// Executes function `f` just before a task is spawned.
+    /// 在任务即将生成前执行函数 `f`。
     ///
-    /// `f` is called within the Tokio context, so functions like
-    /// [`tokio::spawn`](crate::spawn) can be called, and may result in this callback being
-    /// invoked immediately.
+    /// `f` 会在 Tokio 上下文中调用，因此可以调用 [`tokio::spawn`](crate::spawn) 等函数，
+    /// 并且可能导致该 callback 立即再次被调用。
     ///
-    /// This can be used for bookkeeping or monitoring purposes.
+    /// 这可用于 bookkeeping 或 monitoring。
     ///
-    /// Note: There can only be one spawn callback for a runtime; calling this function more
-    /// than once replaces the last callback defined, rather than adding to it.
+    /// 注意：一个 runtime 只能有一个 spawn callback；多次调用该函数会替换上一次定义的 callback，
+    /// 而不是追加 callback。
     ///
-    /// This *does not* support [`LocalSet`](crate::task::LocalSet) at this time.
+    /// 目前它*不*支持 [`LocalSet`](crate::task::LocalSet)。
     ///
-    /// **Note**: This is an [unstable API][unstable]. The public API of this type
-    /// may break in 1.x releases. See [the documentation on unstable
-    /// features][unstable] for details.
+    /// **注意**：这是一个 [unstable API][unstable]。该类型的公开 API 可能在 1.x 版本中破坏。
+    /// 详情见 [unstable features 文档][unstable]。
     ///
     /// [unstable]: crate#unstable-features
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # use tokio::runtime;
@@ -1023,19 +1004,17 @@ impl Builder {
         self
     }
 
-    /// Executes function `f` just before a task is polled
+    /// 在任务即将被 poll 前执行函数 `f`。
     ///
-    /// `f` is called within the Tokio context, so functions like
-    /// [`tokio::spawn`](crate::spawn) can be called, and may result in this callback being
-    /// invoked immediately.
+    /// `f` 会在 Tokio 上下文中调用，因此可以调用 [`tokio::spawn`](crate::spawn) 等函数，
+    /// 并且可能导致该 callback 立即再次被调用。
     ///
-    /// **Note**: This is an [unstable API][unstable]. The public API of this type
-    /// may break in 1.x releases. See [the documentation on unstable
-    /// features][unstable] for details.
+    /// **注意**：这是一个 [unstable API][unstable]。该类型的公开 API 可能在 1.x 版本中破坏。
+    /// 详情见 [unstable features 文档][unstable]。
     ///
     /// [unstable]: crate#unstable-features
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -1070,19 +1049,17 @@ impl Builder {
         self
     }
 
-    /// Executes function `f` just after a task is polled
+    /// 在任务刚被 poll 后执行函数 `f`。
     ///
-    /// `f` is called within the Tokio context, so functions like
-    /// [`tokio::spawn`](crate::spawn) can be called, and may result in this callback being
-    /// invoked immediately.
+    /// `f` 会在 Tokio 上下文中调用，因此可以调用 [`tokio::spawn`](crate::spawn) 等函数，
+    /// 并且可能导致该 callback 立即再次被调用。
     ///
-    /// **Note**: This is an [unstable API][unstable]. The public API of this type
-    /// may break in 1.x releases. See [the documentation on unstable
-    /// features][unstable] for details.
+    /// **注意**：这是一个 [unstable API][unstable]。该类型的公开 API 可能在 1.x 版本中破坏。
+    /// 详情见 [unstable features 文档][unstable]。
     ///
     /// [unstable]: crate#unstable-features
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -1117,25 +1094,23 @@ impl Builder {
         self
     }
 
-    /// Executes function `f` just after a task is terminated.
+    /// 在任务刚终止后执行函数 `f`。
     ///
-    /// `f` is called within the Tokio context, so functions like
-    /// [`tokio::spawn`](crate::spawn) can be called.
+    /// `f` 会在 Tokio 上下文中调用，因此可以调用 [`tokio::spawn`](crate::spawn) 等函数。
     ///
-    /// This can be used for bookkeeping or monitoring purposes.
+    /// 这可用于 bookkeeping 或 monitoring。
     ///
-    /// Note: There can only be one task termination callback for a runtime; calling this
-    /// function more than once replaces the last callback defined, rather than adding to it.
+    /// 注意：一个 runtime 只能有一个 task termination callback；多次调用该函数会替换上一次定义的
+    /// callback，而不是追加 callback。
     ///
-    /// This *does not* support [`LocalSet`](crate::task::LocalSet) at this time.
+    /// 目前它*不*支持 [`LocalSet`](crate::task::LocalSet)。
     ///
-    /// **Note**: This is an [unstable API][unstable]. The public API of this type
-    /// may break in 1.x releases. See [the documentation on unstable
-    /// features][unstable] for details.
+    /// **注意**：这是一个 [unstable API][unstable]。该类型的公开 API 可能在 1.x 版本中破坏。
+    /// 详情见 [unstable features 文档][unstable]。
     ///
     /// [unstable]: crate#unstable-features
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # use tokio::runtime;
@@ -1400,41 +1375,33 @@ impl Builder {
     }
 
     cfg_unstable! {
-        /// Configure how the runtime responds to an unhandled panic on a
-        /// spawned task.
+        /// 配置 runtime 如何响应已 spawn 任务中的未处理 panic。
         ///
-        /// By default, an unhandled panic (i.e. a panic not caught by
-        /// [`std::panic::catch_unwind`]) has no impact on the runtime's
-        /// execution. The panic's error value is forwarded to the task's
-        /// [`JoinHandle`] and all other spawned tasks continue running.
+        /// 默认情况下，未处理 panic（即未被 [`std::panic::catch_unwind`] 捕获的 panic）
+        /// 不会影响 runtime 执行。panic 的错误值会转发给该任务的 [`JoinHandle`]，
+        /// 所有其他已 spawn 任务继续运行。
         ///
-        /// The `unhandled_panic` option enables configuring this behavior.
+        /// `unhandled_panic` 选项用于配置这种行为。
         ///
-        /// * `UnhandledPanic::Ignore` is the default behavior. Panics on
-        ///   spawned tasks have no impact on the runtime's execution.
-        /// * `UnhandledPanic::ShutdownRuntime` will force the runtime to
-        ///   shutdown immediately when a spawned task panics even if that
-        ///   task's `JoinHandle` has not been dropped. All other spawned tasks
-        ///   will immediately terminate and further calls to
-        ///   [`Runtime::block_on`] will panic.
+        /// * `UnhandledPanic::Ignore` 是默认行为。已 spawn 任务 panic 不影响 runtime 执行。
+        /// * `UnhandledPanic::ShutdownRuntime` 会在已 spawn 任务 panic 时强制 runtime
+        ///   立即关闭，即使该任务的 `JoinHandle` 尚未被 drop。所有其他已 spawn 任务会立即终止，
+        ///   后续调用 [`Runtime::block_on`] 会 panic。
         ///
         /// # Panics
-        /// This method panics if called with [`UnhandledPanic::ShutdownRuntime`]
-        /// on a runtime other than the current thread runtime.
+        /// 如果在非 current-thread runtime 上以 [`UnhandledPanic::ShutdownRuntime`] 调用该方法，
+        /// 则会 panic。
         ///
         /// # Unstable
         ///
-        /// This option is currently unstable and its implementation is
-        /// incomplete. The API may change or be removed in the future. See
-        /// issue [tokio-rs/tokio#4516] for more details.
+        /// 该选项目前是 unstable，且实现尚不完整。API 未来可能改变或被移除。更多细节见
+        /// issue [tokio-rs/tokio#4516]。
         ///
-        /// # Examples
+        /// # 示例
         ///
-        /// The following demonstrates a runtime configured to shutdown on
-        /// panic. The first spawned task panics and results in the runtime
-        /// shutting down. The second spawned task never has a chance to
-        /// execute. The call to `block_on` will panic due to the runtime being
-        /// forcibly shutdown.
+        /// 下面演示配置为遇到 panic 就关闭的 runtime。第一个已 spawn 任务 panic，
+        /// 导致 runtime 关闭。第二个已 spawn 任务没有机会执行。由于 runtime 被强制关闭，
+        /// `block_on` 调用会 panic。
         ///
         /// ```should_panic
         /// use tokio::runtime::{self, UnhandledPanic};
@@ -1447,11 +1414,11 @@ impl Builder {
         ///
         /// rt.spawn(async { panic!("boom"); });
         /// rt.spawn(async {
-        ///     // This task never completes.
+        ///     // 该任务永不完成。
         /// });
         ///
         /// rt.block_on(async {
-        ///     // Do some work
+        ///     // 执行一些工作。
         /// # loop { tokio::task::yield_now().await; }
         /// })
         /// # }
@@ -1468,33 +1435,25 @@ impl Builder {
             self
         }
 
-        /// Disables the LIFO task scheduler heuristic.
+        /// 禁用 LIFO 任务调度器启发式。
         ///
-        /// The multi-threaded scheduler includes a heuristic for optimizing
-        /// message-passing patterns. This heuristic results in the **last**
-        /// scheduled task being polled first.
+        /// 多线程调度器包含一个用于优化 message-passing 模式的启发式。该启发式会让**最后**
+        /// 被调度的任务优先被 poll。
         ///
-        /// To implement this heuristic, each worker thread has a slot which
-        /// holds the task that should be polled next. However, this slot cannot
-        /// be stolen by other worker threads, which can result in lower total
-        /// throughput when tasks tend to have longer poll times.
+        /// 为实现该启发式，每个 worker 线程都有一个 slot，用于保存下一个应该被 poll 的任务。
+        /// 但是该 slot 不能被其他 worker 线程窃取；当任务 poll 时间偏长时，这可能降低总体吞吐。
         ///
-        /// This configuration option will disable this heuristic resulting in
-        /// all scheduled tasks being pushed into the worker-local queue, which
-        /// is stealable.
+        /// 该配置项会禁用此启发式，使所有已调度任务都被推入可窃取的 worker-local queue。
         ///
-        /// Consider trying this option when the task "scheduled" time is high
-        /// but the runtime is underutilized. Use [tokio-rs/tokio-metrics] to
-        /// collect this data.
+        /// 当任务 "scheduled" 时间较高但 runtime 利用率不足时，可以考虑尝试该选项。
+        /// 使用 [tokio-rs/tokio-metrics] 收集这类数据。
         ///
         /// # Unstable
         ///
-        /// This configuration option is considered a workaround for the LIFO
-        /// slot not being stealable. When the slot becomes stealable, we will
-        /// revisit whether or not this option is necessary. See
-        /// issue [tokio-rs/tokio#4941].
+        /// 该配置项被视为 LIFO slot 不可窃取的 workaround。当该 slot 变为可窃取后，
+        /// 我们会重新评估是否仍需要该选项。见 issue [tokio-rs/tokio#4941]。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// # #[cfg(not(target_family = "wasm"))]
@@ -1515,22 +1474,15 @@ impl Builder {
             self
         }
 
-        /// Specifies the random number generation seed to use within all
-        /// threads associated with the runtime being built.
+        /// 指定正在构建的 runtime 相关所有线程中使用的随机数生成 seed。
         ///
-        /// This option is intended to make certain parts of the runtime
-        /// deterministic (e.g. the [`tokio::select!`] macro). In the case of
-        /// [`tokio::select!`] it will ensure that the order that branches are
-        /// polled is deterministic.
+        /// 该选项用于让 runtime 的某些部分具备确定性（例如 [`tokio::select!`] 宏）。
+        /// 对 [`tokio::select!`] 而言，它会确保分支被 poll 的顺序是确定的。
         ///
-        /// In addition to the code specifying `rng_seed` and interacting with
-        /// the runtime, the internals of Tokio and the Rust compiler may affect
-        /// the sequences of random numbers. In order to ensure repeatable
-        /// results, the version of Tokio, the versions of all other
-        /// dependencies that interact with Tokio, and the Rust compiler version
-        /// should also all remain constant.
+        /// 除指定 `rng_seed` 并与 runtime 交互的代码外，Tokio 内部和 Rust 编译器也可能影响随机数序列。
+        /// 为确保结果可重复，Tokio 版本、所有与 Tokio 交互的其他依赖版本，以及 Rust 编译器版本也都应保持不变。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// # use tokio::runtime::{self, RngSeed};
@@ -1550,24 +1502,19 @@ impl Builder {
     }
 
     cfg_unstable_metrics! {
-        /// Enables tracking the distribution of task poll times.
+        /// 启用任务 poll 时间分布跟踪。
         ///
-        /// Task poll times are not instrumented by default as doing so requires
-        /// calling [`Instant::now()`] twice per task poll, which could add
-        /// measurable overhead. Use the [`Handle::metrics()`] to access the
-        /// metrics data.
+        /// 默认不 instrument 任务 poll 时间，因为这样做需要每次任务 poll 调用两次
+        /// [`Instant::now()`]，可能增加可测量的开销。使用 [`Handle::metrics()`] 访问 metrics 数据。
         ///
-        /// The histogram uses fixed bucket sizes. In other words, the histogram
-        /// buckets are not dynamic based on input values. Use the
-        /// `metrics_poll_time_histogram` builder methods to configure the
-        /// histogram details.
+        /// histogram 使用固定 bucket 大小。换句话说，histogram bucket 不会根据输入值动态变化。
+        /// 使用 `metrics_poll_time_histogram` builder 方法配置 histogram 细节。
         ///
-        /// By default, a linear histogram with 10 buckets each 100 microseconds wide will be used.
-        /// This has an extremely low memory footprint, but may not provide enough granularity. For
-        /// better granularity with low memory usage, use [`metrics_poll_time_histogram_configuration()`]
-        /// to select [`LogHistogram`] instead.
+        /// 默认使用一个线性 histogram，包含 10 个 bucket，每个 bucket 宽 100 微秒。
+        /// 这有极低的内存占用，但可能无法提供足够粒度。若想在低内存使用下获得更好粒度，
+        /// 请使用 [`metrics_poll_time_histogram_configuration()`] 选择 [`LogHistogram`]。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// # #[cfg(not(target_family = "wasm"))]
@@ -1578,7 +1525,7 @@ impl Builder {
         ///     .enable_metrics_poll_time_histogram()
         ///     .build()
         ///     .unwrap();
-        /// # // Test default values here
+        /// # // 在这里测试默认值。
         /// # fn us(n: u64) -> std::time::Duration { std::time::Duration::from_micros(n) }
         /// # let m = rt.handle().metrics();
         /// # assert_eq!(m.poll_time_histogram_num_buckets(), 10);
@@ -1596,7 +1543,7 @@ impl Builder {
             self
         }
 
-        /// Deprecated. Use [`enable_metrics_poll_time_histogram()`] instead.
+        /// 已弃用。请改用 [`enable_metrics_poll_time_histogram()`]。
         ///
         /// [`enable_metrics_poll_time_histogram()`]: Builder::enable_metrics_poll_time_histogram
         #[deprecated(note = "`poll_count_histogram` related methods have been renamed `poll_time_histogram` to better reflect their functionality.")]
@@ -1605,18 +1552,15 @@ impl Builder {
             self.enable_metrics_poll_time_histogram()
         }
 
-        /// Sets the histogram scale for tracking the distribution of task poll
-        /// times.
+        /// 设置用于跟踪任务 poll 时间分布的 histogram scale。
         ///
-        /// Tracking the distribution of task poll times can be done using a
-        /// linear or log scale. When using linear scale, each histogram bucket
-        /// will represent the same range of poll times. When using log scale,
-        /// each histogram bucket will cover a range twice as big as the
-        /// previous bucket.
+        /// 可以使用 linear 或 log scale 跟踪任务 poll 时间分布。使用 linear scale 时，
+        /// 每个 histogram bucket 表示相同范围的 poll 时间。使用 log scale 时，每个 bucket
+        /// 覆盖的范围是前一个 bucket 的两倍。
         ///
-        /// **Default:** linear scale.
+        /// **默认值：** linear scale。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// # #[cfg(not(target_family = "wasm"))]
@@ -1637,14 +1581,14 @@ impl Builder {
             self
         }
 
-        /// Configure the histogram for tracking poll times
+        /// 配置用于跟踪 poll 时间的 histogram。
         ///
-        /// By default, a linear histogram with 10 buckets each 100 microseconds wide will be used.
-        /// This has an extremely low memory footprint, but may not provide enough granularity. For
-        /// better granularity with low memory usage, use [`LogHistogram`] instead.
+        /// 默认使用一个线性 histogram，包含 10 个 bucket，每个 bucket 宽 100 微秒。
+        /// 这有极低的内存占用，但可能无法提供足够粒度。若想在低内存使用下获得更好粒度，
+        /// 请改用 [`LogHistogram`]。
         ///
-        /// # Examples
-        /// Configure a [`LogHistogram`] with [default configuration]:
+        /// # 示例
+        /// 用[默认配置][default configuration]配置 [`LogHistogram`]：
         /// ```
         /// # #[cfg(not(target_family = "wasm"))]
         /// # {
@@ -1661,7 +1605,7 @@ impl Builder {
         /// # }
         /// ```
         ///
-        /// Configure a linear histogram with 100 buckets, each 10μs wide
+        /// 配置一个线性 histogram：100 个 bucket，每个 bucket 宽 10μs。
         /// ```
         /// # #[cfg(not(target_family = "wasm"))]
         /// # {
@@ -1679,10 +1623,10 @@ impl Builder {
         /// # }
         /// ```
         ///
-        /// Configure a [`LogHistogram`] with the following settings:
-        /// - Measure times from 100ns to 120s
-        /// - Max error of 0.1
-        /// - No more than 1024 buckets
+        /// 用以下设置配置 [`LogHistogram`]：
+        /// - 测量 100ns 到 120s 的时间。
+        /// - 最大误差为 0.1。
+        /// - 不超过 1024 个 bucket。
         /// ```
         /// # #[cfg(not(target_family = "wasm"))]
         /// # {
@@ -1706,9 +1650,8 @@ impl Builder {
         /// # }
         /// ```
         ///
-        /// When migrating from the legacy histogram ([`HistogramScale::Log`]) and wanting
-        /// to match the previous behavior, use `precision_exact(0)`. This creates a histogram
-        /// where each bucket is twice the size of the previous bucket.
+        /// 从旧 histogram（[`HistogramScale::Log`]）迁移并希望匹配先前行为时，
+        /// 使用 `precision_exact(0)`。这会创建每个 bucket 都是前一个 bucket 两倍大小的 histogram。
         /// ```rust
         /// use std::time::Duration;
         /// use tokio::runtime::{HistogramConfiguration, LogHistogram};
@@ -1719,7 +1662,7 @@ impl Builder {
         ///         LogHistogram::builder()
         ///             .min_value(Duration::from_micros(20))
         ///             .max_value(Duration::from_millis(4))
-        ///             // Set `precision_exact` to `0` to match `HistogramScale::Log`
+        ///             // 将 `precision_exact` 设为 `0`，以匹配 `HistogramScale::Log`。
         ///             .precision_exact(0)
         ///             .max_buckets(10)
         ///             .unwrap(),
@@ -1736,21 +1679,17 @@ impl Builder {
             self
         }
 
-        /// Sets the histogram resolution for tracking the distribution of task
-        /// poll times.
+        /// 设置用于跟踪任务 poll 时间分布的 histogram resolution。
         ///
-        /// The resolution is the histogram's first bucket's range. When using a
-        /// linear histogram scale, each bucket will cover the same range. When
-        /// using a log scale, each bucket will cover a range twice as big as
-        /// the previous bucket. In the log case, the resolution represents the
-        /// smallest bucket range.
+        /// resolution 是 histogram 第一个 bucket 的范围。使用 linear histogram scale 时，
+        /// 每个 bucket 覆盖相同范围。使用 log scale 时，每个 bucket 覆盖的范围是前一个 bucket
+        /// 的两倍。在 log 场景下，resolution 表示最小 bucket 范围。
         ///
-        /// Note that, when using log scale, the resolution is rounded up to the
-        /// nearest power of 2 in nanoseconds.
+        /// 注意，使用 log scale 时，resolution 会向上取整到以纳秒为单位的最接近 2 的幂。
         ///
-        /// **Default:** 100 microseconds.
+        /// **默认值：** 100 微秒。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// # #[cfg(not(target_family = "wasm"))]
@@ -1769,7 +1708,7 @@ impl Builder {
         #[deprecated(note = "use `metrics_poll_time_histogram_configuration`")]
         pub fn metrics_poll_count_histogram_resolution(&mut self, resolution: Duration) -> &mut Self {
             assert!(resolution > Duration::from_secs(0));
-            // Sanity check the argument and also make the cast below safe.
+            // 对参数做 sanity check，同时保证下面的 cast 安全。
             assert!(resolution <= Duration::from_secs(1));
 
             let resolution = resolution.as_nanos() as u64;
@@ -1778,17 +1717,15 @@ impl Builder {
             self
         }
 
-        /// Sets the number of buckets for the histogram tracking the
-        /// distribution of task poll times.
+        /// 设置用于跟踪任务 poll 时间分布的 histogram bucket 数量。
         ///
-        /// The last bucket tracks all greater values that fall out of other
-        /// ranges. So, configuring the histogram using a linear scale,
-        /// resolution of 50ms, and 10 buckets, the 10th bucket will track task
-        /// polls that take more than 450ms to complete.
+        /// 最后一个 bucket 会跟踪所有落在其他范围之外的更大值。因此，如果使用 linear scale、
+        /// 50ms resolution 和 10 个 bucket 配置 histogram，第 10 个 bucket 会跟踪完成时间超过
+        /// 450ms 的任务 poll。
         ///
-        /// **Default:** 10
+        /// **默认值：** 10
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// # #[cfg(not(target_family = "wasm"))]
@@ -1931,12 +1868,11 @@ impl Builder {
 
 cfg_io_driver! {
     impl Builder {
-        /// Enables the I/O driver.
+        /// 启用 I/O driver。
         ///
-        /// Doing this enables using net, process, signal, and some I/O types on
-        /// the runtime.
+        /// 这样可以在 runtime 上使用 net、process、signal 和部分 I/O 类型。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime;
@@ -1951,10 +1887,9 @@ cfg_io_driver! {
             self
         }
 
-        /// Enables the I/O driver and configures the max number of events to be
-        /// processed per tick.
+        /// 启用 I/O driver，并配置每个 tick 最多处理的事件数。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime;
@@ -1974,11 +1909,11 @@ cfg_io_driver! {
 
 cfg_time! {
     impl Builder {
-        /// Enables the time driver.
+        /// 启用 time driver。
         ///
-        /// Doing this enables using `tokio::time` on the runtime.
+        /// 这样可以在 runtime 上使用 `tokio::time`。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// # #[cfg(not(target_family = "wasm"))]
@@ -2000,11 +1935,11 @@ cfg_time! {
 
 cfg_io_uring! {
     impl Builder {
-        /// Enables the tokio's io_uring driver.
+        /// 启用 Tokio 的 io_uring driver。
         ///
-        /// Doing this enables using io_uring operations on the runtime.
+        /// 这样可以在 runtime 上使用 io_uring 操作。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime;
@@ -2016,7 +1951,7 @@ cfg_io_uring! {
         /// ```
         #[cfg_attr(docsrs, doc(cfg(feature = "io-uring")))]
         pub fn enable_io_uring(&mut self) -> &mut Self {
-            // Currently, the uring flag is equivalent to `enable_io`.
+            // 目前 uring flag 等价于 `enable_io`。
             self.enable_io = true;
             self
         }
@@ -2025,12 +1960,11 @@ cfg_io_uring! {
 
 cfg_test_util! {
     impl Builder {
-        /// Controls if the runtime's clock starts paused or advancing.
+        /// 控制 runtime 的 clock 启动时是暂停还是前进。
         ///
-        /// Pausing time requires the current-thread runtime; construction of
-        /// the runtime will panic otherwise.
+        /// 暂停时间要求使用 current-thread runtime；否则构造 runtime 会 panic。
         ///
-        /// # Examples
+        /// # 示例
         ///
         /// ```
         /// use tokio::runtime;
@@ -2065,7 +1999,7 @@ cfg_rt_multi_thread! {
             // 步骤 2：创建 blocking pool。
             //
             // 这里上限使用：
-            //   max_blocking_threads + worker_threads
+            //   max_blocking_threads + worker_threads（总线程预算）
             // 是因为 builder 语义里“blocking 线程预算”与 async worker 数量是分开理解的。
             let blocking_pool =
                 blocking::create_blocking_pool(self, self.max_blocking_threads + worker_threads);

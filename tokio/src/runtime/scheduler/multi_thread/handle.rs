@@ -79,7 +79,7 @@ pub(crate) struct Handle {
     /// - OwnedTasks
     /// - Idle 协调器
     /// - shutdown_cores
-    /// - scheduler / worker metrics
+    /// - scheduler / worker 指标
     pub(super) shared: worker::Shared,
 
     /// 资源驱动器句柄（I/O 驱动器、时间驱动器）。
@@ -231,7 +231,7 @@ impl task::Schedule for Arc<Handle> {
     /// 将任务重新提交到运行队列（普通 wake 路径）。
     ///
     /// 这是 Waker::wake 的最终调用目标：
-    ///   wake_by_val/wake_by_ref → RawTask::wake_by_val/wake_by_ref
+    ///   wake_by_val/wake_by_ref → RawTask::wake_by_val/wake_by_ref（进入 raw task）
     ///     → state 转换 → RawTask::schedule → vtable::schedule
     ///       → Schedule::schedule（此方法）
     fn schedule(&self, task: Notified<Self>) {

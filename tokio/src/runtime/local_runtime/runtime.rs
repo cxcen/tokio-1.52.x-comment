@@ -19,20 +19,19 @@ use std::marker::PhantomData;
 use std::mem;
 use std::time::Duration;
 
-/// A local Tokio runtime.
+/// Tokio 本地 runtime。
 ///
-/// This runtime is capable of driving tasks which are not `Send + Sync` without the use of a
-/// `LocalSet`, and thus supports `spawn_local` without the need for a `LocalSet` context.
+/// 该 runtime 可以在不使用 `LocalSet` 的情况下驱动非 `Send + Sync` 的 task，
+/// 因而无需 `LocalSet` context 也支持 `spawn_local`。
 ///
-/// This runtime cannot be moved between threads or driven from different threads.
+/// 该 runtime 不能在线程之间移动，也不能从不同线程驱动。
 ///
-/// This runtime is incompatible with `LocalSet`. You should not attempt to drive a `LocalSet` within a
-/// `LocalRuntime`.
+/// 该 runtime 与 `LocalSet` 不兼容。不要尝试在 `LocalRuntime` 内驱动 `LocalSet`。
 ///
-/// Currently, this runtime supports one flavor, which is internally identical to `current_thread`,
-/// save for the aforementioned differences related to `spawn_local`.
+/// 目前该 runtime 支持一种 flavor，其内部与 `current_thread` 相同，除了上面提到的
+/// `spawn_local` 相关差异。
 ///
-/// For more general information on how to use runtimes, see the [module] docs.
+/// 关于如何使用 runtime 的更通用信息，见 [module] 文档。
 ///
 /// [runtime]: crate::runtime::Runtime
 /// [module]: crate::runtime
@@ -88,18 +87,17 @@ impl LocalRuntime {
         }
     }
 
-    /// Creates a new local runtime instance with default configuration values.
+    /// 使用默认配置值创建新的本地 runtime 实例。
     ///
-    /// This results in the scheduler, I/O driver, and time driver being
-    /// initialized.
+    /// 这会初始化 scheduler、I/O driver 和 time driver。
     ///
-    /// When a more complex configuration is necessary, the [runtime builder] may be used.
+    /// 如果需要更复杂的配置，可以使用 [runtime builder]。
     ///
-    /// See [module level][mod] documentation for more details.
+    /// 更多细节见 [module level][mod] 文档。
     ///
-    /// # Examples
+    /// # 示例
     ///
-    /// Creating a new `LocalRuntime` with default configuration values.
+    /// 使用默认配置值创建新的 `LocalRuntime`。
     ///
     /// ```
     /// use tokio::runtime::LocalRuntime;
@@ -107,7 +105,7 @@ impl LocalRuntime {
     /// let rt = LocalRuntime::new()
     ///     .unwrap();
     ///
-    /// // Use the runtime...
+    /// // 使用 runtime...
     /// ```
     ///
     /// [mod]: crate::runtime
@@ -118,17 +116,16 @@ impl LocalRuntime {
             .build_local(Default::default())
     }
 
-    /// Returns a handle to the runtime's spawner.
+    /// 返回 runtime spawner 的 handle。
     ///
-    /// The returned handle can be used to spawn tasks that run on this runtime, and can
-    /// be cloned to allow moving the `Handle` to other threads.
+    /// 返回的 handle 可用于 spawn 在此 runtime 上运行的 task，并且可以 clone 后移动到其他线程。
     ///
-    /// As the handle can be sent to other threads, it can only be used to spawn tasks that are `Send`.
+    /// 由于 handle 可以发送到其他线程，因此它只能用于 spawn `Send` task。
     ///
-    /// Calling [`Handle::block_on`] on a handle to a `LocalRuntime` is error-prone.
-    /// Refer to the documentation of [`Handle::block_on`] for more.
+    /// 在指向 `LocalRuntime` 的 handle 上调用 [`Handle::block_on`] 容易出错。
+    /// 更多信息见 [`Handle::block_on`] 的文档。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::runtime::LocalRuntime;
@@ -138,29 +135,29 @@ impl LocalRuntime {
     ///
     /// let handle = rt.handle();
     ///
-    /// // Use the handle...
+    /// // 使用 handle...
     /// ```
     pub fn handle(&self) -> &Handle {
         &self.handle
     }
 
-    /// Spawns a task on the runtime.
+    /// 在 runtime 上 spawn 一个 task。
     ///
-    /// This is analogous to the [`spawn`] method on the standard [`Runtime`], but works even if the task is not thread-safe.
+    /// 这类似于标准 [`Runtime`] 上的 [`spawn`] 方法，但即使 task 不是线程安全的也能工作。
     ///
     /// [`spawn`]: crate::runtime::Runtime::spawn
     /// [`Runtime`]: crate::runtime::Runtime
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::runtime::LocalRuntime;
     ///
     /// # fn dox() {
-    /// // Create the runtime
+    /// // 创建 runtime。
     /// let rt = LocalRuntime::new().unwrap();
     ///
-    /// // Spawn a future onto the runtime
+    /// // 将 future spawn 到 runtime 上。
     /// rt.spawn_local(async {
     ///     println!("now running on a worker thread");
     /// });
@@ -187,25 +184,24 @@ impl LocalRuntime {
         }
     }
 
-    /// Runs the provided function on a thread from a dedicated blocking thread pool.
+    /// 在专用 blocking 线程池中的线程上运行给定函数。
     ///
-    /// This function _will_ be run on another thread.
+    /// 该函数_会_在另一个线程上运行。
     ///
-    /// See the [documentation in the non-local runtime][Runtime] for more
-    /// information.
+    /// 更多信息见 [非本地 runtime 中的文档][Runtime]。
     ///
     /// [Runtime]: crate::runtime::Runtime::spawn_blocking
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// use tokio::runtime::LocalRuntime;
     ///
     /// # fn dox() {
-    /// // Create the runtime
+    /// // 创建 runtime。
     /// let rt = LocalRuntime::new().unwrap();
     ///
-    /// // Spawn a blocking function onto the runtime
+    /// // 将 blocking 函数 spawn 到 runtime 上。
     /// rt.spawn_blocking(|| {
     ///     println!("now running on a worker thread");
     /// });
@@ -220,23 +216,21 @@ impl LocalRuntime {
         self.handle.spawn_blocking(func)
     }
 
-    /// Runs a future to completion on the Tokio runtime. This is the
-    /// runtime's entry point.
+    /// 在 Tokio runtime 上运行 future 直到完成。这是 runtime 的入口点。
     ///
-    /// See the documentation for [the equivalent method on Runtime][Runtime]
-    /// for more information.
+    /// 更多信息见 [Runtime 上等价方法][Runtime] 的文档。
     ///
     /// [Runtime]: crate::runtime::Runtime::block_on
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```no_run
     /// use tokio::runtime::LocalRuntime;
     ///
-    /// // Create the runtime
+    /// // 创建 runtime。
     /// let rt  = LocalRuntime::new().unwrap();
     ///
-    /// // Execute the future, blocking the current thread until completion
+    /// // 执行 future，并阻塞当前线程直到完成。
     /// rt.block_on(async {
     ///     println!("hello");
     /// });
@@ -286,15 +280,13 @@ impl LocalRuntime {
         }
     }
 
-    /// Enters the runtime context.
+    /// 进入 runtime context。
     ///
-    /// This allows you to construct types that must have an executor
-    /// available on creation such as [`Sleep`] or [`TcpStream`]. It will
-    /// also allow you to call methods such as [`tokio::spawn`].
+    /// 这允许构造创建时必须有可用 executor 的类型，例如 [`Sleep`] 或 [`TcpStream`]。
+    /// 它也允许调用 [`tokio::spawn`] 等方法。
     ///
-    /// If this is a handle to a [`LocalRuntime`], and this function is being invoked from the same
-    /// thread that the runtime was created on, you will also be able to call
-    /// [`tokio::task::spawn_local`].
+    /// 如果这是指向 [`LocalRuntime`] 的 handle，并且该函数在创建 runtime 的同一线程上调用，
+    /// 那么也可以调用 [`tokio::task::spawn_local`]。
     ///
     /// [`Sleep`]: struct@crate::time::Sleep
     /// [`TcpStream`]: struct@crate::net::TcpStream
@@ -302,14 +294,14 @@ impl LocalRuntime {
     /// [`LocalRuntime`]: struct@crate::runtime::LocalRuntime
     /// [`tokio::task::spawn_local`]: fn@crate::task::spawn_local
     ///
-    /// # Example
+    /// # 示例
     ///
     /// ```
     /// use tokio::runtime::LocalRuntime;
     /// use tokio::task::JoinHandle;
     ///
     /// fn function_that_spawns(msg: String) -> JoinHandle<()> {
-    ///     // Had we not used `rt.enter` below, this would panic.
+    ///     // 如果下面没有使用 `rt.enter`，这里会 panic。
     ///     tokio::spawn(async move {
     ///         println!("{}", msg);
     ///     })
@@ -320,11 +312,11 @@ impl LocalRuntime {
     ///
     ///     let s = "Hello World!".to_string();
     ///
-    ///     // By entering the context, we tie `tokio::spawn` to this executor.
+    ///     // 通过进入 context，把 `tokio::spawn` 绑定到这个 executor。
     ///     let _guard = rt.enter();
     ///     let handle = function_that_spawns(s);
     ///
-    ///     // Wait for the task before we end the test.
+    ///     // 在结束测试前等待 task 完成。
     ///     rt.block_on(handle).unwrap();
     /// }
     /// ```
@@ -332,15 +324,13 @@ impl LocalRuntime {
         self.handle.enter()
     }
 
-    /// Shuts down the runtime, waiting for at most `duration` for all spawned
-    /// work to stop.
+    /// 关闭 runtime，并最多等待 `duration` 让所有已 spawn 的工作停止。
     ///
-    /// Note that `spawn_blocking` tasks, and only `spawn_blocking` tasks, can get left behind if
-    /// the timeout expires.
+    /// 注意，如果超时，可能被留下的只有 `spawn_blocking` task。
     ///
-    /// See the [struct level documentation](LocalRuntime#shutdown) for more details.
+    /// 更多细节见 [struct level 文档](LocalRuntime#shutdown)。
     ///
-    /// # Examples
+    /// # 示例
     ///
     /// ```
     /// # #[cfg(not(target_family = "wasm"))]
@@ -370,20 +360,18 @@ impl LocalRuntime {
         self.blocking_pool.shutdown(Some(duration));
     }
 
-    /// Shuts down the runtime, without waiting for any spawned work to stop.
+    /// 关闭 runtime，但不等待任何已 spawn 的工作停止。
     ///
-    /// This can be useful if you want to drop a runtime from within another runtime.
-    /// Normally, dropping a runtime will block indefinitely for spawned blocking tasks
-    /// to complete, which would normally not be permitted within an asynchronous context.
-    /// By calling `shutdown_background()`, you can drop the runtime from such a context.
+    /// 如果想在另一个 runtime 内 drop 某个 runtime，这会很有用。通常，drop runtime 会无限期
+    /// 阻塞，直到已 spawn 的 blocking task 完成；这在异步 context 内通常是不允许的。
+    /// 调用 `shutdown_background()` 后，就可以在这种 context 中 drop runtime。
     ///
-    /// Note however, that because we do not wait for any blocking tasks to complete, this
-    /// may result in a resource leak (in that any blocking tasks are still running until they
-    /// return. No other tasks will leak.
+    /// 但请注意，由于不会等待任何 blocking task 完成，这可能导致资源泄漏：blocking task 会一直运行
+    /// 直到返回。其他 task 不会泄漏。
     ///
-    /// See the [struct level documentation](LocalRuntime#shutdown) for more details.
+    /// 更多细节见 [struct level 文档](LocalRuntime#shutdown)。
     ///
-    /// This function is equivalent to calling `shutdown_timeout(Duration::from_nanos(0))`.
+    /// 此函数等价于调用 `shutdown_timeout(Duration::from_nanos(0))`。
     ///
     /// ```
     /// use tokio::runtime::LocalRuntime;
@@ -402,8 +390,7 @@ impl LocalRuntime {
         self.shutdown_timeout(Duration::from_nanos(0));
     }
 
-    /// Returns a view that lets you get information about how the runtime
-    /// is performing.
+    /// 返回一个视图，用于获取 runtime 运行状况的信息。
     pub fn metrics(&self) -> crate::runtime::RuntimeMetrics {
         self.handle.metrics()
     }

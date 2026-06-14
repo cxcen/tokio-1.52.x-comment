@@ -50,10 +50,9 @@ pub(super) struct Synced {
     /// 待释放的注册列表（Registration drop 时放入，驱动器 turn 开始时统一释放）
     ///
     /// 延迟释放的原因：防止在 epoll 事件处理期间释放 ScheduledIo（use-after-free）
-    // Registrations that are pending drop. When a `Registration` is dropped, it
-    // stores its `ScheduledIo` in this list. The I/O driver is responsible for
-    // dropping it. This ensures the `ScheduledIo` is not freed while it can
-    // still be included in an I/O event.
+    // 待 drop 的注册。当 `Registration` 被 drop 时，它会把自己的 `ScheduledIo`
+    // 存入该列表。I/O driver 负责 drop 它，从而确保 `ScheduledIo` 在仍可能包含于
+    // I/O 事件中时不会被释放。
     pending_release: Vec<Arc<ScheduledIo>>,
 }
 
@@ -150,11 +149,11 @@ impl RegistrationSet {
 
     // Safety: 调用者必须保证 `io` 当前属于此 RegistrationSet 的 registrations 链表。
     pub(super) unsafe fn remove(&self, synced: &mut Synced, io: &Arc<ScheduledIo>) {
-        // SAFETY: Pointers into an Arc are never null.
+        // SAFETY: 指向 Arc 内部的指针永不为空。
         let io = unsafe { NonNull::new_unchecked(Arc::as_ptr(io).cast_mut()) };
 
         super::EXPOSE_IO.unexpose_provenance(io.as_ptr());
-        // SAFETY: the caller guarantees that `io` is part of this list.
+        // SAFETY: 调用者保证 `io` 属于该列表。
         let _ = unsafe { synced.registrations.remove(io) };
     }
 }
@@ -165,7 +164,7 @@ unsafe impl linked_list::Link for Arc<ScheduledIo> {
     type Target = ScheduledIo;
 
     fn as_raw(handle: &Self::Handle) -> NonNull<ScheduledIo> {
-        // Safety: Arc::as_ptr never returns null.
+        // Safety: Arc::as_ptr 永不返回 null。
         unsafe { NonNull::new_unchecked(Arc::as_ptr(handle) as *mut _) }
     }
 

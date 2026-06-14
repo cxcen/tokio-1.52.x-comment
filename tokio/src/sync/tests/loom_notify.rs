@@ -130,7 +130,7 @@ fn notify_drop() {
         let th2 = thread::spawn(move || {
             block_on(async {
                 rx2.notified().await;
-                // Trigger second notification
+                // 触发第二次通知。
                 rx2.notify_one();
                 rx2.notified().await;
             });
@@ -143,9 +143,8 @@ fn notify_drop() {
     });
 }
 
-/// Polls two `Notified` futures and checks if poll results are consistent
-/// with each other. If the first future is notified by a `notify_waiters`
-/// call, then the second one must be notified as well.
+/// Poll 两个 `Notified` future，并检查 poll 结果是否一致。如果第一个 future 被
+/// `notify_waiters` 调用通知，那么第二个 future 也必须被通知。
 #[test]
 fn notify_waiters_poll_consistency() {
     fn notify_waiters_poll_consistency_variant(poll_setting: [bool; 2]) {
@@ -168,26 +167,23 @@ fn notify_waiters_poll_consistency() {
         let res1 = notified[0].poll();
         let res2 = notified[1].poll();
 
-        // If res1 is ready, then res2 must also be ready.
+        // 如果 res1 ready，那么 res2 也必须 ready。
         assert!(res1.is_pending() || res2.is_ready());
 
         th.join().unwrap();
     }
 
-    // We test different scenarios in which pending futures had or had not
-    // been polled before the call to `notify_waiters`.
+    // 测试在调用 `notify_waiters` 前，pending future 已经或尚未被 poll 的不同场景。
     loom::model(|| notify_waiters_poll_consistency_variant([false, false]));
     loom::model(|| notify_waiters_poll_consistency_variant([true, false]));
     loom::model(|| notify_waiters_poll_consistency_variant([false, true]));
     loom::model(|| notify_waiters_poll_consistency_variant([true, true]));
 }
 
-/// Polls two `Notified` futures and checks if poll results are consistent
-/// with each other. If the first future is notified by a `notify_waiters`
-/// call, then the second one must be notified as well.
+/// Poll 两个 `Notified` future，并检查 poll 结果是否一致。如果第一个 future 被
+/// `notify_waiters` 调用通知，那么第二个 future 也必须被通知。
 ///
-/// Here we also add other `Notified` futures in between to force the two
-/// tested futures to end up in different chunks.
+/// 这里还会在中间加入其他 `Notified` future，强制两个被测 future 落入不同 chunk。
 #[test]
 fn notify_waiters_poll_consistency_many() {
     fn notify_waiters_poll_consistency_many_variant(order: [usize; 2]) {
@@ -211,19 +207,18 @@ fn notify_waiters_poll_consistency_many() {
         let res1 = futs[0].poll();
         let res2 = futs[1].poll();
 
-        // If res1 is ready, then res2 must also be ready.
+        // 如果 res1 ready，那么 res2 也必须 ready。
         assert!(res1.is_pending() || res2.is_ready());
 
         th.join().unwrap();
     }
 
-    // We test different scenarios in which futures are polled in different order.
+    // 测试 future 以不同顺序被 poll 的场景。
     loom::model(|| notify_waiters_poll_consistency_many_variant([0, 1]));
     loom::model(|| notify_waiters_poll_consistency_many_variant([1, 0]));
 }
 
-/// Checks if a call to `notify_waiters` is observed as atomic when combined
-/// with a concurrent call to `notify_one`.
+/// 检查 `notify_waiters` 调用与并发的 `notify_one` 调用组合时，是否表现为原子操作。
 #[test]
 fn notify_waiters_is_atomic() {
     fn notify_waiters_is_atomic_variant(tested_fut_index: usize) {
@@ -243,10 +238,8 @@ fn notify_waiters_is_atomic() {
         });
 
         block_on(async {
-            // If awaiting one of the futures completes, then we should be
-            // able to assume that all pending futures are notified. Therefore
-            // a notification from a subsequent `notify_one` call should not
-            // be consumed by an old future.
+            // 如果 await 某个 future 能完成，就应该可以假定所有 pending future 都已被通知。
+            // 因此，后续 `notify_one` 调用产生的通知不应被旧 future 消费。
             futs.remove(tested_fut_index).await;
 
             let mut new_fut = tokio_test::task::spawn(notify.notified());
@@ -254,21 +247,20 @@ fn notify_waiters_is_atomic() {
 
             notify.notify_one();
 
-            // `new_fut` must consume the notification from `notify_one`.
+            // `new_fut` 必须消费来自 `notify_one` 的通知。
             assert_ready!(new_fut.poll());
         });
 
         th.join().unwrap();
     }
 
-    // We test different scenarios in which the tested future is at the beginning
-    // or at the end of the waiters queue used by `Notify`.
+    // 测试被测 future 位于 `Notify` 使用的 waiters 队列开头或结尾的不同场景。
     loom::model(|| notify_waiters_is_atomic_variant(0));
     loom::model(|| notify_waiters_is_atomic_variant(32));
 }
 
-/// Checks if a single call to `notify_waiters` does not get through two `Notified`
-/// futures created and awaited sequentially like this:
+/// 检查单次 `notify_waiters` 调用不会穿透两个按如下方式依次创建并 await 的
+/// `Notified` future：
 /// ```ignore
 /// notify.notified().await;
 /// notify.notified().await;
@@ -287,13 +279,11 @@ fn notify_waiters_sequential_notified_await() {
             let notify = notify.clone();
             move || {
                 block_on(async {
-                    // Poll the first `Notified` to put it as the first waiter
-                    // in the queue.
+                    // Poll 第一个 `Notified`，让它成为队列中的第一个 waiter。
                     let mut first_notified = tokio_test::task::spawn(notify.notified());
                     assert_pending!(first_notified.poll());
 
-                    // Create additional waiters to force `notify_waiters` to
-                    // release the lock at least once.
+                    // 创建额外 waiter，强制 `notify_waiters` 至少释放一次锁。
                     let _task_pile = (0..WAKE_LIST_SIZE + 1)
                         .map(|_| {
                             let mut fut = tokio_test::task::spawn(notify.notified());
@@ -302,25 +292,23 @@ fn notify_waiters_sequential_notified_await() {
                         })
                         .collect::<Vec<_>>();
 
-                    // We are ready for the notify_waiters call.
+                    // 已准备好执行 `notify_waiters` 调用。
                     tx_fst.send(()).unwrap();
 
                     first_notified.await;
 
-                    // Poll the second `Notified` future to try to insert
-                    // it to the waiters queue.
+                    // Poll 第二个 `Notified` future，尝试将其插入 waiters 队列。
                     let mut second_notified = tokio_test::task::spawn(notify.notified());
                     assert_pending!(second_notified.poll());
 
-                    // Wait for the `notify_waiters` to end and check if we
-                    // are woken up.
+                    // 等待 `notify_waiters` 结束，并检查自己是否被唤醒。
                     rx_snd.await.unwrap();
                     assert_pending!(second_notified.poll());
                 });
             }
         });
 
-        // Wait for the signal and call `notify_waiters`.
+        // 等待信号并调用 `notify_waiters`。
         block_on(rx_fst).unwrap();
         notify.notify_waiters();
         tx_snd.send(()).unwrap();

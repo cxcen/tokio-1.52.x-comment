@@ -73,7 +73,7 @@ fn wait_for_returns_correct_value() {
             tx.send(3).unwrap();
         });
 
-        // Stop at the first value we are called at.
+        // 在第一次被调用时看到的值处停止。
         let mut stopped_at = usize::MAX;
         let returned = *block_on(rx.wait_for(|x| {
             stopped_at = *x;
@@ -81,8 +81,7 @@ fn wait_for_returns_correct_value() {
         }))
         .unwrap();
 
-        // Check that it returned the same value as the one we returned
-        // `true` for.
+        // 检查返回值是否与我们返回 `true` 时看到的值相同。
         assert_eq!(stopped_at, returned);
 
         jh.join().unwrap();
@@ -104,7 +103,7 @@ fn multiple_sender_drop_concurrently() {
 
         jh.join().unwrap();
 
-        // Check if all sender are dropped and closed flag is set.
+        // 检查所有 sender 是否都已 drop，且 closed 标志已设置。
         assert!(rx.has_changed().is_err());
     });
 }

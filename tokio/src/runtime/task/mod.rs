@@ -269,7 +269,7 @@ pub(crate) trait Schedule: Sync + Sized + 'static {
     ///
     /// 默认实现：不做任何事（保持 1.0 行为）。
     fn unhandled_panic(&self) {
-        // By default, do nothing. This maintains the 1.0 behavior.
+        // 默认不做任何事，以保持 1.0 行为。
     }
 }
 

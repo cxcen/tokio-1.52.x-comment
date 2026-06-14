@@ -33,7 +33,7 @@ fn wake_without_register() {
     let mut waker = task::spawn(AtomicWaker::new());
     waker.wake();
 
-    // Registering should not result in a notification
+    // 注册不应产生通知。
     waker.enter(|cx, waker| waker.register_by_ref(cx.waker()));
 
     assert!(!waker.is_woken());

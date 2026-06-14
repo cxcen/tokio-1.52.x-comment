@@ -30,10 +30,9 @@
 // 最终委托给最内层的 IoDriver（mio::Poll::poll），
 // 同时处理时间事件（定时器到期）和 I/O 事件（fd 就绪）。
 
-//! Abstracts out the entire chain of runtime sub-drivers into common types.
+//! 将整个 runtime 子驱动器链抽象为公共类型。
 
-// Eventually, this file will see significant refactoring / cleanup. For now, we
-// don't need to worry much about dead code with certain feature permutations.
+// 这个文件最终会经历较大的重构/清理。目前在某些 feature 组合下，不需要太担心 dead code。
 #![cfg_attr(
     any(not(all(tokio_unstable, feature = "full")), target_family = "wasm"),
     allow(dead_code)
@@ -144,9 +143,9 @@ impl Handle {
     }
 
     cfg_time! {
-        /// Returns a reference to the time driver handle.
+        /// 返回 time driver handle 的引用。
         ///
-        /// Panics if no time driver is present.
+        /// 如果不存在 time driver，则 panic。
         #[track_caller]
         pub(crate) fn time(&self) -> &crate::runtime::time::Handle {
             self.time
@@ -270,7 +269,7 @@ cfg_not_io_driver! {
             self.0.shutdown();
         }
 
-        /// This is not a "real" driver, so it is not considered enabled.
+        /// 这不是“真正的”driver，因此不被视为已启用。
         pub(crate) fn is_enabled(&self) -> bool {
             false
         }

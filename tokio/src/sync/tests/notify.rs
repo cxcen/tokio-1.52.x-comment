@@ -15,8 +15,7 @@ fn notify_clones_waker_before_lock() {
         unsafe {
             Arc::<Notify>::increment_strong_count(ptr);
         }
-        // Or some other arbitrary code that shouldn't be executed while the
-        // Notify wait list is locked.
+        // 或其他任意不应在 Notify wait list 加锁期间执行的代码。
         unsafe { (*ptr).notify_one() };
         RawWaker::new(data, VTABLE)
     }
@@ -43,7 +42,7 @@ fn notify_clones_waker_before_lock() {
     let future = notify.notified();
     pin!(future);
 
-    // The result doesn't matter, we're just testing that we don't deadlock.
+    // 结果不重要，这里只是测试不会死锁。
     let _ = future.poll(&mut cx);
 }
 

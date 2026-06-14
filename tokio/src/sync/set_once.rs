@@ -23,12 +23,12 @@ use std::task::Poll;
 // 写入端复用 `Notify` 的 waiter-list 锁，既保证同一时刻只有一个 setter 写入
 // `UnsafeCell<MaybeUninit<T>>`，也负责在写入完成后唤醒所有等待者。
 
-/// A thread-safe cell that can be written to only once.
+/// 只能写入一次的线程安全 cell。
 ///
-/// A `SetOnce` is inspired from python's [`asyncio.Event`] type. It can be
-/// used to wait until the value of the `SetOnce` is set like a "Event" mechanism.
+/// `SetOnce` 的灵感来自 Python 的 [`asyncio.Event`] 类型。它可用于等待 `SetOnce`
+/// 的值被设置，行为类似一种“event”机制。
 ///
-/// # Example
+/// # 示例
 ///
 /// ```
 /// use tokio::sync::{SetOnce, SetOnceError};
@@ -38,24 +38,23 @@ use std::task::Poll;
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() -> Result<(), SetOnceError<u32>> {
 ///
-/// // set the value inside a task somewhere...
+/// // 在某个任务中设置值。
 /// tokio::spawn(async move { ONCE.set(20) });
 ///
-/// // checking with .get doesn't block main thread
+/// // 使用 .get 检查不会阻塞主线程。
 /// println!("{:?}", ONCE.get());
 ///
-/// // wait until the value is set, blocks the thread
+/// // 等待直到值被设置。
 /// println!("{:?}", ONCE.wait().await);
 ///
 /// Ok(())
 /// # }
 /// ```
 ///
-/// A `SetOnce` is typically used for global variables that need to be
-/// initialized once on first use, but need no further changes. The `SetOnce`
-/// in Tokio allows the initialization procedure to be asynchronous.
+/// `SetOnce` 通常用于全局变量：这些变量需要在首次使用时初始化一次，之后不再改变。
+/// Tokio 中的 `SetOnce` 允许初始化过程是异步的。
 ///
-/// # Example
+/// # 示例
 ///
 /// ```
 /// use tokio::sync::{SetOnce, SetOnceError};
@@ -69,16 +68,16 @@ use std::task::Poll;
 /// let first_cl = Arc::clone(&arc);
 /// let second_cl = Arc::clone(&arc);
 ///
-/// // set the value inside a task
+/// // 在任务中设置值。
 /// tokio::spawn(async move { first_cl.set(20) }).await.unwrap()?;
 ///
-/// // wait inside task to not block the main thread
+/// // 在任务内部等待，避免阻塞主线程。
 /// tokio::spawn(async move {
-///     // wait inside async context for the value to be set
+///     // 在异步上下文中等待值被设置。
 ///     assert_eq!(*second_cl.wait().await, 20);
 /// }).await.unwrap();
 ///
-/// // subsequent set calls will fail
+/// // 后续 set 调用会失败。
 /// assert!(arc.set(30).is_err());
 ///
 /// println!("{:?}", arc.get());
@@ -135,7 +134,7 @@ impl<T: Eq> Eq for SetOnce<T> {}
 
 impl<T> Drop for SetOnce<T> {
     fn drop(&mut self) {
-        // TODO: Use get_mut()
+        // TODO：使用 get_mut()。
         if self.value_set.load(Ordering::Relaxed) {
             // Safety: `value_set == true` 表示 `value` 已经初始化，且 `drop(&mut self)`
             // 拥有独占访问权，因此可以原地 drop `T`。
@@ -155,7 +154,7 @@ impl<T> From<T> for SetOnce<T> {
 }
 
 impl<T> SetOnce<T> {
-    /// Creates a new empty `SetOnce` instance.
+    /// 创建一个新的空 `SetOnce` 实例。
     pub fn new() -> Self {
         Self {
             value_set: AtomicBool::new(false),
@@ -164,17 +163,15 @@ impl<T> SetOnce<T> {
         }
     }
 
-    /// Creates a new empty `SetOnce` instance.
+    /// 创建一个新的空 `SetOnce` 实例。
     ///
-    /// Equivalent to `SetOnce::new`, except that it can be used in static
-    /// variables.
+    /// 与 `SetOnce::new` 等价，但可以用于静态变量。
     ///
-    /// When using the `tracing` [unstable feature], a `SetOnce` created with
-    /// `const_new` will not be instrumented. As such, it will not be visible
-    /// in [`tokio-console`]. Instead, [`SetOnce::new`] should be used to
-    /// create an instrumented object if that is needed.
+    /// 使用 `tracing` [unstable feature] 时，通过 `const_new` 创建的 `SetOnce`
+    /// 不会被 instrument，因此不会显示在 [`tokio-console`] 中。如果需要创建被
+    /// instrument 的对象，应改用 [`SetOnce::new`]。
     ///
-    /// # Example
+    /// # 示例
     ///
     /// ```
     /// use tokio::sync::{SetOnce, SetOnceError};
@@ -206,9 +203,9 @@ impl<T> SetOnce<T> {
         }
     }
 
-    /// Creates a new `SetOnce` that contains the provided value, if any.
+    /// 创建一个新的 `SetOnce`，并在存在提供值时包含该值。
     ///
-    /// If the `Option` is `None`, this is equivalent to `SetOnce::new`.
+    /// 如果 `Option` 为 `None`，则等价于 `SetOnce::new`。
     ///
     /// [`SetOnce::new`]: crate::sync::SetOnce::new
     pub fn new_with(value: Option<T>) -> Self {
@@ -219,14 +216,13 @@ impl<T> SetOnce<T> {
         }
     }
 
-    /// Creates a new `SetOnce` that contains the provided value.
+    /// 创建一个新的 `SetOnce`，其中包含提供的值。
     ///
-    /// # Example
+    /// # 示例
     ///
-    /// When using the `tracing` [unstable feature], a `SetOnce` created with
-    /// `const_new_with` will not be instrumented. As such, it will not be
-    /// visible in [`tokio-console`]. Instead, [`SetOnce::new_with`] should be
-    /// used to create an instrumented object if that is needed.
+    /// 使用 `tracing` [unstable feature] 时，通过 `const_new_with` 创建的 `SetOnce`
+    /// 不会被 instrument，因此不会显示在 [`tokio-console`] 中。如果需要创建被
+    /// instrument 的对象，应改用 [`SetOnce::new_with`]。
     ///
     /// ```
     /// use tokio::sync::SetOnce;
@@ -256,11 +252,10 @@ impl<T> SetOnce<T> {
         }
     }
 
-    /// Returns `true` if the `SetOnce` currently contains a value, and `false`
-    /// otherwise.
+    /// 如果 `SetOnce` 当前包含值，则返回 `true`；否则返回 `false`。
     pub fn initialized(&self) -> bool {
-        // Using acquire ordering so we're able to read/catch any writes that
-        // are done with `Ordering::Release`
+        // 使用 acquire ordering，以便能读取/捕获通过 `Ordering::Release`
+        // 完成的任何写入。
         self.value_set.load(Ordering::Acquire)
     }
 
@@ -270,8 +265,7 @@ impl<T> SetOnce<T> {
         unsafe { &*self.value.with(|ptr| (*ptr).as_ptr()) }
     }
 
-    /// Returns a reference to the value currently stored in the `SetOnce`, or
-    /// `None` if the `SetOnce` is empty.
+    /// 返回当前存储在 `SetOnce` 中的值引用；如果 `SetOnce` 为空，则返回 `None`。
     pub fn get(&self) -> Option<&T> {
         if self.initialized() {
             // Safety: `initialized()` 的 Acquire load 已确认值完成初始化。
@@ -281,11 +275,9 @@ impl<T> SetOnce<T> {
         }
     }
 
-    /// Sets the value of the `SetOnce` to the given value if the `SetOnce` is
-    /// empty.
+    /// 如果 `SetOnce` 为空，则把它的值设置为给定值。
     ///
-    /// If the `SetOnce` already has a value, this call will fail with an
-    /// [`SetOnceError`].
+    /// 如果 `SetOnce` 已经有值，该调用会返回 [`SetOnceError`] 失败。
     ///
     /// [`SetOnceError`]: crate::sync::SetOnceError
     pub fn set(&self, value: T) -> Result<(), SetOnceError<T>> {
@@ -317,17 +309,16 @@ impl<T> SetOnce<T> {
         Ok(())
     }
 
-    /// Takes the value from the cell, destroying the cell in the process.
-    /// Returns `None` if the cell is empty.
+    /// 从 cell 中取出值，并在此过程中销毁 cell。
+    /// 如果 cell 为空，则返回 `None`。
     pub fn into_inner(self) -> Option<T> {
-        // TODO: Use get_mut()
+        // TODO：使用 get_mut()。
         let value_set = self.value_set.load(Ordering::Relaxed);
 
         if value_set {
-            // Since we have taken ownership of self, its drop implementation
-            // will be called by the end of this function, to prevent a double
-            // free we will set the value_set to false so that the drop
-            // implementation does not try to drop the value again.
+            // 由于已经取得 self 的所有权，它的 drop 实现会在本函数结束时调用。
+            // 为避免 double free，这里先把 value_set 设为 false，使 drop 实现不会再次
+            // 尝试 drop 该值。
             self.value_set.store(false, Ordering::Relaxed);
 
             // Safety: `self` 已被按值取得且 `value_set` 原本为 true。先把标志清空，
@@ -338,14 +329,13 @@ impl<T> SetOnce<T> {
         }
     }
 
-    /// Waits until the value is set.
+    /// 等待直到值被设置。
     ///
-    /// If the `SetOnce` is already initialized, it will return the value
-    /// immediately.
+    /// 如果 `SetOnce` 已经初始化，则会立即返回该值。
     ///
-    /// # Cancel safety
+    /// # 取消安全性
     ///
-    /// This method is cancel safe.
+    /// 该方法是取消安全的。
     pub async fn wait(&self) -> &T {
         loop {
             if let Some(val) = self.get() {
@@ -377,10 +367,9 @@ unsafe impl<T: Sync + Send> Sync for SetOnce<T> {}
 // 只要 `T: Send`，把 `SetOnce<T>` 移动到其他线程是安全的。
 unsafe impl<T: Send> Send for SetOnce<T> {}
 
-/// Error that can be returned from [`SetOnce::set`].
+/// [`SetOnce::set`] 可能返回的错误。
 ///
-/// This error means that the `SetOnce` was already initialized when
-/// set was called
+/// 该错误表示调用 set 时，`SetOnce` 已经完成初始化。
 ///
 /// [`SetOnce::set`]: crate::sync::SetOnce::set
 #[derive(Debug, PartialEq, Eq)]

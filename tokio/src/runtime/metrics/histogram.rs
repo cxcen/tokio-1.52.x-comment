@@ -90,31 +90,30 @@ pub(crate) struct HistogramBatch {
 }
 
 cfg_unstable! {
-    /// Whether the histogram used to aggregate a metric uses a linear or
-    /// logarithmic scale.
+    /// 用于聚合 metric 的 histogram 使用线性还是对数 scale。
     #[derive(Debug, Copy, Clone, Eq, PartialEq)]
     #[non_exhaustive]
     pub enum HistogramScale {
-        /// Linear bucket scale
+        /// 线性 bucket scale。
         Linear,
 
-        /// Logarithmic bucket scale
+        /// 对数 bucket scale。
         Log,
     }
 
-    /// Configuration for the poll count histogram
+    /// poll count histogram 的配置。
     #[derive(Debug, Clone)]
     pub struct HistogramConfiguration {
         pub(crate) inner: HistogramType
     }
 
     impl HistogramConfiguration {
-        /// Create a linear bucketed histogram
+        /// 创建 linear bucketed histogram。
         ///
-        /// # Arguments
+        /// # 参数
         ///
-        /// * `bucket_width`: The width of each bucket
-        /// * `num_buckets`: The number of buckets
+        /// * `bucket_width`: 每个 bucket 的宽度
+        /// * `num_buckets`: bucket 数量
         pub fn linear(bucket_width: Duration, num_buckets: usize) -> Self {
             Self {
                 inner: HistogramType::Linear(LinearHistogram {
@@ -124,9 +123,9 @@ cfg_unstable! {
             }
         }
 
-        /// Creates a log-scaled bucketed histogram
+        /// 创建 log-scaled bucketed histogram。
         ///
-        /// See [`LogHistogramBuilder`] for information about configuration & defaults
+        /// 配置和默认值的信息见 [`LogHistogramBuilder`]。
         pub fn log(configuration: impl Into<LogHistogram>) -> Self {
             Self {
                 inner: HistogramType::H2(configuration.into()),

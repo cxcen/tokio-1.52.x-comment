@@ -48,8 +48,7 @@ impl Drop for AssertDrop {
     }
 }
 
-// A Notified does not shut down on drop, but it is dropped once the ref-count
-// hits zero.
+// Notified 不会在 drop 时 shutdown，但会在 ref-count 归零后被 drop。
 #[test]
 fn create_drop1() {
     let (ad, handle) = AssertDrop::new();
@@ -152,7 +151,7 @@ fn drop_abort_handle_clone() {
     handle.assert_dropped();
 }
 
-// Shutting down through Notified works
+// 通过 Notified shutdown 可以正常工作。
 #[test]
 fn create_shutdown1() {
     let (ad, handle) = AssertDrop::new();

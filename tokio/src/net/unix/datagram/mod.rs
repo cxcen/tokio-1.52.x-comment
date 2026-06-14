@@ -1,3 +1,3 @@
-//! Unix datagram types.
+//! Unix datagram 类型。
 
 pub(crate) mod socket;

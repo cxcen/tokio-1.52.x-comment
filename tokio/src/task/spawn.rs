@@ -2,10 +2,10 @@
 //
 // 完整的 spawn 调用链：
 //
-//   tokio::spawn(future)
-//     └─ spawn_inner(future, meta)
-//           └─ context::with_current(|handle| handle.spawn(task, id, spawned_at))
-//                 └─ Handle::bind_new_task(me, future, id, spawned_at)
+//   tokio::spawn(future)                                     ← 公开入口
+//     └─ spawn_inner(future, meta)                           ← 内部入口
+//           └─ context::with_current(|handle| handle.spawn(task, id, spawned_at)) ← 读取当前 Handle
+//                 └─ Handle::bind_new_task(me, future, id, spawned_at) ← 绑定新任务
 //                       ├─ OwnedTasks::bind(future, scheduler, id)   ← 分配任务内存，绑定到 OwnedTasks
 //                       ├─ task_hooks.spawn(...)                      ← 触发 spawn hook
 //                       └─ schedule_option_task_without_yield(notified) ← 将 Notified 提交到运行队列

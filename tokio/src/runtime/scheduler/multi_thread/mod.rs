@@ -73,7 +73,7 @@ use crate::util::RngSeedGenerator;
 use std::fmt;
 use std::future::Future;
 
-/// Work-stealing based thread pool for executing futures.
+/// 基于 work-stealing、用于执行 future 的线程池。
 pub(crate) struct MultiThread;
 
 // ===== impl MultiThread =====

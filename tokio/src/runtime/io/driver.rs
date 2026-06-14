@@ -353,7 +353,7 @@ impl Handle {
             return Err(e);
         }
 
-        // TODO: move this logic to `RegistrationSet` and use a `CountedLinkedList`
+        // TODO: 将此逻辑移动到 `RegistrationSet`，并使用 `CountedLinkedList`。
         self.metrics.incr_fd_count();
 
         Ok(scheduled_io)

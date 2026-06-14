@@ -29,7 +29,7 @@ fn concurrent_write() {
 
         t1.join().expect("thread 1 write should not panic");
         t2.join().expect("thread 2 write should not panic");
-        //when all threads have finished the value on the lock should be 10
+        // 所有线程完成后，lock 上的值应为 10。
         let guard = block_on(rwlock.read());
         assert_eq!(10, *guard);
     });
@@ -62,14 +62,14 @@ fn concurrent_read_write() {
         let t3 = thread::spawn(move || {
             block_on(async {
                 let guard = rwclone.read().await;
-                //at this state the value on the lock may either be 0, 5, or 10
+                // 此时 lock 上的值可能是 0、5 或 10。
                 assert!(*guard == 0 || *guard == 5 || *guard == 10);
             });
         });
 
         {
             let guard = block_on(rwlock.clone().read_owned());
-            //at this state the value on the lock may either be 0, 5, or 10
+            // 此时 lock 上的值可能是 0、5 或 10。
             assert!(*guard == 0 || *guard == 5 || *guard == 10);
         }
 
@@ -78,7 +78,7 @@ fn concurrent_read_write() {
         t3.join().expect("thread 3 read should not panic");
 
         let guard = block_on(rwlock.read());
-        //when all threads have finished the value on the lock should be 10
+        // 所有线程完成后，lock 上的值应为 10。
         assert_eq!(10, *guard);
     });
 }
