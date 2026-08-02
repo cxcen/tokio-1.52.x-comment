@@ -70,7 +70,7 @@ jobs:
         with:
             toolchain: ${{ env.rust_stable }}
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@v2.85.5
         with:
           tool: cargo-nextest
 
@@ -102,7 +102,7 @@ jobs:
         with:
             toolchain: ${{ env.rust_stable }}
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@v2.85.5
         with:
           tool: cargo-nextest
 
@@ -141,7 +141,7 @@ jobs:
         with:
             toolchain: ${{ env.rust_nightly }}
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@v2.85.5
         with:
           tool: cargo-nextest
 
@@ -174,7 +174,7 @@ jobs:
         with:
             toolchain: ${{ env.rust_stable }}
       - name: Install cargo-hack
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@v2.85.5
         with:
           tool: cargo-hack
 
@@ -282,7 +282,7 @@ jobs:
             toolchain: ${{ env.rust_stable }}
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@v2.85.5
         with:
           tool: cargo-nextest
 
@@ -316,7 +316,7 @@ jobs:
             toolchain: ${{ env.rust_stable }}
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@v2.85.5
         with:
           tool: cargo-nextest
 
@@ -349,7 +349,7 @@ jobs:
         with:
             toolchain: ${{ env.rust_stable }}
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@v2.85.5
         with:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@v2
@@ -379,7 +379,7 @@ jobs:
           toolchain: ${{ env.rust_miri_nightly }}
           components: miri
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@v2.85.5
         with:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@v2
@@ -402,7 +402,7 @@ jobs:
           toolchain: ${{ env.rust_miri_nightly }}
           components: miri
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@v2.85.5
         with:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@v2
@@ -520,7 +520,7 @@ jobs:
           toolchain: ${{ env.rust_nightly }}
           components: rust-src
       - name: Install cargo-hack
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@v2.85.5
         with:
           tool: cargo-hack
       - uses: Swatinem/rust-cache@v2
@@ -555,7 +555,7 @@ jobs:
           target: ${{ matrix.target }}
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@v2.85.5
         with:
           tool: cargo-nextest
 
@@ -605,7 +605,7 @@ jobs:
           target: ${{ matrix.target }}
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@v2.85.5
         with:
           tool: cargo-nextest
 
@@ -646,7 +646,7 @@ jobs:
           components: rust-src
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@v2.85.5
         with:
           tool: cargo-nextest
 
@@ -677,7 +677,7 @@ jobs:
           toolchain: ${{ env.rust_nightly }}
           components: rust-src
       - name: Install cargo-hack
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@v2.85.5
         with:
           tool: cargo-hack
 
@@ -733,7 +733,7 @@ jobs:
         with:
           toolchain: ${{ env.rust_min }}
       - name: Install cargo-hack
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@v2.85.5
         with:
           tool: cargo-hack
       - uses: Swatinem/rust-cache@v2
@@ -1070,7 +1070,7 @@ jobs:
 
       # Install dependencies
       - name: Install cargo-hack, wasmtime
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@v2.85.5
         with:
           tool: cargo-hack,wasmtime
 
@@ -1130,7 +1130,7 @@ jobs:
           targets: wasm32-wasip2
 
       - name: Install cargo-nextest, wasmtime
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@v2.85.5
         with:
           tool: cargo-nextest,wasmtime-cli
 
@@ -1207,7 +1207,7 @@ jobs:
         with:
           toolchain: ${{ env.rust_stable }}
       - name: Install cargo-spellcheck
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@v2.85.5
         with:
           tool: cargo-spellcheck
       - uses: actions/checkout@v6
